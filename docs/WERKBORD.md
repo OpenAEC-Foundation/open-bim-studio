@@ -46,6 +46,9 @@ reserved number for another function. Record new public command codes in advance
 | **12810–12812** | building system properties | Orientation (click: Vertical, Horizontal, Tilted), Pitch (degrees from horizontal) and Base above storey | System placement (5 November 2026) |
 | **2402000–2402002** | settings on a stair | Lower/upper quarter-turn winder counts and handedness | Reference dwelling (4 November 2026) |
 | **12800–12804** | stair properties | Width, riser count, lower/upper winders and handedness | Reference dwelling (4 November 2026) |
+| **12805** | stair property | A stairwell reservation's (or stair's) Run: the length of its footprint in plan, typed in the project's length unit. With 12800 (Width) and 12801 (Risers) it is the stair generator's input; changing one regenerates the stair | Computer 1, `mod/architectural/stair-reservation` (25 November 2026) |
+| **2402010** | setting on a stair | 1 while the stair is a stairwell reservation: it keeps its footprint, width and riser count but derives no treads or stringers and has no body in IfcX. Absent once a stair is generated | Computer 1, `mod/architectural/stair-reservation` (25 November 2026) |
+| **2140** | command | Generate stair: makes the selected stairwell reservation a stair (the stair tool's Enter, and the Circulation group's Generate button) | Computer 1, `mod/architectural/stair-reservation` (25 November 2026) |
 | **2401900** | setting on a component instance | Vertical placement in micrometres; shared geometry across masonry courses | Component placement (2 November 2026) |
 | **2740–2742** | commands | Interface language: English, Dutch, Lao (#157) | Localisation (1 November 2026) |
 | **2228** | command | Bending schedule | PC1, `feature/steel-baseplates` (24 October) |
