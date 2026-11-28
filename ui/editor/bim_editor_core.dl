@@ -30,6 +30,7 @@ import bim/bim_grid_height.dl
 import bim/bim_element_lock.dl
 import ui/editor/bim_join_handles.dl
 import ui/editor/bim_dimension_tools.dl
+import ui/editor/bim_plate_handles.dl
 
 function bim select tool:
     replacement:
@@ -4282,8 +4283,10 @@ function the bim wall ends meeting {cad vector2:location} on level {a 64 bit int
         return found
 
 # A handle of the selection, as shown in the 3D view: an end of the selected
-# wall (`corner` is -1) or a corner of the selected slab, at its level's
-# elevation.
+# wall (`corner` is -1) at its level's elevation, or a corner of the
+# selected slab (`corner` is its index) or the middle of one of its edges
+# (`bim slab edge grip base` plus the edge's index) on the slab's top face,
+# or a building system's shape handle (`the bim shape drag code of`).
 class:
     patterns:
         [a|] bim grip record
@@ -4344,17 +4347,21 @@ function the bim grips of {bim editor record:editor}:
         # A building system's or linear element's shape handles: each of its
         # control points.
         if (editor's selectionKind = bim curtain picked) or (editor's selectionKind = bim linear picked):
+            # A building system's own shape handles first: the one that
+            # moves it across its line, and its face's corners and edge
+            # middles (`bim_plate_handles.dl`).
+            if editor's selectionKind = bim curtain picked:
+                append bim system grips of editor's selectionId in modelValue flattened false to (handles's values)
             set lift to the bim handle lift of editor's selectionKind numbered editor's selectionId in modelValue
             set shapePoints to the bim handles of editor's selectionKind numbered editor's selectionId in modelValue
             loop cursor from 0 to the length of (shapePoints's values):
                 set shapePoint to the item at cursor in (shapePoints's values)
                 append (@intrinsic("construct", a bim grip record, (a cad vector3 with x shapePoint's x, y shapePoint's y and z (shapePoint's z + lift)), the bim refused id, false, bim shape grip base - cursor)) to (handles's values)
+        # A plate's shape handles, as in the plan: its corners and the
+        # middles of its edges, on its top face (`bim_plate_handles.dl`).
         set chosen to the bim selected slab of editor
         if chosen's valid:
-            set elevation to the bim elevation of level chosen's slab's levelId in modelValue
-            loop cursor from 0 to the length of (chosen's slab's outline's values):
-                set point to the item at cursor in (chosen's slab's outline's values)
-                append (@intrinsic("construct", a bim grip record, (a cad vector3 with x point's x, y point's y and z elevation), the bim refused id, false, cursor)) to (handles's values)
+            append bim plate grips of chosen's slab in modelValue to (handles's values)
         return handles
 
 # How high above the model's datum the control points (`the bim handles
@@ -4429,8 +4436,8 @@ function raise bim editor handle drag to {a 64 bit floating-point number:height}
         free raised
 
 # Starts dragging handle `grip`: a wall end with every end of its storey that
-# meets it, a wall's middle, which bends it, or a slab corner. The pointer then
-# moves in plan coordinates.
+# meets it, a wall's middle, which bends it, or a slab's corner or edge. The
+# pointer then moves in plan coordinates.
 function start bim editor drag of {bim grip record:grip} in {a pointer to a bim editor record:editor}:
     execute:
         set origin to a cad vector2 with x grip's location's x and y grip's location's y
@@ -4442,7 +4449,11 @@ function start bim editor drag of {bim grip record:grip} in {a pointer to a bim 
             set editor's bendWallId to grip's wallId
             set editor's slabCorner to -1
         else if grip's corner >= 0:
-            set editor's slabCorner to grip's corner
+            # A corner or an edge's middle of a plate or of a building
+            # system's face, or the handle that moves a system across its
+            # line: an edge is pushed from where its handle stands.
+            set editor's slabCorner to the bim shape drag code of grip's corner
+            set editor's moveBase to origin
         else:
             set found to the bim wall index of grip's wallId in editor's documentValue's current
             if found's valid = false:
@@ -5273,6 +5284,10 @@ function move bim editor pointer to {cad vector2:location} within {a 64 bit floa
                     if cursor = editor's handleDrag:
                         set controlPoint to a cad vector3 with x target's x, y target's y and z controlPoint's z
                     append controlPoint to moved
+                # The handles are the system's as the drag began: so it
+                # stands again before they are set, also once its bays
+                # changed in the drag (`bim_plate_handles.dl`).
+                restore bim system editor's selectionId of kind editor's selectionKind from original in (the address of (editor's documentValue's current))
                 if set bim handles of editor's selectionKind numbered editor's selectionId to moved in (the address of (editor's documentValue's current)):
                     set editor's dragMoved to true
                 free moved
@@ -5314,30 +5329,8 @@ function move bim editor pointer to {cad vector2:location} within {a 64 bit floa
                             shift bim grid ends rowIds of original along outwardUnit by rowShift in (the address of (editor's documentValue's current))
                             free rowIds
             return nothing
-        if editor's slabCorner <= bim slab edge drag base:
-            set chosen to the bim selected slab of (@intrinsic("dereference", editor))
-            if chosen's valid:
-                set corners to an empty list of a cad vector2
-                if fill bim outline of chosen's slab with edge (bim slab edge drag base - editor's slabCorner) pushed by (a cad vector2 with x (target's x - editor's moveBase's x) and y (target's y - editor's moveBase's y)) into corners:
-                    if set bim slab chosen's slab's id outline to corners in (the address of (editor's documentValue's current)):
-                        set editor's dragMoved to true
-                        set editor's moveBase to target
-                free corners
-            return nothing
-        if editor's slabCorner >= 0:
-            set chosen to the bim selected slab of (@intrinsic("dereference", editor))
-            if chosen's valid:
-                set corners to an empty list of a cad vector2
-                loop cursor from 0 to the length of (chosen's slab's outline's values):
-                    if cursor = editor's slabCorner:
-                        append target to corners
-                    else:
-                        append (the item at cursor in (chosen's slab's outline's values)) to corners
-                # A corner moved to where it would make the outline cross
-                # itself stays where it last was.
-                if set bim slab chosen's slab's id outline to corners in (the address of (editor's documentValue's current)):
-                    set editor's dragMoved to true
-                free corners
+        if editor's slabCorner != -1:
+            drag bim editor plate handle to target in editor
             return nothing
         # Every dragged wall end moves by the pointer's displacement from where
         # the drag began; along the selected wall's axis when one of its end
@@ -6374,11 +6367,28 @@ function press bim editor pointer in {a pointer to a bim editor record:editor}:
                     set uprightValue to the item at upright's position in (editor's documentValue's current's linears's values)
                     if (the cad distance from (a cad vector2 with x uprightValue's start's x and y uprightValue's start's y) to (a cad vector2 with x uprightValue's finish's x and y uprightValue's finish's y)) < 0.001:
                         set editor's handleDrag to -1
+            # A building system's transoms and top stand over its line and
+            # set heights: in the plan a press there takes the system's own
+            # shape handle instead.
+            if (editor's selectionKind = bim curtain picked) and (bim editor drags a handle upright (@intrinsic("dereference", editor))):
+                set editor's handleDrag to -1
             if editor's handleDrag >= 0:
                 begin bim transaction in (the address of (editor's documentValue))
                 set editor's dragging to true
                 set editor's dragMoved to false
                 return nothing
+            # A building system's shape handle: the one on its line moves
+            # it across itself, those on a lying system's face move a
+            # corner or push an edge.
+            if editor's selectionKind = bim curtain picked:
+                set systemCode to the bim system plan handle near editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
+                if systemCode != -1:
+                    begin bim transaction in (the address of (editor's documentValue))
+                    set editor's slabCorner to systemCode
+                    set editor's moveBase to editor's pointerLocation
+                    set editor's dragging to true
+                    set editor's dragMoved to false
+                    return nothing
         set chosen to the bim selected slab of (@intrinsic("dereference", editor))
         if chosen's valid:
             set cornerIndex to the bim slab corner near editor's pointerLocation in chosen's slab within editor's pickTolerance
