@@ -6,7 +6,7 @@ editor of Open BIM Studio lack, and in what order should they be brought over?
 
 **Status:** draft
 **Author:** maintainers, with an AI agent reading both code bases
-**Last updated:** 2026-11-28
+**Last updated:** 2026-11-29
 
 ---
 
@@ -45,7 +45,7 @@ Evidence type for every row: **read in source** (not measured).
 | Panel beside the cursor | F12; Distance and Angle for line, wall, gridline, beam; Width and Height for a rectangle; Distance for move and copy; Angle for rotate; Count and Distance for array; digits fill the first field, Tab locks and moves on, Enter applies; X, Y, dX, dY shown below | typed values show in a panel at the top left and in the command line; beside the cursor only a wall's length | the whole panel |
 | Typed coordinates | plain distances and expressions only | distances, `x,y`, `#x,y`, `@dx,dy`, `@d<angle`, expressions | none (richer here) |
 | Move | base point, destination; Copy option; returns to Select | the same; no prompt after MV with a selection (fixed on the date above) | none |
-| Copy | repeats by default (Multiple), ends on right-click or Esc | repeats until Esc | a Multiple switch, right-click to end |
+| Copy | repeats by default (Multiple), ends on right-click or Esc | Multiple in the options panel, on by default: each click places a copy of the original from the same base point until right-click or Esc; off, one copy, the copy selected, back to Select (added on 2026-11-29) | none |
 | Rotate | centre, start ray, end ray; typed angle; Copy; stays active | centre, reference direction, new direction; typed degrees; Copy; returns to Select | whether it stays active |
 | Mirror | two axis points; Copy on by default; stays active | the same; returns to Select | whether it stays active |
 | Array | base point, end point; Count (default 5) in the cursor panel; copies spread evenly between the two points; radial with an angle | base point, then "point at the last copy; type the total count"; linear and radial | the count and distance beside the cursor |
@@ -55,7 +55,7 @@ Evidence type for every row: **read in source** (not measured).
 | Axis lock while moving | X and Y keys; Shift for 45 degree steps | X, Y and Free in the options panel | none |
 | Selection box | left to right window (blue, solid), right to left crossing (green, dashed); Shift and Ctrl alike toggle: a click takes a selected element out and adds any other, a box takes out what it catches that was selected and adds the rest; Shift or Ctrl on nothing keeps the selection | the same boxes; Shift and Ctrl alike toggle every kind by click and by box, in the plan and the 3D view, as there (added 2026-11-29; a space and a join stay single picks) | none |
 | Grips | square grips with axis arrows (20 px, X red to the right, Y green up; a press within 5 px takes an arrow before the square); dragging an arrow locks the axis; a line's middle grip has arrows along and across the line | the same arrows on the grips that move a point: a straight wall's ends, a beam's ends, a grid's end handles, a floor's corners; the square still drags freely (added 2026-11-29) | arrows on other grips (a section's ends, a dimension's handles); a line's middle bends a wall here and has none |
-| Right-click | ends a tool; in Select a menu with Repeat, Delete, Select All, Zoom to Fit | context commands exist | right-click to end a tool, Repeat with Enter or Space |
+| Right-click | ends a tool; in Select a menu with Repeat, Delete, Select All, Zoom to Fit | in the plan a right click ends a running tool as Esc does (a text written and a railing of two or more points are finished first); in Select it opens the context commands; Enter or Space in Select with nothing typed repeats the last command that started a tool (added on 2026-11-29) | Repeat in the context menu |
 | Gridline label | double-click a bubble opens a text box on it; double-click a bare end adds a bubble | Name in the properties; a click on the head of the selected grid, and so a double click on any head, opens a field on that bubble with the name selected: typing replaces it, Enter applies (a name the direction holds is refused, the field stays open), Esc cancels | a double click on a bare end to add a bubble |
 | Gridline numbering | horizontal lines get letters, vertical ones numbers, skipping labels in use; a copy gets the label after its own, skipping labels in use | a drawn line, a copy and each copy of an array get the label after the highest of their kind in use (numbers north to south, letters otherwise), past I and O when the project skips them, skipping labels any line holds | none; with a gap in the numbering a copy here goes on after the highest (a copy of 1 among 1, 2 and 6 is 7 here, 3 there) |
 | Gridline extension | 1000, 1500, 2000, 2500, 3000 mm at 1:100, 1:50, 1:20, 1:10, 1:5; nearest scale otherwise; bubble at the end of the extension | the same table, settable per scale (added on the date above) | none |
