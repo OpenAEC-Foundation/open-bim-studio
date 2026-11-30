@@ -16,6 +16,13 @@
 # are the library behind kernel/api; application modules import kernel/api,
 # kernel/core, kernel/fast, kernel/planar and kernel/nurbs only. Tests may
 # still import the library's source for their own comparisons.
+#
+# The library units of docs/superpowers/specs/2026-11-30-ui-compile-units-design.md
+# live in units/<name>/ (layer 2, beside the services they compile): the
+# drawing library (units/drawing) holds the DXF, DWG, PDF and SVG writers and
+# the DXF reader; other modules import its facades (units/drawing/cad.dl,
+# pages.dl and dxf_reference.dl), never those sources, or the program
+# compiles them again.
 set -euo pipefail
 # One collation on every machine, so the sorted edges and the baseline compare.
 export LC_ALL=C
@@ -25,7 +32,7 @@ layer_of() {
     case "$1" in
         kernel/*|lib/*) echo 0 ;;
         bim/*|localisation/*) echo 1 ;;
-        viewer/*|exchange/*|ifc/*|views/*|materials/*|localisation/*|automation/*|ui/editor/*) echo 2 ;;
+        viewer/*|exchange/*|ifc/*|views/*|materials/*|localisation/*|automation/*|ui/editor/*|units/*) echo 2 ;;
         elements/*|pattern/*) echo 3 ;;
         structural/*|architectural/*|mep/*) echo 4 ;;
         ui/properties/*) echo 5 ;;
@@ -37,7 +44,7 @@ layer_of() {
 module_of() {
     case "$1" in
         kernel/*|lib/*) echo kernel ;;
-        exchange/*|views/*|elements/*|pattern/*|structural/*|architectural/*|mep/*|ui/*) echo "${1%/*}" | cut -d/ -f1-2 ;;
+        exchange/*|views/*|elements/*|pattern/*|structural/*|architectural/*|mep/*|ui/*|units/*) echo "${1%/*}" | cut -d/ -f1-2 ;;
         *) echo "${1%%/*}" ;;
     esac
 }
@@ -46,6 +53,15 @@ seam=$(grep -rnoE '^import kernel/(brep|acis)/[^[:space:]]+' --include='*.dl' --
 if [ -n "$seam" ]; then
     echo "application modules importing the kernel library's source instead of kernel/api:"
     echo "$seam"
+    exit 1
+fi
+drawing_sources='exchange/dxf_dwg/(bim_dxf_write|bim_dwg_write|bim_dwg_bits|bim_dxf_reference|bim_sat_text)\.dl|views/export/[^[:space:]]+'
+# shellcheck disable=SC2086
+drawing=$(grep -rnoE "^import ($drawing_sources)" --include='*.dl' --exclude-dir=tests $modules 2>/dev/null \
+    | grep -vE '^(exchange/dxf_dwg|views/export)/' || true)
+if [ -n "$drawing" ]; then
+    echo "modules importing the drawing library's sources instead of its facades in units/drawing:"
+    echo "$drawing"
     exit 1
 fi
 # shellcheck disable=SC2086

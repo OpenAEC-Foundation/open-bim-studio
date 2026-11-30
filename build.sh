@@ -8,6 +8,7 @@
 #   ./build.sh run-dev [ARGS...]             run the development build
 #   ./build.sh run [ARGS...]                 run the editor (--example, FILE, --import ...)
 #   ./build.sh kernel                        the kernel library build/kernel/libobskernel.a (also run by every other command)
+#   ./build.sh units                         the library units build/units/libobs*.a (also run by every other command)
 #   ./build.sh test [NAME...]                headless tests (all when no name), BIM_JOBS at a time
 #   ./build.sh bundle [NAME...]              the same tests compiled once as one program
 #   ./build.sh probe NAME                    compile one manual tools/probes/ probe
@@ -82,12 +83,23 @@ write_kernel_client() {
     # is committed; this keeps it current, and git shows when it changed).
     python3 -B tools/kernel_client.py --exposed kernel/api/exposed.dl --out kernel/api/client.dl > /dev/null
 }
+write_unit_clients() {
+    # Each library unit's client, from its exposed functions (committed, as the kernel's).
+    for unit in $library_units; do
+        python3 -B tools/kernel_client.py --library "obs$unit" --import lib/std.dl \
+            --exposed "units/$unit/exposed.dl" --out "units/$unit/client.dl" > /dev/null
+    done
+}
+# The library units of docs/superpowers/specs/2026-11-30-ui-compile-units-design.md:
+# units/NAME/exposed.dl, linked as "obsNAME".
+library_units="drawing"
 generate() {
     write_platform
     write_self_test_stub
     write_version
     write_composition
     write_kernel_client
+    write_unit_clients
     mkdir -p build/shaders "$out/shaders"
     cp viewer/shaders/*.spv build/shaders/
     if [ "$out/shaders" != "$here/build/shaders" ]; then cp viewer/shaders/*.spv "$out/shaders/"; fi
@@ -133,6 +145,39 @@ build_kernel_library() {
     fi
     export LIBRARY_PATH="$out/kernel${LIBRARY_PATH:+:$LIBRARY_PATH}"
 }
+# The library units, each compiled like the kernel library into
+# $out/units/libobsNAME.a. A unit's import closure includes model sources that
+# change often and generated files that every command rewrites, so the
+# archive is rebuilt when the digest of its closure's contents, the compiler
+# or the flags differ from the digest it was built from, never by file times.
+build_unit_libraries() {
+    mkdir -p "$out/units"
+    for unit in $library_units; do
+        archive="$out/units/libobs$unit.a"
+        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$(stat -c '%s:%Y' "$dynlex")" "flags:-O2" "globals:obs-only" "archive:with-platform")
+        if [ ! -f "$archive" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
+            if ! "$dynlex" "units/$unit/exposed.dl" --emit-object --no-main -O2 -o "$out/units/obs$unit.o" > "$out/units/obs$unit.diag" 2>&1 || [ -s "$out/units/obs$unit.diag" ]; then
+                echo "$unit library DIAG"; head -20 "$out/units/obs$unit.diag"; exit 1
+            fi
+            # Only the unit's own exposed functions stay global: an exposed function
+            # of shared source (the GLFW callbacks of viewer/vulkan/graphics.dl,
+            # which the canvas imports) would otherwise be defined twice at link.
+            nm --defined-only -g "$out/units/obs$unit.o" | awk '{print $3}' | grep "obs$unit" > "$out/units/obs$unit.symbols" || true
+            objcopy --keep-global-symbols="$out/units/obs$unit.symbols" "$out/units/obs$unit.o"
+            # The archive carries the platform shim as well: a unit may call it
+            # (the PDF writer finds its font beside the executable) while a
+            # program that calls the unit does not, and the compiler links only
+            # the libraries a program names. A linker takes an archive member
+            # only for an undefined symbol, so a program that links the shim
+            # itself gets it once.
+            rm -f "$archive"
+            ar rcs "$archive" "$out/units/obs$unit.o" "$out/platform/obs_platform.o"
+            echo "$digest" > "$out/units/obs$unit.digest"
+            echo "$unit library: $archive"
+        fi
+    done
+    export LIBRARY_PATH="$out/units${LIBRARY_PATH:+:$LIBRARY_PATH}"
+}
 # Tests live in each module's tests/ directory; a name is looked up there.
 test_source() {
     find . -path ./build -prune -o -path ./kernel/tests -prune -o -path ./kernel/reference -prune -o -path ./tools -prune -o -path ./generated -prune -o         -type f -path "*/tests/$1.dl" -print -quit
@@ -162,7 +207,10 @@ export -f run_one_test test_source
 export dynlex out
 
 # A WebAssembly build is one module: it compiles the kernel in rather than linking the archive.
+# A program that reaches a unit's facade (units/*/drawing.dl and the like) links
+# its library; WebAssembly tests are model-level and reach none.
 if [ "$command" != kernel ] && [ "$command" != wasm-test ]; then build_kernel_library; fi
+if [ "$command" != kernel ] && [ "$command" != units ] && [ "$command" != wasm-test ]; then build_unit_libraries; fi
 case "$command" in
     app)
         "$dynlex" ui/shell/main.dl -O2 -o "$out/open-bim-studio"
@@ -236,6 +284,9 @@ case "$command" in
         exit "$runtime_status" ;;
     kernel)
         build_kernel_library
+        ;;
+    units)
+        build_unit_libraries
         ;;
     wasm-test)
         # Each test (a module test by name, or a kernel test directory) compiled with

@@ -37,6 +37,17 @@ class KernelClientTest(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_the_committed_unit_clients_are_current(self):
+        root = TOOLS.parent
+        for exposed in sorted((root / "units").glob("*/exposed.dl")):
+            unit = exposed.parent.name
+            result = subprocess.run(
+                [sys.executable, "-B", str(TOOLS / "kernel_client.py"), "--check", "--library", "obs" + unit,
+                 "--import", "lib/std.dl",
+                 "--exposed", str(exposed), "--out", str(exposed.parent / "client.dl")],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
