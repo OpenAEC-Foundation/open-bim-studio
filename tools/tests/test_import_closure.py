@@ -41,6 +41,11 @@ class ImportClosureTest(unittest.TestCase):
         found = [(d, p, c) for d, p, c, _, _ in import_closure.calls(self.tree, files)]
         self.assertEqual(found, [("alpha", "the alpha width of {a string:name}", "beta")])
 
+    def test_closure_without_a_cut_leaves_its_files_out(self):
+        cut = {(self.root / "alpha/one.dl").resolve()}
+        files = import_closure.closure_without(self.tree, [self.root / "beta/main.dl"], cut)
+        self.assertEqual({self.tree.name(f) for f in files}, {"beta/main.dl"})
+
     def test_literal_words_skip_parameters_and_optional_articles(self):
         self.assertEqual(import_closure.literal_words("[a|] bim wall {x} of [the] {y}"),
                          ["bim", "wall", None, "of", "the", None])
