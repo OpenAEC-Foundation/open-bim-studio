@@ -18,7 +18,8 @@
 # still import the library's source for their own comparisons.
 #
 # The library units of docs/superpowers/specs/2026-11-30-ui-compile-units-design.md
-# live in units/<name>/ (layer 2, beside the services they compile): the
+# live in units/<name>/ (layer 2, beside the services they compile; the
+# model unit's facades in layer 1, beside bim): the
 # drawing library (units/drawing) holds the DXF, DWG, PDF and SVG writers and
 # the DXF reader; other modules import its facades (units/drawing/cad.dl,
 # pages.dl and dxf_reference.dl), never those sources, or the program
@@ -32,6 +33,7 @@ layer_of() {
     case "$1" in
         kernel/*|lib/*) echo 0 ;;
         bim/*|localisation/*) echo 1 ;;
+        units/model/*) echo 1 ;;
         viewer/*|exchange/*|ifc/*|views/*|materials/*|localisation/*|automation/*|ui/editor/*|units/*) echo 2 ;;
         elements/*|pattern/*) echo 3 ;;
         structural/*|architectural/*|mep/*) echo 4 ;;
@@ -62,6 +64,32 @@ drawing=$(grep -rnoE "^import ($drawing_sources)" --include='*.dl' --exclude-dir
 if [ -n "$drawing" ]; then
     echo "modules importing the drawing library's sources instead of its facades in units/drawing:"
     echo "$drawing"
+    exit 1
+fi
+# The units written by tools/unit_seam.py (units/<name>/UNIT): no module file
+# outside a unit imports one of its files; it imports the file's facade.
+unit_sources=$(python3 -B - <<'PYTHON'
+import pathlib, re, sys
+files = {}
+for spec in sorted(pathlib.Path("units").glob("*/UNIT")):
+    for line in spec.read_text(encoding="utf-8").splitlines():
+        if line.startswith("files:"):
+            for name in line[len("files:"):].split():
+                files[name] = spec.parent.name
+roots = "bim viewer exchange ifc views materials localisation automation ui elements pattern structural architectural mep".split()
+for root in roots:
+    for path in sorted(pathlib.Path(root).rglob("*.dl")):
+        if "tests" in path.parts or str(path) in files:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            match = re.match(r"import (\S+)", line)
+            if match and match.group(1) in files:
+                print(f"{path}:{number}: {line} (units/{files[match.group(1)]}/facade/{match.group(1)})")
+PYTHON
+)
+if [ -n "$unit_sources" ]; then
+    echo "modules importing a library unit's file instead of its facade:"
+    echo "$unit_sources"
     exit 1
 fi
 # shellcheck disable=SC2086

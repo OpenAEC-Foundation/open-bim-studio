@@ -1,0 +1,710 @@
+"""Writes the seam of a library unit (docs/superpowers/specs/
+2026-11-30-ui-compile-units-design.md): the unit's files are compiled as a
+library, and every other program calls them through generated code instead
+of importing them.
+
+A unit is described by units/<name>/UNIT (plain text, `#` comments):
+
+  library: obsmodel            the C library name (lib<library>.a)
+  files: bim/bim_model.dl ...  the files compiled only in the library
+  layer: 1                     the unit's place in scripts/check-layers.sh
+  list: <pattern> | <name> | <element type>
+                               the element type of a list parameter, which
+                               the compiler does not report
+  keep: <pattern>              a public pattern left out of the seam
+  copy: <pattern>              a small generic function (one that takes a
+                               list of any type) copied into the facade
+                               rather than called across the seam
+  also: <pattern>              a pattern the callers use that the text
+                               search misses (a call spread over lines)
+
+From it the tool writes, in units/<name>/:
+
+  seam.txt     the patterns other files call, with their parameter and
+               result types (`types` reads them from a probe compile)
+  records.dl   the unit's record classes, copied from its files, so the
+               callers compile the same layouts without the unit's code
+  exposed.dl   the library's entry: one exposed function per pattern, every
+               record, string and list as a plain pointer
+  client.dl    (by tools/kernel_client.py) the C calls of those functions
+  facade.dl    the patterns as the callers wrote them, forwarding through
+               the client; constants (`replacement:` functions) are copied
+
+Usage:
+  unit_seam.py refresh NAME   all of seam, the probe compiles, types and
+                              generate (under the compiler lock)
+  unit_seam.py seam NAME      find the patterns callers use; write the probe
+                              program build/units/NAME-probe.dl
+  unit_seam.py types NAME DIAG
+                              read the probe's diagnostics into seam.txt
+  unit_seam.py generate NAME  write records.dl, exposed.dl, facade.dl
+  unit_seam.py imports NAME   point every caller's imports of the unit's
+                              files at its facade
+"""
+import argparse
+import collections
+import hashlib
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import import_closure  # noqa: E402
+import kernel_client  # noqa: E402
+
+FUNCTION = re.compile(r"^(local |exposed |flex )?function (.+):\s*$")
+PARAMETER = re.compile(r"\{([^{}]*)\}")
+SCALARS = {
+    "integer": "an integer", "an integer": "an integer", "a 32 bit integer": "an integer",
+    "a 64 bit integer": "a 64 bit integer", "a 64 bit floating-point number": "a 64 bit floating-point number",
+    "a 32 bit floating-point number": "a 32 bit floating-point number",
+    "a 64 bit unsigned integer": "a 64 bit unsigned integer", "a 32 bit unsigned integer": "a 32 bit unsigned integer",
+    "a 16 bit integer": "a 16 bit integer", "an 8 bit integer": "an 8 bit integer",
+    "a 16 bit unsigned integer": "a 16 bit unsigned integer", "an 8 bit unsigned integer": "an 8 bit unsigned integer",
+    "a byte": "a byte",
+}
+# The compiler's user names of scalar types (type.cpp scalarTypeName) and ours.
+USER_SCALARS = {
+    "a 32-bit integer": "an integer", "a 64-bit integer": "a 64 bit integer",
+    "a 16-bit integer": "a 16 bit integer", "an 8-bit integer": "an 8 bit integer",
+    "a 32-bit unsigned integer": "a 32 bit unsigned integer", "a 64-bit unsigned integer": "a 64 bit unsigned integer",
+    "a 16-bit unsigned integer": "a 16 bit unsigned integer", "an 8-bit unsigned integer": "an 8 bit unsigned integer",
+    "a 64-bit floating-point number": "a 64 bit floating-point number",
+    "a 32-bit floating-point number": "a 32 bit floating-point number",
+}
+
+
+class SeamError(Exception):
+    pass
+
+
+# Reading the tree --------------------------------------------------------------
+
+class Definition:
+    def __init__(self, path, line, pattern, local, lines):
+        self.path = path
+        self.line = line
+        self.pattern = pattern
+        self.local = local
+        self.lines = lines  # the whole definition, header included
+
+    @property
+    def replacement(self):
+        return any(l.strip().startswith("replacement:") for l in self.lines[1:3])
+
+    def parameters(self):
+        """(type text or None, name) for each parameter."""
+        out = []
+        for inner in PARAMETER.findall(self.pattern):
+            if ":" in inner:
+                kind, name = inner.split(":", 1)
+                out.append((" ".join(kind.split()), name.strip()))
+            else:
+                out.append((None, inner.strip()))
+        return out
+
+
+def top_level_blocks(lines):
+    """(start, end) of each top-level block: a line at column 0 that is not a
+    comment, through the indented, blank and comment lines after it."""
+    starts = [i for i, l in enumerate(lines) if l and not l[0].isspace() and not l.startswith("#")]
+    blocks = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(lines)
+        # Comment lines just above the next block belong to it.
+        while end - 1 > start and (lines[end - 1].startswith("#") or not lines[end - 1].strip()):
+            end -= 1
+        blocks.append((start, end))
+    return blocks
+
+
+def definitions_of(path):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out = []
+    for start, end in top_level_blocks(lines):
+        match = FUNCTION.match(lines[start])
+        if match:
+            out.append(Definition(path, start + 1, match.group(2), match.group(1) == "local ", lines[start:end]))
+    return out
+
+
+def classes_of(path):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return ["\n".join(lines[start:end]) for start, end in top_level_blocks(lines) if lines[start].startswith("class:")]
+
+
+class Unit:
+    def __init__(self, repo, name):
+        self.repo = repo
+        self.name = name
+        self.folder = repo / "units" / name
+        self.library = "obs" + name
+        self.files = []
+        self.layer = 2
+        self.lists = {}
+        self.keep = set()
+        self.also = set()
+        self.copy = set()
+        spec = self.folder / "UNIT"
+        for raw in spec.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip() if not raw.strip().startswith("list:") else raw.strip()
+            if not line:
+                continue
+            key, _, value = line.partition(":")
+            value = value.strip()
+            if key == "library":
+                self.library = value
+            elif key == "files":
+                self.files += value.split()
+            elif key == "layer":
+                self.layer = int(value)
+            elif key == "list":
+                pattern, parameter, element = [part.strip() for part in value.split("|")]
+                self.lists[(pattern, parameter)] = element
+            elif key == "keep":
+                self.keep.add(value)
+            elif key == "also":
+                self.also.add(value)
+            elif key == "copy":
+                self.copy.add(value)
+            else:
+                raise SeamError(f"{spec}: unknown line {raw!r}")
+        self.paths = [(repo / f).resolve() for f in self.files]
+
+
+# Finding the seam ----------------------------------------------------------------
+
+SHARED_PARTS = ("kernel", "lib", "dynlex-lib", "localisation", "generated")
+
+
+def is_library_test(tree, unit, path):
+    """A test of the unit's own code: everything it compiles besides itself
+    is the unit, shared source or a records file. It keeps importing the
+    unit's sources."""
+    relative = path.relative_to(tree.repo)
+    if "tests" not in relative.parts:
+        return False
+    cut = set(unit.paths)
+    for other in tree.closure([path]):
+        if other == path or other in cut or other.name == "records.dl":
+            continue
+        if tree.part(other) not in SHARED_PARTS:
+            return False
+    return True
+
+
+def caller_files(tree, unit):
+    """Every .dl file outside the unit and its folder, except the library
+    tests and kernel tests: the files whose imports of the unit become its
+    facade."""
+    cut = set(unit.paths)
+    roots = []
+    for path in sorted(tree.repo.rglob("*.dl")):
+        path = path.resolve()
+        relative = path.relative_to(tree.repo)
+        if relative.parts[0] in ("build", "spikes", "reference", "docs", "tools", "kernel") or path in cut:
+            continue
+        if relative.parts[0] == "units" and relative.parts[1] == unit.name:
+            continue
+        if is_library_test(tree, unit, path):
+            continue
+        roots.append(path)
+    return roots
+
+
+def seam_patterns(tree, unit):
+    cut = set(unit.paths)
+    roots = caller_files(tree, unit)
+    own = (tree.repo / "units" / unit.name).resolve()
+    files = {f for f in tree.closure(roots) if own not in f.parents} | cut
+    group = lambda p: "cut" if p in cut else "rest"
+    used = collections.Counter()
+    for defining, pattern, caller, path, number in import_closure.calls(tree, sorted(files), group):
+        if defining == "cut" and caller == "rest":
+            used[pattern] += 1
+    return used
+
+
+# The probe -------------------------------------------------------------------------
+
+def article(type_text):
+    text = SCALARS.get(type_text, type_text)
+    if text == "boolean":
+        return "a boolean"
+    if text == "pointer":
+        return "a pointer"
+    if text.split()[0] in ("a", "an", "the"):
+        return text
+    return ("an " if text[0] in "aeiou" else "a ") + text
+
+
+def probe_value(type_text, element=None):
+    """An expression of the type, for type checking only (never run)."""
+    if type_text is None:
+        raise SeamError("untyped parameter")
+    if type_text in ("pointer", "a pointer"):
+        return "(0 as a pointer)"
+    if type_text in ("a pointer to a list", "pointer to a list"):
+        if element is None:
+            raise SeamError("list parameter without an element type in UNIT")
+        return f"(an empty list of {element})"
+    return f"(the value at (0 as a pointer to {article(type_text)}))"
+
+
+def call_text(definition, values):
+    """The pattern with its parameters replaced by the values, optional words
+    left out and forced words kept, spacing as written."""
+    remaining = list(values)
+
+    def parameter(match):
+        return remaining.pop(0)
+
+    def bracket(match):
+        inner = match.group(1)
+        return "" if "|" in inner else inner
+
+    text = re.sub(r"\{[^{}]*\}", parameter, definition.pattern)
+    text = re.sub(r"\[([^\]]*)\]\s*", lambda m: bracket(m) + (" " if "|" not in m.group(1) else ""), text)
+    return " ".join(text.split())
+
+
+def definitions_by_pattern(unit):
+    found = {}
+    for path in unit.paths:
+        for definition in definitions_of(path):
+            if not definition.local:
+                found.setdefault(definition.pattern, definition)
+    return found
+
+
+def command_seam(repo, args):
+    tree = import_closure.Tree(repo)
+    unit = Unit(repo, args.name)
+    if args.elements:
+        # Every list result of the last seam.txt; an inner probe as well where
+        # its items were lists.
+        args.elements = {}
+        for line in (unit.folder / "seam.txt").read_text(encoding="utf-8").splitlines():
+            kind, result, element, pattern = line.split("\t", 3)
+            if result in LIST_RESULTS:
+                nested = element == "a pointer to a list" or element.startswith("the type of (an empty list")
+                args.elements[pattern] = ("inner " if nested else "") + result
+    used = seam_patterns(tree, unit)
+    for pattern in unit.also:
+        used[pattern] += 1
+    defined = definitions_by_pattern(unit)
+    probe = [f"# Written by tools/unit_seam.py: the type probe of unit {unit.name}. Each call",
+             "# is passed to a probe function of its own, whose instantiation `--dump-purity`",
+             "# reports with the call's result type. Compiled, never run.",
+             "import lib/std.dl"] + [f"import {f}" for f in unit.files] + [""]
+    rows = []
+    for pattern in sorted(used):
+        if pattern in unit.keep or pattern not in defined:
+            continue
+        definition = defined[pattern]
+        if (definition.replacement and not definition.parameters()) or pattern in unit.copy:
+            rows.append((pattern, "constant"))
+            continue
+        try:
+            values = [probe_value(kind, unit.lists.get((pattern, name))) for kind, name in definition.parameters()]
+        except SeamError as error:
+            rows.append((pattern, f"unprobed: {error}"))
+            continue
+        call = call_text(definition, values)
+        if not returns_value(definition):
+            rows.append((pattern, "action"))
+            probe += [f"# action: {pattern}", call]
+            continue
+        rows.append((pattern, "probe"))
+        word = stable_word(pattern)
+        probe += [f"function obs seam probe {word} {{probeValue}}:", "    execute:", "        return 0",
+                  f"set probed to obs seam probe {word} ({call})"]
+        if args.elements and pattern in args.elements:
+            kind = args.elements[pattern]
+            deeper = kind.startswith("inner ")
+            kind = kind[len("inner "):] if deeper else kind
+            listed = f"({call})" if kind == "a pointer to a list" else f"(({call})'s values)"
+            probe += [f"function obs seam item probe {word} {{probeValue}}:", "    execute:", "        return 0",
+                      f"set probed to obs seam item probe {word} (the item at 0 in {listed})"]
+            if deeper:
+                # A list of lists: the inner lists' items too.
+                probe += [f"function obs seam inner probe {word} {{probeValue}}:", "    execute:", "        return 0",
+                          f"set probed to obs seam inner probe {word} (the item at 0 in (the item at 0 in {listed}))"]
+    out = repo / "build" / "units" / f"{unit.name}-probe.dl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(probe) + "\n", encoding="utf-8")
+    (unit.folder / "seam-patterns.txt").write_text(
+        "".join(f"{kind}\t{pattern}\n" for pattern, kind in rows), encoding="utf-8")
+    counts = collections.Counter(kind.split(":")[0] for _, kind in rows)
+    print(f"{len(rows)} patterns: {dict(counts)}; probe {out}")
+
+
+def returns_value(definition):
+    """Whether the function gives a value: a `replacement:` does, and an
+    `execute:` body does when it has a `return` with a value."""
+    if definition.replacement:
+        return True
+    return any(re.match(r"^\s+return\s+(?!nothing\b)\S", line) for line in definition.lines[1:])
+
+
+# Reading the probe's diagnostics -------------------------------------------------
+
+PURITY = re.compile(r"^(?:pure|impure) \| obs seam (?P<item>item |inner )?probe (?P<word>x[0-9a-f]+) \{?probeValue\}? \| args=\[(?P<types>.*)\]")
+
+
+def user_type(text):
+    """Our spelling of a type the compiler names for users."""
+    text = text.strip()
+    if text in USER_SCALARS:
+        return USER_SCALARS[text]
+    if text.startswith("a pointer to "):
+        return "a pointer to " + user_type(text[len("a pointer to "):])
+    return text
+
+
+def command_types(repo, args):
+    """seam-patterns.txt plus the probe's `--dump-purity` report: seam.txt,
+    one line per pattern: kind, result type, list element type, pattern."""
+    unit = Unit(repo, args.name)
+    results = {}
+    items = {}
+    inner = {}
+    for line in pathlib.Path(args.report).read_text(encoding="utf-8", errors="replace").splitlines():
+        match = PURITY.match(line)
+        if match:
+            table = {None: results, "item ": items, "inner ": inner}[match.group("item")]
+            table[match.group("word")] = user_type(match.group("types"))
+    rows = []
+    lists = []
+    for raw in (unit.folder / "seam-patterns.txt").read_text(encoding="utf-8").splitlines():
+        kind, pattern = raw.split("\t", 1)
+        word = stable_word(pattern)
+        if kind == "action":
+            rows.append(f"call\tnothing\t-\t{pattern}")
+        elif kind == "probe" and word in results:
+            result = results[word]
+            listy = result in LIST_RESULTS
+            element = items.get(word, "-") if listy else "-"
+            if element == "a pointer to a list" and word in inner:
+                element = f"the type of (an empty list of {inner[word]})"
+            if listy and element == "-":
+                lists.append(f"{result}\t{pattern}")
+            elif listy and element == "a pointer to a list":
+                lists.append(f"inner {result}\t{pattern}")
+            rows.append(f"call\t{result}\t{element}\t{pattern}")
+        elif kind == "probe":
+            rows.append(f"unresolved\t-\t-\t{pattern}")
+        else:
+            rows.append(f"{kind}\t-\t-\t{pattern}")
+    (unit.folder / "seam.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    print(dict(collections.Counter(row.split("\t")[0] for row in rows)))
+    if lists:
+        (repo / "build" / "units" / f"{unit.name}-lists.txt").write_text("\n".join(lists) + "\n", encoding="utf-8")
+        print(f"{len(lists)} list results need their element type: seam {unit.name} --elements")
+
+
+# Generating the seam -----------------------------------------------------------------
+
+LIST_RESULTS = ("a pointer to a list", "a cad topology list")
+
+
+def stable_word(pattern):
+    return "x" + hashlib.sha256(pattern.encode("utf-8")).hexdigest()[:10]
+
+
+def scalar(type_text):
+    return SCALARS.get(type_text) if type_text else None
+
+
+def result_storage(result, element):
+    """The type a managed result is written as."""
+    if result == "a cad topology list":
+        return f"the type of (a cad topology list of {element})"
+    return result
+
+
+def classify_result(result):
+    if result == "nothing":
+        return "nothing"
+    if result == "a boolean":
+        return "boolean"
+    if result in USER_SCALARS.values() or result in ("a byte",):
+        return "scalar"
+    if result == "a pointer":
+        return "pointer"
+    if result == "a pointer to a list":
+        return "list"
+    if result.startswith("a pointer to "):
+        return "typed pointer"
+    return "managed"
+
+
+def shim_and_facade(unit, definition, result, element):
+    word = stable_word(definition.pattern)
+    shim_words = [f"the {unit.library} {word}"]
+    facade_body = []
+    shim_body = []
+    shim_arguments = []
+    client_arguments = []
+    for index, (kind, name) in enumerate(definition.parameters(), 1):
+        value = f"seamValue{index}"
+        local = f"seamLocal{index}"
+        known = scalar(kind)
+        if known:
+            shim_words.append(f"p{index} {{{known}:{value}}}")
+            client_arguments.append(name)
+            shim_arguments.append(value)
+        elif kind in ("boolean", "a boolean"):
+            shim_words.append(f"p{index} {{integer:{value}}}")
+            facade_body += [f"set {local} to 0", f"if {name}:", f"    set {local} to 1"]
+            client_arguments.append(local)
+            shim_arguments.append(f"({value} = 1)")
+        elif kind in ("pointer", "a pointer"):
+            shim_words.append(f"p{index} {{pointer:{value}}}")
+            client_arguments.append(name)
+            shim_arguments.append(value)
+        elif kind in ("a pointer to a list", "pointer to a list"):
+            listed = unit.lists.get((definition.pattern, name))
+            if listed is None:
+                raise SeamError(f"no element type for {name} of {definition.pattern}")
+            shim_words.append(f"p{index} {{pointer:{value}}}")
+            client_arguments.append(f"({name} as a pointer)")
+            shim_arguments.append(f"({value} as the type of (an empty list of {listed}))")
+        elif kind.startswith("a pointer to "):
+            shim_words.append(f"p{index} {{pointer:{value}}}")
+            client_arguments.append(f"({name} as a pointer)")
+            shim_arguments.append(f"({value} as {kind})")
+        else:
+            # By value: the library reads the caller's copy through its address.
+            shim_words.append(f"p{index} {{pointer:{value}}}")
+            client_arguments.append(f"((the address of {name}) as a pointer)")
+            shim_arguments.append(f"(the value at ({value} as a pointer to {article(kind)}))")
+    call = "(" + call_text(definition, shim_arguments) + ")"
+    shape = classify_result(result)
+    returns = None
+    if shape == "managed":
+        storage = result_storage(result, element)
+        shim_words.append("into {pointer:seamTarget}")
+        shim_body.append(f"@intrinsic(\"initialize at\", seamTarget as a pointer to {storage}, {call})")
+        client_arguments.append("seamBlock")
+        facade_body.insert(0, f"set seamBlock to @intrinsic(\"call\", \"libc\", \"malloc\", a pointer, (the size of {storage}) as a word sized unsigned integer)")
+    elif shape == "nothing":
+        shim_body.append(call[1:-1])
+    elif shape == "boolean":
+        returns = "integer"
+        shim_body += [f"if {call}:", "    return 1", "return 0"]
+    elif shape == "scalar":
+        returns = result
+        shim_body.append(f"return {call}")
+    else:
+        returns = "pointer"
+        shim_body.append(f"return ({call}) as a pointer")
+    if shape in ("list", "typed pointer", "pointer", "managed") and result in LIST_RESULTS and element in (None, "-"):
+        raise SeamError("list result without an element type")
+    shim_pattern = " ".join(shim_words)
+    # The facade calls the library's C symbol itself (no client layer).
+    symbol = kernel_client.symbol_of(shim_pattern)
+    client_call = "(" + ", ".join([f'@intrinsic("call"', f'"{unit.library}"', f'"{symbol}"', returns or "nothing"] + client_arguments) + "))"
+    if shape == "managed":
+        storage = result_storage(result, element)
+        facade_body += [client_call[1:-1],
+                        f"set seamResult to the value at (seamBlock as a pointer to {storage})",
+                        f"@intrinsic(\"destroy at\", seamBlock as a pointer to {storage})",
+                        "@intrinsic(\"call\", \"libc\", \"free\", nothing, seamBlock)",
+                        "return seamResult"]
+    elif shape == "nothing":
+        facade_body.append(client_call[1:-1])
+    elif shape == "boolean":
+        facade_body.append(f"return ({client_call}) = 1")
+    elif shape == "typed pointer":
+        facade_body.append(f"return ({client_call}) as {result}")
+    elif shape == "list":
+        facade_body.append(f"return ({client_call}) as the type of (an empty list of {element})")
+    else:
+        facade_body.append(f"return {client_call}")
+    shim = ([f"# returns: {returns}"] if returns else []) + [f"exposed function {shim_pattern}:", "    execute:"] + [
+        "        " + line for line in shim_body]
+    facade = [f"function {definition.pattern}:", "    execute:"] + ["        " + line for line in facade_body]
+    return shim, facade
+
+
+def call_text_of_shim(shim_pattern, values):
+    out = []
+    remaining = list(values)
+    for token in re.findall(r"\{[^{}]*\}|[^\s{}]+", shim_pattern):
+        out.append(remaining.pop(0) if token.startswith("{") else token)
+    return " ".join(out)
+
+
+def command_generate(repo, args):
+    tree = import_closure.Tree(repo)
+    unit = Unit(repo, args.name)
+    defined = definitions_by_pattern(unit)
+    cut = set(unit.paths)
+    rows = [line.split("\t", 3) for line in (unit.folder / "seam.txt").read_text(encoding="utf-8").splitlines() if line]
+    # The records: every class of the unit's files, copied; their imports
+    # outside the unit become the records file's imports.
+    imports = []
+    for path in unit.paths:
+        for target in (tree.read(path) and tree.imports[path]):
+            if target not in cut and tree.name(target) not in imports and not tree.name(target).startswith("<"):
+                imports.append(tree.name(target))
+    records = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
+               "# The record classes of the unit's files, copied, so that the programs that",
+               f"# call {unit.library} compile the same layouts without the unit's code.",
+               "import lib/std.dl", "import lib/string.dl"] + [f"import {name}" for name in sorted(imports)]
+    for path in unit.paths:
+        blocks = classes_of(path)
+        if blocks:
+            records += ["", f"# {tree.name(path)}"] + blocks
+    exposed = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
+               f"# The entry of the library {unit.library}: one exposed function per pattern",
+               "# that other programs call, every record, string and list as a plain pointer.",
+               "import lib/std.dl", "import lib/string.dl"] + [f"import {f}" for f in unit.files] + [
+        "", f"# returns: integer", f"exposed function the {unit.library} version:", "    execute:", "        return 1"]
+    # One facade per file of the unit, at the file's path under
+    # units/<name>/facade/: it holds the file's patterns that callers use and
+    # imports what the file imported (the facades of the unit's files, the
+    # shared source), so a caller compiles what it imported before, without
+    # the bodies.
+    facades = {}
+    for path in unit.paths:
+        name = tree.name(path)
+        lines = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
+                 f"# The patterns of {name} that other programs call, each calling the library",
+                 f"# {unit.library} by its C symbol; constants and small generic functions are copied.",
+                 "import lib/std.dl", "import lib/string.dl", f"import units/{unit.name}/records.dl"]
+        for raw in tree.read(path):
+            match = import_closure.IMPORT.match(raw)
+            if not match:
+                continue
+            target = tree.resolve(path, match.group(1))
+            if target in cut:
+                lines.append(f"import {facade_path(unit, tree.name(target))}")
+            elif match.group(1) not in ("lib/std.dl", "lib/string.dl"):
+                lines.append(f"import {match.group(1)}")
+        facades[path] = lines
+    skipped = []
+    listed = set()
+    for kind, result, element, pattern in rows:
+        definition = defined.get(pattern)
+        if definition is None:
+            skipped.append(f"undefined: {pattern}")
+            continue
+        listed.add(pattern)
+        if kind == "constant":
+            facades[definition.path] += [""] + definition.lines
+            continue
+        if kind != "call":
+            skipped.append(f"{kind}: {pattern}")
+            continue
+        try:
+            shim, wrapper = shim_and_facade(unit, definition, result, element)
+        except SeamError as error:
+            skipped.append(f"{error}: {pattern}")
+            continue
+        exposed += [""] + shim
+        facades[definition.path] += [""] + wrapper
+    # Copies the seam does not list (local helpers of a copied function).
+    for path in unit.paths:
+        for definition in definitions_of(path):
+            if definition.pattern in unit.copy and definition.pattern not in listed:
+                facades[path] += [""] + definition.lines
+                listed.add(definition.pattern)
+    for name, lines in (("records.dl", records), ("exposed.dl", exposed)):
+        (unit.folder / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    total = 0
+    for path, lines in facades.items():
+        out = repo / facade_path(unit, tree.name(path))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        total += len(lines)
+    print(f"wrote records.dl ({len(records)} lines), exposed.dl ({len(exposed)}), {len(facades)} facades ({total})")
+    for line in skipped:
+        print("skipped", line[:200])
+
+
+def facade_path(unit, name):
+    return f"units/{unit.name}/facade/{name}"
+
+
+# Pointing the callers at the facade ---------------------------------------------------
+
+def command_imports(repo, args):
+    """Every import of a file of the unit, outside it, becomes an import of
+    that file's facade."""
+    tree = import_closure.Tree(repo)
+    unit = Unit(repo, args.name)
+    cut = set(unit.paths)
+    changed = 0
+    for path in caller_files(tree, unit):
+        if tree.name(path).startswith("generated/"):
+            continue
+        lines = path.read_text(encoding="utf-8").split("\n")
+        out = []
+        replaced = False
+        for line in lines:
+            match = import_closure.IMPORT.match(line)
+            if match:
+                target = tree.resolve(path, match.group(1))
+                if target in cut:
+                    line = f"import {facade_path(unit, tree.name(target))}"
+                    replaced = True
+            out.append(line)
+        if replaced:
+            path.write_text("\n".join(out), encoding="utf-8")
+            changed += 1
+    print(f"{changed} files now import facades of units/{unit.name}")
+
+
+def command_refresh(repo, args):
+    """The whole round: find the seam, probe its result types (three
+    compiles: the results, the items of list results, the items of lists of
+    lists), and write the unit. Run it under the compiler lock."""
+    import subprocess
+    root = import_closure.compiler_root(repo)
+    compiler = root / "build" / "dynlex"
+    probe = repo / "build" / "units" / f"{args.name}-probe.dl"
+    report = repo / "build" / "units" / f"{args.name}-probe.report"
+    for round_number in range(3):
+        command_seam(repo, argparse.Namespace(name=args.name, elements=round_number > 0))
+        with open(report, "w", encoding="utf-8") as out:
+            subprocess.run([str(compiler), str(probe.relative_to(repo)), "--dump-purity", "--emit-object",
+                            "-O0", "-o", str(probe.with_suffix(".o").relative_to(repo))],
+                           cwd=repo, stdout=out, stderr=subprocess.STDOUT, check=False)
+        errors = [line for line in report.read_text(encoding="utf-8", errors="replace").splitlines() if "Error" in line]
+        if errors:
+            raise SeamError("the probe does not compile:\n" + "\n".join(errors[:5]))
+        command_types(repo, argparse.Namespace(name=args.name, report=str(report)))
+    command_generate(repo, argparse.Namespace(name=args.name))
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", default=".")
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("seam")
+    one.add_argument("name")
+    one.add_argument("--elements", action="store_true", help="also probe the items of list results")
+    one = sub.add_parser("types")
+    one.add_argument("name")
+    one.add_argument("report", help="the probe's --dump-purity output")
+    one = sub.add_parser("generate")
+    one.add_argument("name")
+    one = sub.add_parser("imports")
+    one.add_argument("name")
+    one = sub.add_parser("refresh")
+    one.add_argument("name")
+    args = parser.parse_args(argv)
+    repo = pathlib.Path(args.root).resolve()
+    try:
+        {"seam": command_seam, "types": command_types, "generate": command_generate,
+         "imports": command_imports, "refresh": command_refresh}[args.command](repo, args)
+    except SeamError as error:
+        print(f"unit_seam: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

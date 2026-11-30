@@ -153,12 +153,27 @@ def model_text(modules):
     return "\n".join(lines) + "\n"
 
 
-def compose_text(modules):
+def unit_facades(root):
+    """File -> the facade that stands for it: the files of a library unit
+    (units/<name>/UNIT, tools/unit_seam.py) are compiled only in its library,
+    and the dispatchers reach them through their facades."""
+    facades = {}
+    for spec in sorted(pathlib.Path(root).glob("units/*/UNIT")):
+        for line in spec.read_text(encoding="utf-8").splitlines():
+            if line.startswith("files:"):
+                for name in line[len("files:"):].split():
+                    facades[name] = f"units/{spec.parent.name}/facade/{name}"
+    return facades
+
+
+def compose_text(modules, facades=None):
+    facades = facades or {}
     files = []
     for module in modules:
         for point in module["points"]:
-            if point["file"] not in files:
-                files.append(point["file"])
+            file = facades.get(point["file"], point["file"])
+            if file not in files:
+                files.append(file)
     lines = [HEADER.rstrip("\n")] + [f"import {file}" for file in files]
     for name, spec in POINTS.items():
         implementers = [m["name"] for m in modules if any(p["point"] == name for p in m["points"])]
@@ -185,7 +200,7 @@ def main(argv):
         return 1
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    for name, text in (("model.dl", model_text(modules)), ("compose.dl", compose_text(modules))):
+    for name, text in (("model.dl", model_text(modules)), ("compose.dl", compose_text(modules, unit_facades(root)))):
         with open(out / name, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
     print(f"wrote {out / 'model.dl'} and {out / 'compose.dl'} from {len(modules)} modules")

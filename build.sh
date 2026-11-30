@@ -86,13 +86,16 @@ write_kernel_client() {
 write_unit_clients() {
     # Each library unit's client, from its exposed functions (committed, as the kernel's).
     for unit in $library_units; do
+        # A unit written by tools/unit_seam.py (units/NAME/UNIT) calls its
+        # library from its facade and needs no client.
+        if [ -f "units/$unit/UNIT" ]; then continue; fi
         python3 -B tools/kernel_client.py --library "obs$unit" --import lib/std.dl \
             --exposed "units/$unit/exposed.dl" --out "units/$unit/client.dl" > /dev/null
     done
 }
 # The library units of docs/superpowers/specs/2026-11-30-ui-compile-units-design.md:
 # units/NAME/exposed.dl, linked as "obsNAME".
-library_units="drawing"
+library_units="model drawing"
 generate() {
     write_platform
     write_self_test_stub
@@ -152,10 +155,11 @@ build_kernel_library() {
 # or the flags differ from the digest it was built from, never by file times.
 build_unit_libraries() {
     mkdir -p "$out/units"
+    built_objects=""
     for unit in $library_units; do
         archive="$out/units/libobs$unit.a"
-        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$(stat -c '%s:%Y' "$dynlex")" "flags:-O2" "globals:obs-only" "archive:with-platform")
-        if [ ! -f "$archive" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
+        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$(stat -c '%s:%Y' "$dynlex")" "flags:-O2" "globals:obs-only")
+        if [ ! -f "$out/units/obs$unit.o" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
             if ! "$dynlex" "units/$unit/exposed.dl" --emit-object --no-main -O2 -o "$out/units/obs$unit.o" > "$out/units/obs$unit.diag" 2>&1 || [ -s "$out/units/obs$unit.diag" ]; then
                 echo "$unit library DIAG"; head -20 "$out/units/obs$unit.diag"; exit 1
             fi
@@ -164,17 +168,19 @@ build_unit_libraries() {
             # which the canvas imports) would otherwise be defined twice at link.
             nm --defined-only -g "$out/units/obs$unit.o" | awk '{print $3}' | grep "obs$unit" > "$out/units/obs$unit.symbols" || true
             objcopy --keep-global-symbols="$out/units/obs$unit.symbols" "$out/units/obs$unit.o"
-            # The archive carries the platform shim as well: a unit may call it
-            # (the PDF writer finds its font beside the executable) while a
-            # program that calls the unit does not, and the compiler links only
-            # the libraries a program names. A linker takes an archive member
-            # only for an undefined symbol, so a program that links the shim
-            # itself gets it once.
-            rm -f "$archive"
-            ar rcs "$archive" "$out/units/obs$unit.o" "$out/platform/obs_platform.o"
             echo "$digest" > "$out/units/obs$unit.digest"
-            echo "$unit library: $archive"
+            echo "$unit library: $out/units/obs$unit.o"
         fi
+        # The archive carries what the unit calls besides itself: the kernel
+        # library, the units built before it and the platform shim. The
+        # compiler links only the libraries a program names, and a program
+        # that calls a unit need not call those; a linker takes an archive
+        # member only for a symbol still undefined, so a program that links
+        # one of them itself gets it once. Archiving is cheap and done on
+        # every build, so a unit's archive follows the units it calls.
+        rm -f "$archive"
+        ar rcs "$archive" "$out/units/obs$unit.o" $built_objects "$out/kernel/obskernel.o" "$out/platform/obs_platform.o"
+        built_objects="$built_objects $out/units/obs$unit.o"
     done
     export LIBRARY_PATH="$out/units${LIBRARY_PATH:+:$LIBRARY_PATH}"
 }
