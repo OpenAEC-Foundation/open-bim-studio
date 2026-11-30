@@ -16,19 +16,27 @@ A comment line `# returns: <type>` directly above an exposed function gives
 the wrapper's return type; without it the function returns nothing. A
 mismatch between this file and the compiler fails at link time, never at run
 time. Usage: kernel_client.py [--exposed kernel/api/exposed.dl] [--out kernel/api/client.dl]
+
+The other library units (units/*/exposed.dl, docs/superpowers/specs/
+2026-11-30-ui-compile-units-design.md) use the same generator with their own
+library name and the imports their parameter types need:
+  kernel_client.py --library obsdrawing --import lib/std.dl
+      --exposed units/drawing/exposed.dl --out units/drawing/client.dl
 """
 import argparse
 import pathlib
 import re
 import sys
 
-HEADER = [
-    "# Written by tools/kernel_client.py from the library's exposed functions; do not edit.",
-    "# Each function has the exposed function's pattern and types and calls its C",
-    "# symbol in the library \"obskernel\"; a mangling mismatch fails at link time.",
-    "import lib/std.dl",
-    "import kernel/api/types.dl",
-]
+KERNEL_IMPORTS = ["lib/std.dl", "kernel/api/types.dl"]
+
+
+def header(library, imports):
+    return [
+        "# Written by tools/kernel_client.py from the library's exposed functions; do not edit.",
+        "# Each function has the exposed function's pattern and types and calls its C",
+        f"# symbol in the library \"{library}\"; a mangling mismatch fails at link time.",
+    ] + [f"import {name}" for name in imports]
 SCALARS = {
     "integer": "i32", "an integer": "i32", "a 32 bit integer": "i32",
     "a 64 bit integer": "i64", "a 16 bit integer": "i16", "an 8 bit integer": "i8",
@@ -108,11 +116,11 @@ def exposed_functions(text):
             returns = None
 
 
-def client_text(exposed):
-    lines = list(HEADER)
+def client_text(exposed, library="obskernel", imports=None):
+    lines = header(library, KERNEL_IMPORTS if imports is None else imports)
     for pattern, returns in exposed_functions(exposed):
         names = [name.strip() for _, name in PARAMETER.findall(pattern)]
-        call = ", ".join(['@intrinsic("call"', '"obskernel"', f'"{symbol_of(pattern)}"', returns or "nothing"] + names) + ")"
+        call = ", ".join(['@intrinsic("call"', f'"{library}"', f'"{symbol_of(pattern)}"', returns or "nothing"] + names) + ")"
         lines += ["", f"function {pattern}:", "    execute:"]
         lines.append(f"        return {call}" if returns else f"        {call}")
     return "\n".join(lines) + "\n"
@@ -122,11 +130,14 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--exposed", default="kernel/api/exposed.dl")
     parser.add_argument("--out", default="kernel/api/client.dl")
+    parser.add_argument("--library", default="obskernel", help="the library the client links (lib<name>.a)")
+    parser.add_argument("--import", dest="imports", action="append",
+                        help="an import of the client (repeatable; default: the kernel's)")
     parser.add_argument("--check", action="store_true", help="exit 1 when the client on disk differs from what would be written")
     args = parser.parse_args(argv)
     exposed = pathlib.Path(args.exposed).read_text(encoding="utf-8")
     try:
-        text = client_text(exposed)
+        text = client_text(exposed, args.library, args.imports)
     except ClientError as error:
         print(f"kernel_client: {error}", file=sys.stderr)
         return 1
@@ -136,6 +147,11 @@ def main(argv):
         if current != text:
             print(f"kernel_client: {out} is not current; run tools/kernel_client.py", file=sys.stderr)
             return 1
+        return 0
+    # An unchanged client keeps its file time: build.sh rebuilds the kernel
+    # library when a kernel file is newer than the archive.
+    if out.exists() and out.read_text(encoding="utf-8").replace("\r\n", "\n") == text:
+        print(f"{out} is current")
         return 0
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="\n") as handle:
