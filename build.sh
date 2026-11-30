@@ -155,7 +155,6 @@ build_kernel_library() {
 # or the flags differ from the digest it was built from, never by file times.
 build_unit_libraries() {
     mkdir -p "$out/units"
-    built_objects=""
     for unit in $library_units; do
         archive="$out/units/libobs$unit.a"
         # A generated seam (units/NAME/UNIT) is written again when the unit's
@@ -176,16 +175,25 @@ build_unit_libraries() {
             echo "$digest" > "$out/units/obs$unit.digest"
             echo "$unit library: $out/units/obs$unit.o"
         fi
-        # The archive carries what the unit calls besides itself: the kernel
-        # library, the units built before it and the platform shim. The
-        # compiler links only the libraries a program names, and a program
-        # that calls a unit need not call those; a linker takes an archive
-        # member only for a symbol still undefined, so a program that links
-        # one of them itself gets it once. Archiving is cheap and done on
-        # every build, so a unit's archive follows the units it calls.
-        rm -f "$archive"
-        ar rcs "$archive" "$out/units/obs$unit.o" $built_objects "$out/kernel/obskernel.o" "$out/platform/obs_platform.o"
-        built_objects="$built_objects $out/units/obs$unit.o"
+    done
+    # Units call each other both ways, the kernel library, the platform shim
+    # and native libraries (Vulkan, GLFW, FreeType) that a program calling
+    # a unit need not name itself, while the compiler links only the
+    # libraries a program names. So all unit objects, the kernel and the shim
+    # go into one archive, and each libobsNAME.a is a linker script that
+    # groups that archive with the native libraries the units call, as
+    # needed.
+    unit_objects=""
+    for unit in $library_units; do unit_objects="$unit_objects $out/units/obs$unit.o"; done
+    rm -f "$out/units/libobs-units-objects.a"
+    # shellcheck disable=SC2086
+    ar rcs "$out/units/libobs-units-objects.a" $unit_objects "$out/kernel/obskernel.o" "$out/platform/obs_platform.o"
+    natives=$(for unit in $library_units; do python3 -B tools/import_closure.py files "units/$unit/exposed.dl"; done \
+        | grep -v '^<' | sort -u | xargs grep -hoE '@intrinsic\("(variadic )?call", "[^"]+"' 2>/dev/null \
+        | sed 's/.*, "//; s/"$//' | grep -vE '^(libc|obs.*|dwmapi|user32|dynlex_graphics)$' | sort -u \
+        | sed 's/^:/-l:/; t; s/^/-l/' | tr '\n' ' ')
+    for unit in $library_units; do
+        printf 'GROUP ( %s AS_NEEDED ( %s) )\n' "$out/units/libobs-units-objects.a" "$natives" > "$out/units/libobs$unit.a"
     done
     export LIBRARY_PATH="$out/units${LIBRARY_PATH:+:$LIBRARY_PATH}"
 }
