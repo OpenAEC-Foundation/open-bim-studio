@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: MPL-2.0
+# Ramps: a straight flight whose walking surface climbs evenly along its run,
+# carried by a sloped slab of the ramp's thickness. Nothing is stored but
+# the ramp record (`records.dl`): the climb, the slope and the solid are
+# derived from it each time. A landing between two flights is a floor at the
+# landing's height; the flight above it starts there (its `base`).
+import bim/bim_model.dl
+import kernel/fast/polyhedron.dl
+
+# The height ramp `rampValue` climbs: its own rise, or with a rise of 0 to
+# the storey above (the storey's height less its base). 0 when its storey
+# is missing.
+function the bim climb of ramp {bim ramp record:rampValue} in {bim model record:modelValue}:
+    execute:
+        if rampValue's rise > 0.0:
+            return rampValue's rise
+        set found to the bim level index of rampValue's levelId in modelValue
+        if found's valid = false:
+            return 0.0
+        return the maximum of 0.0 and ((the item at found's position in (modelValue's levels's values))'s height - rampValue's base)
+
+# The length of ramp `rampValue`'s run, in plan.
+function the bim run of ramp {bim ramp record:rampValue}:
+    execute:
+        return the cad distance from rampValue's start to rampValue's finish
+
+# Ramp `rampValue`'s slope in percent: its climb over its run, times 100.
+function the bim slope percent of ramp {bim ramp record:rampValue} in {bim model record:modelValue}:
+    execute:
+        set rampRun to the bim run of ramp rampValue
+        if rampRun < 1e-9:
+            return 0.0
+        return ((the bim climb of ramp rampValue in modelValue) / rampRun) * 100.0
+
+# How far along its run ramp `rampValue`'s walking surface reaches `wantedHeight`
+# above its storey, between 0 (its foot) and its run (its head).
+function the bim ramp station at height {a 64 bit floating-point number:wantedHeight} of {bim ramp record:rampValue} in {bim model record:modelValue}:
+    execute:
+        set rampRun to the bim run of ramp rampValue
+        set rampClimb to the bim climb of ramp rampValue in modelValue
+        if rampClimb < 1e-9:
+            if wantedHeight < rampValue's base:
+                return 0.0
+            return rampRun
+        set reached to ((wantedHeight - rampValue's base) / rampClimb) * rampRun
+        return the minimum of rampRun and (the maximum of 0.0 and reached)
+
+# One planar face of a convex solid appended to `target`: `corners` in
+# either order, turned to face away from `centre` (inside the solid), with
+# that normal, as a fan of triangles.
+local function lay bim ramp face {a pointer to a list:corners} away from {cad vector3:centre} into {a pointer to a fast mesh record:target}:
+    execute:
+        set cornerCount to the length of corners
+        if cornerCount < 3:
+            return nothing
+        # Newell's normal, and the face's middle.
+        set nx to 0.0
+        set ny to 0.0
+        set nz to 0.0
+        set sumX to 0.0
+        set sumY to 0.0
+        set sumZ to 0.0
+        loop corner from 0 to cornerCount:
+            set here to the item at corner in corners
+            set there to the item at (the remainder of (corner + 1) divided by cornerCount) in corners
+            set nx to nx + ((here's y - there's y) * (here's z + there's z))
+            set ny to ny + ((here's z - there's z) * (here's x + there's x))
+            set nz to nz + ((here's x - there's x) * (here's y + there's y))
+            set sumX to sumX + here's x
+            set sumY to sumY + here's y
+            set sumZ to sumZ + here's z
+        set size to the square root of (((nx * nx) + (ny * ny)) + (nz * nz))
+        if size < 1e-12:
+            return nothing
+        set share to 1.0 / (cornerCount as a 64 bit floating-point number)
+        set outward to (((((sumX * share) - centre's x) * nx) + (((sumY * share) - centre's y) * ny)) + (((sumZ * share) - centre's z) * nz)) >= 0.0
+        set facing to a cad vector3 with x (nx / size), y (ny / size) and z (nz / size)
+        if outward = false:
+            set facing to a cad vector3 with x (0.0 - (nx / size)), y (0.0 - (ny / size)) and z (0.0 - (nz / size))
+        set first to the length of (target's positions's values)
+        loop corner from 0 to cornerCount:
+            set taken to corner
+            if outward = false:
+                set taken to (cornerCount - 1) - corner
+            append (the item at taken in corners) to (target's positions's values)
+            append facing to (target's normals's values)
+        loop corner from 1 to (cornerCount - 1):
+            append first to (target's triangles's values)
+            append (first + corner) to (target's triangles's values)
+            append (first + (corner + 1)) to (target's triangles's values)
+
+# The solid of ramp `rampValue` as triangles, in model coordinates (its
+# storey's elevation added): under the walking surface, from its foot
+# (`base` above the storey) to its head (`base` plus its climb), a slab
+# `thickness` thick square to the slope, cut level at the foot's height
+# where it would reach below it. Across the run it is `width` wide, centred
+# on the line from `start` to `finish`. Empty for a run under 1 mm or no
+# climb.
+function the bim ramp shape of {bim ramp record:rampValue} in {bim model record:modelValue}:
+    execute:
+        set solid to an empty fast mesh
+        set rampRun to the bim run of ramp rampValue
+        set rampClimb to the bim climb of ramp rampValue in modelValue
+        if (rampRun < 0.001) or (rampClimb < 1e-9):
+            return solid
+        set lift to 0.0
+        set levelFound to the bim level index of rampValue's levelId in modelValue
+        if levelFound's valid:
+            set lift to (the item at levelFound's position in (modelValue's levels's values))'s elevation
+        set ux to (rampValue's finish's x - rampValue's start's x) / rampRun
+        set uy to (rampValue's finish's y - rampValue's start's y) / rampRun
+        # The profile along the run (station, height above the storey),
+        # counter-clockwise: the foot, where the underside meets the foot's
+        # level, the underside at the head, the head.
+        set footHeight to rampValue's base
+        set headHeight to footHeight + rampClimb
+        set plumbThickness to rampValue's thickness * ((the square root of ((rampRun * rampRun) + (rampClimb * rampClimb))) / rampRun)
+        set profile to an empty list of a cad vector2
+        append (a cad vector2 with x 0.0 and y footHeight) to profile
+        set landing to (plumbThickness / rampClimb) * rampRun
+        if landing < rampRun:
+            append (a cad vector2 with x landing and y footHeight) to profile
+            append (a cad vector2 with x rampRun and y (headHeight - plumbThickness)) to profile
+        else:
+            append (a cad vector2 with x rampRun and y footHeight) to profile
+        append (a cad vector2 with x rampRun and y headHeight) to profile
+        set cornerCount to the length of profile
+        set halfWidth to rampValue's width * 0.5
+        # Both sides of the profile, the right (looking up the run) first.
+        set sides to an empty list of the type of (an empty list of a cad vector3)
+        loop sideCursor from 0 to 2:
+            set across to 0.0 - halfWidth
+            if sideCursor = 1:
+                set across to halfWidth
+            set sideCorners to an empty list of a cad vector3
+            loop corner from 0 to cornerCount:
+                set spot to the item at corner in profile
+                append (a cad vector3 with x ((rampValue's start's x + (ux * spot's x)) - (uy * across)), y ((rampValue's start's y + (uy * spot's x)) + (ux * across)) and z (lift + spot's y)) to sideCorners
+            append sideCorners to sides
+        set rightSide to the item at 0 in sides
+        set leftSide to the item at 1 in sides
+        set sumX to 0.0
+        set sumY to 0.0
+        set sumZ to 0.0
+        loop corner from 0 to cornerCount:
+            set sumX to sumX + ((the item at corner in rightSide)'s x + (the item at corner in leftSide)'s x)
+            set sumY to sumY + ((the item at corner in rightSide)'s y + (the item at corner in leftSide)'s y)
+            set sumZ to sumZ + ((the item at corner in rightSide)'s z + (the item at corner in leftSide)'s z)
+        set share to 1.0 / ((cornerCount * 2) as a 64 bit floating-point number)
+        set centre to a cad vector3 with x (sumX * share), y (sumY * share) and z (sumZ * share)
+        lay bim ramp face rightSide away from centre into (the address of solid)
+        lay bim ramp face leftSide away from centre into (the address of solid)
+        loop corner from 0 to cornerCount:
+            set next to the remainder of (corner + 1) divided by cornerCount
+            set band to an empty list of a cad vector3
+            append (the item at corner in rightSide) to band
+            append (the item at next in rightSide) to band
+            append (the item at next in leftSide) to band
+            append (the item at corner in leftSide) to band
+            lay bim ramp face band away from centre into (the address of solid)
+            free band
+        free rightSide
+        free leftSide
+        free sides
+        free profile
+        return solid
