@@ -9,6 +9,7 @@
 import bim/bim_model.dl
 import pattern/common/bim_window_construction.dl
 import architectural/stairs/bim_ramp.dl
+import architectural/stairs/bim_stair_spiral.dl
 
 # One derived part: a linear element and the type it is of.
 class:
@@ -45,9 +46,12 @@ function the bim riser height of stair {bim stair record:stairValue} in {bim mod
         return (the bim climb of stair stairValue in modelValue) / (stairValue's riserCount as a 64 bit floating-point number)
 
 # Each tread's going: the run over the treads, one fewer than the risers
-# (the last riser lands on the floor above).
+# (the last riser lands on the floor above); a spiral stair's on its
+# walking line.
 function the bim going of stair {bim stair record:stairValue}:
     execute:
+        if bim stair stairValue is spiral:
+            return the bim spiral going of stairValue
         return (the cad distance from stairValue's start to stairValue's finish) / ((stairValue's riserCount - 1) as a 64 bit floating-point number)
 
 # The treads and stringers of `stairValue`, in its storey's coordinates
@@ -112,6 +116,8 @@ function the bim part type {integer:partSlot} of {a 64 bit integer:elementId} or
 
 function the bim parts of stair {bim stair record:stairValue} in {bim model record:modelValue}:
     execute:
+        if bim stair stairValue is spiral:
+            return the bim parts of spiral stair stairValue in modelValue
         set derived to a cad topology list of a bim stair part record
         set run to the cad distance from stairValue's start to stairValue's finish
         if (run < 1e-9) or (stairValue's riserCount < 2):
@@ -179,6 +185,8 @@ function the bim foot height at {cad vector2:location} under {bim railing record
         if found's valid = false:
             return 0.0
         set stairValue to the item at found's position in (modelValue's stairs's values)
+        if bim stair stairValue is spiral:
+            return the bim spiral foot height at location on stairValue in modelValue
         set run to the cad distance from stairValue's start to stairValue's finish
         if run < 1e-9:
             return 0.0
@@ -187,6 +195,19 @@ function the bim foot height at {cad vector2:location} under {bim railing record
         set along to ((location's x - stairValue's start's x) * ux) + ((location's y - stairValue's start's y) * uy)
         set along to the maximum of 0.0 and (the minimum of run and along)
         return along * ((the bim riser height of stair stairValue in modelValue) / (the bim going of stair stairValue))
+
+# The same at the point `pathShare` of the way along the railing's path: on
+# a spiral stair (whose railing paths follow its arcs, `the bim railing
+# paths of spiral stair`) that share of its climb, as its plan points
+# repeat after a full turn.
+function the bim foot height at {cad vector2:location} reached {a 64 bit floating-point number:pathShare} under {bim railing record:railingValue} in {bim model record:modelValue}:
+    execute:
+        set found to the bim stair index of railingValue's hostId in modelValue
+        if found's valid:
+            set hostStair to the item at found's position in (modelValue's stairs's values)
+            if bim stair hostStair is spiral:
+                return (the maximum of 0.0 and (the minimum of 1.0 and pathShare)) * (the bim climb of stair hostStair in modelValue)
+        return the bim foot height at location under railingValue in modelValue
 
 # The posts and rails of `railingValue`: on every segment posts at most a
 # metre apart (and at every corner), and a round rail on top.
@@ -202,10 +223,18 @@ function the bim parts of railing {bim railing record:railingValue} in {bim mode
         # Balusters at this spacing between the posts (none when unset).
         set balusterSpacing to ((the bim setting (bim baluster spacing setting) of railingValue's id in modelValue)'s value as a 64 bit floating-point number) / 1000.0
         set pathPoints to railingValue's points's values
+        # The path's length, and how far along it each segment starts.
+        set pathTotal to 0.0
+        loop segment from 0 to ((the length of pathPoints) - 1):
+            set pathTotal to pathTotal + (the cad distance from (the item at segment in pathPoints) to (the item at (segment + 1) in pathPoints))
+        set pathTotal to the maximum of 1e-9 and pathTotal
+        set pathBefore to 0.0
         loop segment from 0 to ((the length of pathPoints) - 1):
             set from to the item at segment in pathPoints
             set onto to the item at (segment + 1) in pathPoints
             set segmentLength to the cad distance from from to onto
+            set segmentStart to pathBefore
+            set pathBefore to pathBefore + segmentLength
             if segmentLength > 1e-9:
                 set postCount to 1
                 loop while ((segmentLength / (postCount as a 64 bit floating-point number)) > (the bim post spacing)):
@@ -216,13 +245,13 @@ function the bim parts of railing {bim railing record:railingValue} in {bim mode
                 loop postCursor from firstPost to (postCount + 1):
                     set fraction to (postCursor as a 64 bit floating-point number) / (postCount as a 64 bit floating-point number)
                     set spot to a cad vector2 with x (from's x + ((onto's x - from's x) * fraction)) and y (from's y + ((onto's y - from's y) * fraction))
-                    set footHeight to the bim foot height at spot under railingValue in modelValue
+                    set footHeight to the bim foot height at spot reached ((segmentStart + (segmentLength * fraction)) / pathTotal) under railingValue in modelValue
                     set postFoot to a cad vector3 with x spot's x, y spot's y and z footHeight
                     set postTop to a cad vector3 with x spot's x, y spot's y and z (footHeight + railingValue's height)
                     set postElement to @intrinsic("construct", a bim linear record, railingValue's id, the bim refused id, railingValue's levelId, postFoot, postTop, 0.0, 0.0, (a cad vector2 with x 1.0 and y 1.0))
                     append (@intrinsic("construct", a bim stair part record, postElement, postType)) to (derived's values)
-                set fromTop to (the bim foot height at from under railingValue in modelValue) + railingValue's height
-                set ontoTop to (the bim foot height at onto under railingValue in modelValue) + railingValue's height
+                set fromTop to (the bim foot height at from reached (segmentStart / pathTotal) under railingValue in modelValue) + railingValue's height
+                set ontoTop to (the bim foot height at onto reached ((segmentStart + segmentLength) / pathTotal) under railingValue in modelValue) + railingValue's height
                 set railStart to a cad vector3 with x from's x, y from's y and z fromTop
                 set railFinish to a cad vector3 with x onto's x, y onto's y and z ontoTop
                 set railElement to @intrinsic("construct", a bim linear record, railingValue's id, the bim refused id, railingValue's levelId, railStart, railFinish, 0.0, 0.0, (a cad vector2 with x 1.0 and y 1.0))
@@ -236,7 +265,7 @@ function the bim parts of railing {bim railing record:railingValue} in {bim mode
                         if (fromPost > ((postType's width * 0.5) + 0.01)) and ((postGap - fromPost) > ((postType's width * 0.5) + 0.01)):
                             set fraction to balusterAlong / segmentLength
                             set spot to a cad vector2 with x (from's x + ((onto's x - from's x) * fraction)) and y (from's y + ((onto's y - from's y) * fraction))
-                            set footHeight to the bim foot height at spot under railingValue in modelValue
+                            set footHeight to the bim foot height at spot reached ((segmentStart + balusterAlong) / pathTotal) under railingValue in modelValue
                             set balusterFoot to a cad vector3 with x spot's x, y spot's y and z (footHeight + 0.05)
                             set balusterTop to a cad vector3 with x spot's x, y spot's y and z ((footHeight + railingValue's height) - (railType's width * 0.5))
                             set balusterElement to @intrinsic("construct", a bim linear record, railingValue's id, the bim refused id, railingValue's levelId, balusterFoot, balusterTop, 0.0, 0.0, (a cad vector2 with x 1.0 and y 1.0))
@@ -247,6 +276,8 @@ function the bim parts of railing {bim railing record:railingValue} in {bim mode
 # The two sides of `stairValue` as railing paths, 50 mm inside its edges.
 function the bim railing paths of stair {bim stair record:stairValue}:
     execute:
+        if bim stair stairValue is spiral:
+            return the bim railing paths of spiral stair stairValue
         set sidePaths to an empty list of the type of (an empty list of a cad vector2)
         set run to the cad distance from stairValue's start to stairValue's finish
         if run < 1e-9:
