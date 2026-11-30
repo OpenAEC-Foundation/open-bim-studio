@@ -31,6 +31,8 @@ From it the tool writes, in units/<name>/:
                the client; constants (`replacement:` functions) are copied
 
 Usage:
+  unit_seam.py check NAME     refresh and re-point imports when the unit's
+                              files or their callers changed (build.sh)
   unit_seam.py refresh NAME   all of seam, the probe compiles, types and
                               generate (under the compiler lock)
   unit_seam.py seam NAME      find the patterns callers use; write the probe
@@ -657,6 +659,38 @@ def command_imports(repo, args):
     print(f"{changed} files now import facades of units/{unit.name}")
 
 
+def fingerprint(repo, unit):
+    """What the generated seam depends on: UNIT, the unit files' function
+    headers and classes, and the patterns callers use."""
+    tree = import_closure.Tree(repo)
+    digest = hashlib.sha256((unit.folder / "UNIT").read_bytes())
+    for path in unit.paths:
+        for definition in definitions_of(path):
+            digest.update(definition.pattern.encode("utf-8") + (b"L" if definition.local else b"P"))
+            if definition.replacement:
+                digest.update("\n".join(definition.lines).encode("utf-8"))
+        for block in classes_of(path):
+            digest.update(block.encode("utf-8"))
+    for pattern in sorted(seam_patterns(tree, unit)):
+        digest.update(pattern.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def command_check(repo, args):
+    """Refresh the unit when what its seam depends on changed since it was
+    written (units/<name>/seam.fingerprint); build.sh runs this first."""
+    unit = Unit(repo, args.name)
+    stored = unit.folder / "seam.fingerprint"
+    current = fingerprint(repo, unit)
+    if stored.exists() and stored.read_text(encoding="utf-8").strip() == current:
+        return
+    print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
+    command_refresh(repo, args)
+    command_imports(repo, args)
+    stored.write_text(fingerprint(repo, unit) + "\n", encoding="utf-8")
+    print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
+
+
 def command_refresh(repo, args):
     """The whole round: find the seam, probe its result types (three
     compiles: the results, the items of list results, the items of lists of
@@ -695,11 +729,14 @@ def main(argv):
     one.add_argument("name")
     one = sub.add_parser("refresh")
     one.add_argument("name")
+    one = sub.add_parser("check")
+    one.add_argument("name")
     args = parser.parse_args(argv)
     repo = pathlib.Path(args.root).resolve()
     try:
         {"seam": command_seam, "types": command_types, "generate": command_generate,
-         "imports": command_imports, "refresh": command_refresh}[args.command](repo, args)
+         "imports": command_imports, "refresh": command_refresh,
+         "check": command_check}[args.command](repo, args)
     except SeamError as error:
         print(f"unit_seam: {error}", file=sys.stderr)
         return 1

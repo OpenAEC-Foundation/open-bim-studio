@@ -158,6 +158,11 @@ build_unit_libraries() {
     built_objects=""
     for unit in $library_units; do
         archive="$out/units/libobs$unit.a"
+        # A generated seam (units/NAME/UNIT) is written again when the unit's
+        # files or their callers changed (tools/unit_seam.py check).
+        if [ -f "units/$unit/UNIT" ]; then
+            python3 -B tools/unit_seam.py check "$unit" || exit 1
+        fi
         digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$(stat -c '%s:%Y' "$dynlex")" "flags:-O2" "globals:obs-only")
         if [ ! -f "$out/units/obs$unit.o" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
             if ! "$dynlex" "units/$unit/exposed.dl" --emit-object --no-main -O2 -o "$out/units/obs$unit.o" > "$out/units/obs$unit.diag" 2>&1 || [ -s "$out/units/obs$unit.diag" ]; then
