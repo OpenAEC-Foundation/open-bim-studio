@@ -858,19 +858,41 @@ def fingerprint(repo, unit):
     return digest.hexdigest()
 
 
+def tree_digest(repo):
+    """A quick digest of every source file: when it has not changed since the
+    last check, neither has any seam's fingerprint."""
+    digest = hashlib.sha256()
+    for path in sorted(repo.rglob("*.dl")):
+        relative = path.relative_to(repo)
+        if relative.parts[0] in ("build", "spikes", "reference", "docs"):
+            continue
+        digest.update(str(relative).encode("utf-8") + b"\0" + path.read_bytes())
+    for spec in sorted(repo.glob("units/*/UNIT")):
+        digest.update(spec.read_bytes())
+    return digest.hexdigest()
+
+
 def command_check(repo, args):
     """Refresh the unit when what its seam depends on changed since it was
-    written (units/<name>/seam.fingerprint); build.sh runs this first."""
+    written (units/<name>/seam.fingerprint); build.sh runs this first. The
+    full fingerprint takes seconds, so a quick digest of the tree, kept in
+    build/, skips it when nothing changed."""
     unit = Unit(repo, args.name)
+    quick = repo / "build" / "units" / f"{unit.name}.tree-digest"
+    tree_now = tree_digest(repo)
+    if quick.exists() and quick.read_text(encoding="utf-8").strip() == tree_now:
+        return
     stored = unit.folder / "seam.fingerprint"
     current = fingerprint(repo, unit)
-    if stored.exists() and stored.read_text(encoding="utf-8").strip() == current:
-        return
-    print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
-    command_refresh(repo, args)
-    command_imports(repo, args)
-    stored.write_text(fingerprint(repo, unit) + "\n", encoding="utf-8")
-    print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
+    if not (stored.exists() and stored.read_text(encoding="utf-8").strip() == current):
+        print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
+        command_refresh(repo, args)
+        command_imports(repo, args)
+        stored.write_text(fingerprint(repo, unit) + "\n", encoding="utf-8")
+        print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
+        tree_now = tree_digest(repo)
+    quick.parent.mkdir(parents=True, exist_ok=True)
+    quick.write_text(tree_now + "\n", encoding="utf-8")
 
 
 def command_refresh(repo, args):

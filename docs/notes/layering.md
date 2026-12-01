@@ -60,3 +60,14 @@ only on the standard library. Both rendering and the application consume it.
 Regional catalogues remain data; BIM type factories belong to their domain
 modules. This removes the unused BIM dependency instead of introducing a
 renderer-to-service exception in the baseline.
+
+## Library units (2026-11-30)
+
+The units of `docs/superpowers/specs/2026-11-30-ui-compile-units-design.md`
+(`units/<name>/UNIT`) are compiled only in their libraries; every other file
+imports a unit file's facade, `units/<name>/facade/<path>`, never the file.
+`scripts/check-layers.sh` refuses a direct import and places the facades in
+layer 1. Units form an acyclic graph (model, gpu, scene, views; files, ifc,
+ifcwrite; drawing): each unit's record classes are copied for its callers,
+and in a cycle a library would compile its own classes twice. Cutting the
+model and the services out removed 61 baseline edges (103 to 42).
