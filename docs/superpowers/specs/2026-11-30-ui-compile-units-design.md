@@ -142,8 +142,10 @@ The "before" rows were measured on a clean export of `b4638f7` with
 kernel library rebuild of about 16 s that `build.sh` caused on every command
 until this branch (it rewrote `kernel/api/client.dl` each time).
 
-**Checked:** the four tests above; a sample of 105 tests across all modules
-(three per module part, then four more), all PASS after the fixes below;
+**Checked:** the four tests above; 114 tests across all modules on the
+final commit (three, then four more per module part, the formats' and
+drawing tests, `four_families`, `api_types`, `grid_ifc_roundtrip`), all
+PASS, in 46 minutes against 169 for 105 of them before;
 `drawing_seam` gives byte-identical DXF, DWG and SVG to the source tests;
 the application builds and `--self-test` runs. **Not checked:** the full
 test set (about nine hours before, not run), the application's window (the
