@@ -27,6 +27,7 @@ import units/model/facade/bim/bim_pens.dl
 import units/views/facade/views/sheets/bim_sheet.dl
 import units/model/facade/elements/connection/bim_connections.dl
 import ui/editor/bim_crop_sketch.dl
+import units/model/facade/bim/bim_index.dl
 import units/scene/facade/architectural/openings/bim_opening_symbol.dl
 
 # The triangles of an evaluated element (`id`) as built (`serial`, from
@@ -444,31 +445,209 @@ function refresh bim plan projection in {a pointer to a bim plan projection reco
         else:
             set projectionHolder's keptAbove to an empty bim kept projection
 
+# How dashed edges are chained (`append bim plan edges`): the room an end
+# of an edge takes in the key that sorts the ends by where they lie (2 to
+# the 22nd ends), the cells of that key's grid along x and along y (2 to
+# the 20th each, the grid wrapping round), the grid's spacing in metres,
+# how near two ends must lie to meet (metres), and the cosine of the most
+# a chain turns where two edges meet (20 degrees): at a sharper corner the
+# dashes start afresh, as at a roof's corners.
+local function the bim plan dash key room:
+    replacement:
+        4194304
+local function the bim plan dash cells:
+    replacement:
+        1048576
+local function the bim plan dash grid:
+    replacement:
+        0.0001
+local function the bim plan dash reach:
+    replacement:
+        0.000001
+local function the bim plan dash turn:
+    replacement:
+        0.94
+
+# End `endNumber` of `projectedEdges`: twice an edge's place for its
+# start, and one more for its finish.
+local function the bim plan dash end {integer:endNumber} of {a pointer to a list:projectedEdges}:
+    execute:
+        set owner to the item at (endNumber / 2) in projectedEdges
+        if (the remainder of endNumber divided by 2) = 0:
+            return owner's start
+        return owner's finish
+
+# The other end of the edge of end `endNumber`.
+local function the bim plan dash far end of {integer:endNumber}:
+    execute:
+        if (the remainder of endNumber divided by 2) = 0:
+            return endNumber + 1
+        return endNumber - 1
+
+# Whether the dashes run on from end `firstEnd` of `projectedEdges` to end
+# `secondEnd`: they are ends of two edges, lie together, and the second
+# edge carries on from the first turning by less than `the bim plan dash
+# turn`.
+local function bim plan dash ends {integer:firstEnd} and {integer:secondEnd} of {a pointer to a list:projectedEdges} run on:
+    execute:
+        if (firstEnd / 2) = (secondEnd / 2):
+            return false
+        set firstSpot to the bim plan dash end firstEnd of projectedEdges
+        set secondSpot to the bim plan dash end secondEnd of projectedEdges
+        if (the cad distance from firstSpot to secondSpot) > (the bim plan dash reach):
+            return false
+        set firstFar to the bim plan dash end (the bim plan dash far end of firstEnd) of projectedEdges
+        set secondFar to the bim plan dash end (the bim plan dash far end of secondEnd) of projectedEdges
+        set firstLength to the cad distance from firstSpot to firstFar
+        set secondLength to the cad distance from secondSpot to secondFar
+        if (firstLength <= 0.0) or (secondLength <= 0.0):
+            return false
+        set alignment to (((firstFar's x - firstSpot's x) * (secondFar's x - secondSpot's x)) + ((firstFar's y - firstSpot's y) * (secondFar's y - secondSpot's y))) / (firstLength * secondLength)
+        return alignment < (0.0 - (the bim plan dash turn))
+
+# For each end of `projectedEdges` (`the bim plan dash end`), the end of
+# another edge the dashes run on to there, or -1: two ends that lie
+# together alone (where three or more meet, or an edge lies twice, the
+# dashes start afresh). The ends are sorted by their cell on a fine grid,
+# so that finding them costs a sort, not a search of every pair.
+local function the bim plan dash links of {a pointer to a list:projectedEdges}:
+    execute:
+        set edgeTotal to the length of projectedEdges
+        set endLinks to an empty list of an integer
+        loop endCursor from 0 to (2 * edgeTotal):
+            append (0 - 1) to endLinks
+        if (edgeTotal = 0) or ((2 * edgeTotal) > (the bim plan dash key room)):
+            return endLinks
+        set keyRoom to (the bim plan dash key room) as a 64 bit integer
+        set cellRoom to (the bim plan dash cells) as a 64 bit integer
+        set gridOrigin to (the item at 0 in projectedEdges)'s start
+        set endKeys to an empty list of a 64 bit integer
+        loop endCursor from 0 to (2 * edgeTotal):
+            set endSpot to the bim plan dash end endCursor of projectedEdges
+            set cellX to the remainder of ((the rounded value of ((endSpot's x - gridOrigin's x) / (the bim plan dash grid))) as a 64 bit integer) divided by cellRoom
+            if cellX < 0:
+                set cellX to cellX + cellRoom
+            set cellY to the remainder of ((the rounded value of ((endSpot's y - gridOrigin's y) / (the bim plan dash grid))) as a 64 bit integer) divided by cellRoom
+            if cellY < 0:
+                set cellY to cellY + cellRoom
+            append ((((cellX * cellRoom) + cellY) * keyRoom) + (endCursor as a 64 bit integer)) to endKeys
+        sort and deduplicate bim ids endKeys
+        set groupStart to 0
+        loop while groupStart < the length of endKeys:
+            set groupCell to (the item at groupStart in endKeys) / keyRoom
+            set groupEnd to groupStart + 1
+            set grouping to true
+            loop while grouping:
+                if groupEnd >= the length of endKeys:
+                    set grouping to false
+                else if ((the item at groupEnd in endKeys) / keyRoom) = groupCell:
+                    set groupEnd to groupEnd + 1
+                else:
+                    set grouping to false
+            if (groupEnd - groupStart) = 2:
+                set firstEnd to (the remainder of (the item at groupStart in endKeys) divided by keyRoom) as an integer
+                set secondEnd to (the remainder of (the item at (groupStart + 1) in endKeys) divided by keyRoom) as an integer
+                if bim plan dash ends firstEnd and secondEnd of projectedEdges run on:
+                    replace item at index firstEnd in endLinks with secondEnd
+                    replace item at index secondEnd in endLinks with firstEnd
+            set groupStart to groupEnd
+        free endKeys
+        return endLinks
+
+# Appends, as pairs, the line through the pixels `chainPixels` dashed:
+# pieces `dash` long, gaps half as long, running on from one stretch of the
+# line to the next.
+local function append bim plan dashes along {a pointer to a list:chainPixels} dashing {a 64 bit floating-point number:dash} into {a pointer to a list:pairs}:
+    execute:
+        set onDash to true
+        set pieceLeft to dash
+        loop pointCursor from 1 to the length of chainPixels:
+            set here to the item at (pointCursor - 1) in chainPixels
+            set following to the item at pointCursor in chainPixels
+            set total to the cad distance from here to following
+            set position to 0.0
+            loop while (total - position) > 0.000000001:
+                set pieceStep to the minimum of pieceLeft and (total - position)
+                if onDash:
+                    append (a cad vector2 with x (here's x + (((following's x - here's x) * position) / total)) and y (here's y + (((following's y - here's y) * position) / total))) to pairs
+                    append (a cad vector2 with x (here's x + (((following's x - here's x) * (position + pieceStep)) / total)) and y (here's y + (((following's y - here's y) * (position + pieceStep)) / total))) to pairs
+                set position to position + pieceStep
+                set pieceLeft to pieceLeft - pieceStep
+                if pieceLeft <= 0.000000001:
+                    set onDash to onDash = false
+                    set pieceLeft to dash * 0.5
+                    if onDash:
+                        set pieceLeft to dash
+
 # Appends edges `projectedEdges` (plan coordinates) as pixel pairs through
 # `transform` to `pairs`, dashed when `dash` is above zero (pieces `dash`
-# long, gaps half as long, from the same end whichever way an edge runs,
-# as `append bim edges of slab` dashes a roof's edges).
+# long, gaps half as long, as `append bim edges of slab` dashes a roof's
+# edges). The dashes run on along a chain of edges that meet end to end
+# and carry on nearly straight (`the bim plan dash links of`): the facets
+# of a curved wall's face, each shorter than a dash, are dashed as one
+# line, not each from its own end, which drew them solid. A chain is
+# dashed from the same end whichever way its edges run (the smaller x,
+# then the smaller y), so that two running along the same stretch lay
+# their dashes in phase.
 local function append bim plan edges {a pointer to a list:projectedEdges} through {bim drawing transform record:transform} dashing {a 64 bit floating-point number:dash} into {a pointer to a list:pairs}:
     execute:
-        loop edgeCursor from 0 to the length of projectedEdges:
-            set planEdge to the item at edgeCursor in projectedEdges
-            set here to the bim pixel of planEdge's start through transform
-            set following to the bim pixel of planEdge's finish through transform
-            if dash <= 0.0:
-                append here to pairs
-                append following to pairs
-            else:
-                if (following's x < here's x) or ((following's x = here's x) and (following's y < here's y)):
-                    set swapped to here
-                    set here to following
-                    set following to swapped
-                set total to the cad distance from here to following
-                set position to 0.0
-                loop while (total > 0.0) and (position < total):
-                    set ending to the minimum of (position + dash) and total
-                    append (a cad vector2 with x (here's x + (((following's x - here's x) * position) / total)) and y (here's y + (((following's y - here's y) * position) / total))) to pairs
-                    append (a cad vector2 with x (here's x + (((following's x - here's x) * ending) / total)) and y (here's y + (((following's y - here's y) * ending) / total))) to pairs
-                    set position to ending + (dash * 0.5)
+        if dash <= 0.0:
+            loop edgeCursor from 0 to the length of projectedEdges:
+                set planEdge to the item at edgeCursor in projectedEdges
+                append (the bim pixel of planEdge's start through transform) to pairs
+                append (the bim pixel of planEdge's finish through transform) to pairs
+            return nothing
+        set edgeTotal to the length of projectedEdges
+        set endLinks to the bim plan dash links of projectedEdges
+        set walked to an empty list of an integer
+        loop edgeCursor from 0 to edgeTotal:
+            append 0 to walked
+        loop edgeCursor from 0 to edgeTotal:
+            if (the item at edgeCursor in walked) = 0:
+                # Back to the chain's first end: one no other edge runs on
+                # from, or this edge's start when the chain closes.
+                set firstEnd to 2 * edgeCursor
+                set seeking to true
+                loop while seeking:
+                    set partnerEnd to the item at firstEnd in endLinks
+                    if partnerEnd < 0:
+                        set seeking to false
+                    else if (partnerEnd / 2) = edgeCursor:
+                        set firstEnd to 2 * edgeCursor
+                        set seeking to false
+                    else:
+                        set firstEnd to the bim plan dash far end of partnerEnd
+                # Forward along the chain, its corners in pixels.
+                set chainPixels to an empty list of a cad vector2
+                append (the bim pixel of (the bim plan dash end firstEnd of projectedEdges) through transform) to chainPixels
+                set atEnd to firstEnd
+                set walking to true
+                loop while walking:
+                    replace item at index (atEnd / 2) in walked with 1
+                    set farEnd to the bim plan dash far end of atEnd
+                    append (the bim pixel of (the bim plan dash end farEnd of projectedEdges) through transform) to chainPixels
+                    set partnerEnd to the item at farEnd in endLinks
+                    if partnerEnd < 0:
+                        set walking to false
+                    else if (the item at (partnerEnd / 2) in walked) = 1:
+                        set walking to false
+                    else:
+                        set atEnd to partnerEnd
+                set chainFirst to the item at 0 in chainPixels
+                set chainLast to the last item of chainPixels
+                if (chainLast's x < chainFirst's x) or ((chainLast's x = chainFirst's x) and (chainLast's y < chainFirst's y)):
+                    set turnedPixels to an empty list of a cad vector2
+                    set pixelCursor to the length of chainPixels
+                    loop while pixelCursor > 0:
+                        set pixelCursor to pixelCursor - 1
+                        append (the item at pixelCursor in chainPixels) to turnedPixels
+                    append bim plan dashes along turnedPixels dashing dash into pairs
+                    free turnedPixels
+                else:
+                    append bim plan dashes along chainPixels dashing dash into pairs
+                free chainPixels
+        free walked
+        free endLinks
 
 # The edges `projection` holds for the plan of `planEditor`, recorded on
 # `canvas` through `transform`: those below the cut in the visible pen,
