@@ -3492,6 +3492,8 @@ function set bim level {a 64 bit integer:levelId} at {a 64 bit floating-point nu
             set wallValue to the item at cursor in (target's walls's values)
             if (wallValue's topLevelId != the bim refused id) and ((wallValue's levelId = levelId) or (wallValue's topLevelId = levelId)):
                 ignore (hold bim wall wallValue's id top at level wallValue's topLevelId in target)
+        # Columns held at a level keep reaching it.
+        refresh bim column tops in target
         loop cursor from 0 to the length of (target's slabs's values):
             set slabValue to the item at cursor in (target's slabs's values)
             if slabValue's levelId = levelId:
@@ -4531,6 +4533,148 @@ function move bim linear {a 64 bit integer:linearId} to {cad vector3:fromSpot} a
         note bim change of linearId in target
         return true
 
+# ---------------------------------------------------------------- a column's levels
+# A column (a linear element of the column role) stands between levels: its
+# base level is its storey (`levelId`), its base offset the height of its
+# lower end above it; its top is held at a top level plus a top offset, or
+# is unconnected, its height its own. The top level and the top offset (in
+# whole millimetres) are the column's settings (WERKBORD code
+# reservations), so a file without them reads as unconnected columns that
+# keep their geometry. A slanted column keeps its ends on the plan; only
+# their heights follow. `refresh bim column tops in` keeps every held top
+# at its level; every committed edit and every level moved runs it.
+function bim column top level setting:
+    replacement:
+        2402900
+function bim column top offset setting:
+    replacement:
+        2402901
+
+# The level column `columnId`'s top is held at, or the refused id
+# (unconnected).
+function the bim column top level of {a 64 bit integer:columnId} in {bim model record:modelValue}:
+    execute:
+        set reading to the bim setting (bim column top level setting) of columnId in modelValue
+        if reading's found:
+            return reading's value
+        return the bim refused id
+
+# How far column `columnId`'s held top lies above its top level, metres.
+function the bim column top offset of {a 64 bit integer:columnId} in {bim model record:modelValue}:
+    execute:
+        set reading to the bim setting (bim column top offset setting) of columnId in modelValue
+        return (reading's value as a 64 bit floating-point number) / 1000.0
+
+local function the bim column elevation of {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        set found to the bim level index of levelId in modelValue
+        if found's valid = false:
+            return 0.0
+        return (the item at found's position in (modelValue's levels's values))'s elevation
+
+# Column `columnId` on base level `baseLevelId`, its lower end `baseHeight`
+# above it; its top held `topOffset` above level `topLevelId`, or, for the
+# refused id, unconnected and `freeHeight` above its base. Its ends keep
+# their places on the plan. False, and nothing changed, when it is no
+# column, a level is gone, or its top would come less than 0.01 m above
+# its base.
+function place bim column {a 64 bit integer:columnId} on {a 64 bit integer:baseLevelId} base {a 64 bit floating-point number:baseHeight} top {a 64 bit integer:topLevelId} offset {a 64 bit floating-point number:topOffset} height {a 64 bit floating-point number:freeHeight} in {a pointer to a bim model record:target}:
+    execute:
+        set found to the bim linear index of columnId in (@intrinsic("dereference", target))
+        if (found's valid = false) or ((the bim level index of baseLevelId in (@intrinsic("dereference", target)))'s valid = false):
+            return false
+        set columnValue to the item at found's position in (target's linears's values)
+        if (the bim type of linear columnValue in (@intrinsic("dereference", target)))'s role != bim column role:
+            return false
+        set held to topLevelId != the bim refused id
+        set headHeight to baseHeight + freeHeight
+        if held:
+            if (the bim level index of topLevelId in (@intrinsic("dereference", target)))'s valid = false:
+                return false
+            set headHeight to ((the bim column elevation of topLevelId in (@intrinsic("dereference", target))) + topOffset) - (the bim column elevation of baseLevelId in (@intrinsic("dereference", target)))
+        if (headHeight - baseHeight) < 0.01:
+            return false
+        if columnValue's levelId != baseLevelId:
+            set columnValue's levelId to baseLevelId
+            replace item at index found's position in (target's linears's values) with columnValue
+        set footSpot to columnValue's start
+        set headSpot to columnValue's finish
+        set headFirst to columnValue's finish's z < columnValue's start's z
+        if headFirst:
+            set footSpot to columnValue's finish
+            set headSpot to columnValue's start
+        set footSpot's z to baseHeight
+        set headSpot's z to headHeight
+        if headFirst:
+            ignore move bim linear columnId to headSpot and footSpot turned columnValue's angle in target
+        else:
+            ignore move bim linear columnId to footSpot and headSpot turned columnValue's angle in target
+        set offsetMillimetres to (@intrinsic("ceil", (topOffset * 1000.0) - 0.5)) as a 64 bit integer
+        set offsetKept to held and (offsetMillimetres != (0 as a 64 bit integer))
+        set bim setting (bim column top level setting) of columnId to topLevelId keeping held in target
+        set bim setting (bim column top offset setting) of columnId to offsetMillimetres keeping offsetKept in target
+        return true
+
+# Whether linear element `linearValue` shows on the plan of storey
+# `levelId`: on its own storey's, and a column on that of every storey it
+# passes through (reaching above the storey's floor and below its top).
+function bim linear {bim linear record:linearValue} stands on storey {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        if linearValue's levelId = levelId:
+            return true
+        set storeyFound to the bim level index of levelId in modelValue
+        if (storeyFound's valid = false) or ((the bim type of linear linearValue in modelValue)'s role != bim column role):
+            return false
+        set storeyValue to the item at storeyFound's position in (modelValue's levels's values)
+        set footElevation to the bim column elevation of linearValue's levelId in modelValue
+        set lowEnd to footElevation + (the minimum of linearValue's start's z and linearValue's finish's z)
+        set highEnd to footElevation + (the maximum of linearValue's start's z and linearValue's finish's z)
+        return (lowEnd < ((storeyValue's elevation + storeyValue's height) - 0.001)) and (highEnd > (storeyValue's elevation + 0.001))
+
+# Every held column top at its level plus its top offset; a column whose
+# top level is gone becomes unconnected and keeps its height. Columns
+# already in place are not touched (nothing is journalled).
+function refresh bim column tops in {a pointer to a bim model record:target}:
+    execute:
+        set heldColumns to an empty list of a 64 bit integer
+        loop cursor from 0 to the length of (target's settings's values):
+            set settingEntry to the item at cursor in (target's settings's values)
+            if settingEntry's code = bim column top level setting:
+                append settingEntry's elementId to heldColumns
+        loop cursor from 0 to the length of heldColumns:
+            set columnId to the item at cursor in heldColumns
+            set found to the bim linear index of columnId in (@intrinsic("dereference", target))
+            set topLevelId to the bim column top level of columnId in (@intrinsic("dereference", target))
+            if found's valid = false:
+                restore bim setting (bim column top level setting) of columnId to topLevelId keeping false in target
+                restore bim setting (bim column top offset setting) of columnId to topLevelId keeping false in target
+            else if (the bim level index of topLevelId in (@intrinsic("dereference", target)))'s valid = false:
+                set bim setting (bim column top level setting) of columnId to topLevelId keeping false in target
+                set bim setting (bim column top offset setting) of columnId to topLevelId keeping false in target
+            else:
+                set columnValue to the item at found's position in (target's linears's values)
+                set footHeight to the minimum of columnValue's start's z and columnValue's finish's z
+                set headNow to the maximum of columnValue's start's z and columnValue's finish's z
+                set headWanted to ((the bim column elevation of topLevelId in (@intrinsic("dereference", target))) + (the bim column top offset of columnId in (@intrinsic("dereference", target)))) - (the bim column elevation of columnValue's levelId in (@intrinsic("dereference", target)))
+                if ((the absolute value of (headWanted - headNow)) > 1e-7) and ((headWanted - footHeight) >= 0.01):
+                    ignore place bim column columnId on columnValue's levelId base footHeight top topLevelId offset (the bim column top offset of columnId in (@intrinsic("dereference", target))) height (headNow - footHeight) in target
+        free heldColumns
+
+# New column `columnId` held at the level above its storey, as the column
+# tool places it; with no level above it stays unconnected.
+function hold bim column {a 64 bit integer:columnId} at the level above in {a pointer to a bim model record:target}:
+    execute:
+        set found to the bim linear index of columnId in (@intrinsic("dereference", target))
+        if found's valid = false:
+            return false
+        set columnValue to the item at found's position in (target's linears's values)
+        set aboveFound to the bim level next to columnValue's levelId going up true in (@intrinsic("dereference", target))
+        if aboveFound's valid = false:
+            return false
+        set footHeight to the minimum of columnValue's start's z and columnValue's finish's z
+        set headNow to the maximum of columnValue's start's z and columnValue's finish's z
+        return place bim column columnId on columnValue's levelId base footHeight top ((the item at aboveFound's position in (target's levels's values))'s id) offset 0.0 height (headNow - footHeight) in target
+
 # Linear element `linearId` of type `typeId` instead.
 function set bim linear {a 64 bit integer:linearId} type to {a 64 bit integer:typeId} in {a pointer to a bim model record:target}:
     execute:
@@ -4915,6 +5059,8 @@ function commit bim transaction in {a pointer to a bim document record:documentV
     execute:
         # Walls follow the levels and plates their tops are constrained to.
         refresh bim wall tops in (the address of (documentValue's current))
+        # Columns follow the levels their tops are held at.
+        refresh bim column tops in (the address of (documentValue's current))
         # A provisional gesture may still be cancelled without losing redo.
         trim bim undo stack (documentValue's undoStack's values)
         set documentValue's redoStack to a cad topology list of a bim model record

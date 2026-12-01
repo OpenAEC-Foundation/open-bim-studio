@@ -21,6 +21,8 @@ reserved number for another function. Record new public command codes in advance
 
 | Code / range | Kind | Reserved for | Reserved by (date) |
 |---|---|---|---|
+| **2402900–2402901** | settings on a column | The level a column's top is held at (its id; absent: unconnected, its height its own) and its top offset above it in whole millimetres (absent: 0). The base level is the column's storey, the base offset its lower end's height above it (bim/bim_model.dl, `place bim column`) | Computer 1, `agent/column-levels` (1 December 2026) |
+| **12890–12894** | properties | A column's Base level (menu), Base offset (typed), Top level (menu: Unconnected and the levels), Top offset (typed, held at a level) and Unconnected height (typed, unconnected) | Computer 1, `agent/column-levels` (1 December 2026) |
 | **2402600–2402601** | settings on a wall (later also a linear element) | How the wall's start (2402600) and finish (2402601) join: 0 Automatic, 1 Mitre, 2 Butt with this wall running through, 3 Butt with the other running through, 4 and 5 Square off likewise, 6 Not joined. Absent: Automatic, as before. At an L join the editor writes both ends, mirrored; a missing end reads its partner's mirrored (bim/bim_joins.dl) | Computer 1, `mod/ui/editor/join-handles` (7 November 2026) |
 | **12850–12852** | properties | A selected join's Join style (click: Automatic, Mitre, Butt, Square off), Runs through (click, at an L join) and Not joined (click) | Computer 1, `mod/ui/editor/join-handles` (7 November 2026) |
 | **40** | selection kind | A join (`bim join picked`): the selection id is the wall whose end names it, the part code that end (0 start, 1 finish) | Computer 1, `mod/ui/editor/join-handles` (7 November 2026) |
