@@ -214,17 +214,142 @@ def caller_files(tree, unit):
     return roots
 
 
-def seam_patterns(tree, unit):
+def seam_patterns(tree, unit, sites=None):
     cut = set(unit.paths)
     roots = caller_files(tree, unit)
     own = (tree.repo / "units" / unit.name).resolve()
-    files = {f for f in tree.closure(roots) if own not in f.parents} | cut
+    # Not through the unit's own generated files: they define its patterns
+    # again and may still import what the unit no longer holds.
+    owned = {f for f in tree.closure(roots) if own in f.parents}
+    files = import_closure.closure_without(tree, roots, owned) | cut
     group = lambda p: "cut" if p in cut else "rest"
     used = collections.Counter()
     for defining, pattern, caller, path, number in import_closure.calls(tree, sorted(files), group):
         if defining == "cut" and caller == "rest":
             used[pattern] += 1
+            if sites is not None:
+                sites[pattern].append((path, number))
     return used
+
+
+# Inferring list element types ------------------------------------------------------
+
+LIST_DECLARATION = re.compile(r"^\s*set (\w+) to (an empty list of|a cad topology list of) (.+?)\s*$")
+
+
+def member_lists(tree, files):
+    """member name -> element types of `X as the type of (a cad topology list of T)`."""
+    found = collections.defaultdict(set)
+    for path in files:
+        for block in classes_of(path):
+            for line in block.splitlines():
+                match = re.match(r"^\s+(\w+) as the type of \(a cad topology list of (.+)\)\s*$", line)
+                if match:
+                    found[match.group(1)].add(match.group(2).strip())
+    return found
+
+
+def argument_regex(definition):
+    pieces = []
+    for token in re.findall(r"\{[^{}]*\}|\[[^\]]*\]|[^\s{}\[\]]+", definition.pattern):
+        if token.startswith("{"):
+            pieces.append(r"(.+?)")
+        elif token.startswith("["):
+            inner = token[1:-1]
+            pieces.append(r"(?:" + "|".join(re.escape(w) + r"\s+" for w in inner.split("|") if w) + r")?" if "|" in inner else re.escape(inner))
+        else:
+            pieces.append(re.escape(token))
+    text = r"\s*".join(pieces)
+    return re.compile(r"(?<![\w'])" + text + r"(?=\s*(?:$|\)|:| to | in | into | and | with |,))")
+
+
+def element_of(expression, lines, number, members, known):
+    """The element type of a list expression at line `number`, or None."""
+    text = expression.strip()
+    while text.startswith("(") and text.endswith(")") and text.count("(") == text.count(")"):
+        text = text[1:-1].strip()
+    match = re.fullmatch(r"(\w+)", text)
+    if match:
+        name = match.group(1)
+        for line in reversed(lines[:number]):
+            declared = LIST_DECLARATION.match(line)
+            if declared and declared.group(1) == name:
+                return None if declared.group(2).startswith("a cad") else declared.group(3)
+            assigned = re.match(r"^\s*set " + re.escape(name) + r" to (.+)$", line)
+            if assigned:
+                return known(assigned.group(1))
+            if re.match(r"^(local |exposed )?function ", line):
+                return None
+        return None
+    match = re.fullmatch(r"(\w+)'s values", text)
+    if match:
+        name = match.group(1)
+        for line in reversed(lines[:number]):
+            declared = LIST_DECLARATION.match(line)
+            if declared and declared.group(1) == name and declared.group(2).startswith("a cad"):
+                return declared.group(3)
+            if re.match(r"^(local |exposed )?function ", line):
+                break
+        return None
+    match = re.fullmatch(r".*'s (\w+)'s values", text)
+    if match and len(members.get(match.group(1), ())) == 1:
+        return next(iter(members[match.group(1)]))
+    return None
+
+
+def command_lists(repo, args):
+    """Suggests the `list:` lines of UNIT from the callers: the element type
+    of each list argument, where a call site shows it."""
+    tree = import_closure.Tree(repo)
+    unit = Unit(repo, args.name)
+    sites = collections.defaultdict(list)
+    used = seam_patterns(tree, unit, sites)
+    defined = definitions_by_pattern(unit)
+    files = tree.closure(caller_files(tree, unit)) | set(unit.paths)
+    members = member_lists(tree, files)
+    results = {}
+    seam = unit.folder / "seam.txt"
+    if seam.exists():
+        for line in seam.read_text(encoding="utf-8").splitlines():
+            kind, result, element, pattern = line.split("\t", 3)
+            if element != "-":
+                results[pattern] = element
+    probes = []
+    for pattern, element in results.items():
+        if pattern in defined:
+            probes.append((argument_regex(defined[pattern]), element))
+
+    def known(expression):
+        for regex, element in probes:
+            if regex.match(expression.strip()):
+                return element
+        return None
+
+    for pattern in sorted(used):
+        definition = defined.get(pattern)
+        if definition is None:
+            continue
+        names = [(i, name) for i, (kind, name) in enumerate(definition.parameters())
+                 if kind in ("a pointer to a list", "pointer to a list") and (pattern, name) not in unit.lists]
+        if not names:
+            continue
+        regex = argument_regex(definition)
+        votes = collections.defaultdict(collections.Counter)
+        for path, number in sites[pattern]:
+            lines = tree.read(path)
+            for match in regex.finditer(lines[number - 1]):
+                for index, name in names:
+                    found = element_of(match.group(index + 1), lines, number - 1, members, known)
+                    votes[name][found or "?"] += 1
+        for index, name in names:
+            tally = votes[name]
+            known_types = [t for t in tally if t != "?"]
+            line = f"list: {pattern} | {name} | {known_types[0] if len(known_types) == 1 else '?'}"
+            print(("" if len(known_types) == 1 else "# ") + line + f"    # evidence {dict(tally)}")
+
+
+def __unused():
+    return None
 
 
 # The probe -------------------------------------------------------------------------
@@ -235,13 +360,16 @@ def article(type_text):
         return "a boolean"
     if text == "pointer":
         return "a pointer"
-    if text.split()[0] in ("a", "an", "the"):
-        return text
-    return ("an " if text[0] in "aeiou" else "a ") + text
+    # A class named without its article: its pattern's article is optional
+    # (`[a|] analytic camera record`), and it may be "a" before a vowel.
+    return text
 
 
 def probe_value(type_text, element=None):
     """An expression of the type, for type checking only (never run)."""
+    if element is not None and type_text not in ("a pointer to a list", "pointer to a list"):
+        # A generic parameter made concrete in UNIT.
+        return f"(the value at (0 as a pointer to {element}))"
     if type_text is None:
         raise SeamError("untyped parameter")
     if type_text in ("pointer", "a pointer"):
@@ -418,11 +546,24 @@ def scalar(type_text):
     return SCALARS.get(type_text) if type_text else None
 
 
+def bare(type_text):
+    """A type as a cast names it: a class without the article the compiler's
+    report gives it (its pattern's article may not be that one)."""
+    if type_text in USER_SCALARS.values() or type_text.startswith("the type of") or type_text in ("a boolean", "a string", "a byte"):
+        return type_text
+    if type_text.startswith("a pointer to "):
+        return "a pointer to " + bare(type_text[len("a pointer to "):])
+    for article_word in ("an ", "a "):
+        if type_text.startswith(article_word):
+            return type_text[len(article_word):]
+    return type_text
+
+
 def result_storage(result, element):
     """The type a managed result is written as."""
     if result == "a cad topology list":
-        return f"the type of (a cad topology list of {element})"
-    return result
+        return f"the type of (a cad topology list of {bare(element)})"
+    return bare(result)
 
 
 def classify_result(result):
@@ -480,7 +621,8 @@ def shim_and_facade(unit, definition, result, element):
             # By value: the library reads the caller's copy through its address.
             shim_words.append(f"p{index} {{pointer:{value}}}")
             client_arguments.append(f"((the address of {name}) as a pointer)")
-            shim_arguments.append(f"(the value at ({value} as a pointer to {article(kind)}))")
+            concrete = unit.lists.get((definition.pattern, name)) or article(kind)
+            shim_arguments.append(f"(the value at ({value} as a pointer to {concrete}))")
     call = "(" + call_text(definition, shim_arguments) + ")"
     shape = classify_result(result)
     returns = None
@@ -519,9 +661,9 @@ def shim_and_facade(unit, definition, result, element):
     elif shape == "boolean":
         facade_body.append(f"return ({client_call}) = 1")
     elif shape == "typed pointer":
-        facade_body.append(f"return ({client_call}) as {result}")
+        facade_body.append(f"return ({client_call}) as {bare(result)}")
     elif shape == "list":
-        facade_body.append(f"return ({client_call}) as the type of (an empty list of {element})")
+        facade_body.append(f"return ({client_call}) as the type of (an empty list of {bare(element)})")
     else:
         facade_body.append(f"return {client_call}")
     shim = ([f"# returns: {returns}"] if returns else []) + [f"exposed function {shim_pattern}:", "    execute:"] + [
@@ -615,6 +757,10 @@ def command_generate(repo, args):
                 listed.add(definition.pattern)
     for name, lines in (("records.dl", records), ("exposed.dl", exposed)):
         (unit.folder / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # Facades of files the unit no longer holds go.
+    for stale in sorted((unit.folder / "facade").rglob("*.dl")) if (unit.folder / "facade").exists() else []:
+        if stale.resolve() not in facades and (repo / tree.name(stale.resolve())[len(f"units/{unit.name}/facade/"):]).resolve() not in facades:
+            stale.unlink()
     total = 0
     for path, lines in facades.items():
         out = repo / facade_path(unit, tree.name(path))
@@ -634,24 +780,35 @@ def facade_path(unit, name):
 
 def command_imports(repo, args):
     """Every import of a file of the unit, outside it, becomes an import of
-    that file's facade."""
+    that file's facade; an import of another unit's facade of a file that
+    now belongs to this unit is re-pointed too (to the facade outside the
+    unit, to the file itself inside it)."""
     tree = import_closure.Tree(repo)
     unit = Unit(repo, args.name)
     cut = set(unit.paths)
+    names = {tree.name(p) for p in cut}
     changed = 0
-    for path in caller_files(tree, unit):
+    for path in caller_files(tree, unit) + sorted(cut):
         if tree.name(path).startswith("generated/"):
             continue
+        inside = path in cut
         lines = path.read_text(encoding="utf-8").split("\n")
         out = []
         replaced = False
         for line in lines:
             match = import_closure.IMPORT.match(line)
             if match:
-                target = tree.resolve(path, match.group(1))
-                if target in cut:
-                    line = f"import {facade_path(unit, tree.name(target))}"
-                    replaced = True
+                written = match.group(1)
+                facade = re.match(r"units/[^/]+/facade/(.+)$", written)
+                target_name = facade.group(1) if facade else None
+                if target_name is None:
+                    target = tree.resolve(path, written)
+                    target_name = tree.name(target) if target in cut else None
+                if target_name in names:
+                    new = f"import {target_name}" if inside else f"import {facade_path(unit, target_name)}"
+                    if new != line:
+                        line = new
+                        replaced = True
             out.append(line)
         if replaced:
             path.write_text("\n".join(out), encoding="utf-8")
@@ -731,12 +888,14 @@ def main(argv):
     one.add_argument("name")
     one = sub.add_parser("check")
     one.add_argument("name")
+    one = sub.add_parser("lists")
+    one.add_argument("name")
     args = parser.parse_args(argv)
     repo = pathlib.Path(args.root).resolve()
     try:
         {"seam": command_seam, "types": command_types, "generate": command_generate,
          "imports": command_imports, "refresh": command_refresh,
-         "check": command_check}[args.command](repo, args)
+         "check": command_check, "lists": command_lists}[args.command](repo, args)
     except SeamError as error:
         print(f"unit_seam: {error}", file=sys.stderr)
         return 1

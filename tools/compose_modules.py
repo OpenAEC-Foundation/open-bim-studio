@@ -159,10 +159,13 @@ def unit_facades(root):
     and the dispatchers reach them through their facades."""
     facades = {}
     for spec in sorted(pathlib.Path(root).glob("units/*/UNIT")):
-        for line in spec.read_text(encoding="utf-8").splitlines():
-            if line.startswith("files:"):
-                for name in line[len("files:"):].split():
-                    facades[name] = f"units/{spec.parent.name}/facade/{name}"
+        names = [name for line in spec.read_text(encoding="utf-8").splitlines() if line.startswith("files:")
+                 for name in line[len("files:"):].split()]
+        # The dispatchers inside a unit import its files themselves.
+        if "generated/compose.dl" in names:
+            continue
+        for name in names:
+            facades[name] = f"units/{spec.parent.name}/facade/{name}"
     return facades
 
 

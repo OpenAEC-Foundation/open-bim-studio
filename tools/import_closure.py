@@ -313,8 +313,8 @@ def pattern_regex(words):
             previous_parameter = True
             continue
         if pieces and not previous_parameter:
-            pieces.append(r"\s+(?:an?\s+|the\s+)?")
-        elif pieces:
+            pieces.append(r"\s*" if not word[0].isalnum() else r"\s+(?:an?\s+|the\s+)?")
+        elif pieces and word[0].isalnum():
             pieces.append(r"\b")
         pieces.append(re.escape(word))
         previous_parameter = False
@@ -386,12 +386,27 @@ def calls(tree, files, group=None):
         regex = pattern_regex(words)
         for position in index.get(rarest, ()):
             part, path, number, line = rows[position]
-            for match in regex.finditer(line):
+            # Every start, overlapping ones too: a call nested in another
+            # call of a pattern with the same first words.
+            start = 0
+            while True:
+                match = regex.search(line, start)
+                if not match:
+                    break
+                start = match.start() + 1
                 key = (position, match.start())
                 score = len(literals)
                 if key not in best or best[key][0] < score:
-                    best[key] = (score, pattern, defining)
-    for (position, _), (_, pattern, defining) in best.items():
+                    best[key] = (score, [(pattern, defining)])
+                elif best[key][0] == score:
+                    # Equally specific patterns at one place (`the bim view
+                    # (the bim view … ruled by …) made manual`): count both.
+                    best[key][1].append((pattern, defining))
+    expanded = {}
+    for key, (score, found) in best.items():
+        for index, (pattern, defining) in enumerate(found):
+            expanded[(key, index)] = (score, pattern, defining)
+    for ((position, _), _), (_, pattern, defining) in expanded.items():
         _, path, number, _ = rows[position]
         part = group(path)
         if part in defining:

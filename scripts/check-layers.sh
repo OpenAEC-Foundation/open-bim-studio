@@ -18,8 +18,8 @@
 # still import the library's source for their own comparisons.
 #
 # The library units of docs/superpowers/specs/2026-11-30-ui-compile-units-design.md
-# live in units/<name>/ (layer 2, beside the services they compile; the
-# model unit's facades in layer 1, beside bim): the
+# live in units/<name>/; their facades are interfaces, in layer 1 beside
+# bim, whatever they stand for: the
 # drawing library (units/drawing) holds the DXF, DWG, PDF and SVG writers and
 # the DXF reader; other modules import its facades (units/drawing/cad.dl,
 # pages.dl and dxf_reference.dl), never those sources, or the program
@@ -33,8 +33,8 @@ layer_of() {
     case "$1" in
         kernel/*|lib/*) echo 0 ;;
         bim/*|localisation/*) echo 1 ;;
-        units/model/*) echo 1 ;;
-        viewer/*|exchange/*|ifc/*|views/*|materials/*|localisation/*|automation/*|ui/editor/*|units/*) echo 2 ;;
+        units/*) echo 1 ;;
+        viewer/*|exchange/*|ifc/*|views/*|materials/*|localisation/*|automation/*|ui/editor/*) echo 2 ;;
         elements/*|pattern/*) echo 3 ;;
         structural/*|architectural/*|mep/*) echo 4 ;;
         ui/properties/*) echo 5 ;;
