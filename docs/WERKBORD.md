@@ -21,6 +21,8 @@ reserved number for another function. Record new public command codes in advance
 
 | Code / range | Kind | Reserved for | Reserved by (date) |
 |---|---|---|---|
+| **2402522** | setting on an opening or an opening type | The face of its host wall the opening's frame stands flush with: 1 Exterior, 2 Centre (the wall's line), 3 Interior; on a type, the default of its openings without their own. Absent on both: a door Interior, a window Exterior (before: every frame on the wall's line). A window system standing in the opening follows; its depth setting (500006) counts from that face (bim/bim_model.dl) | `agent/frame-side` (1 December 2026) |
+| **12832–12833** | properties | An opening's Frame position (click) and its type's Frame position (click): Exterior, Centre, Interior | `agent/frame-side` (1 December 2026) |
 | **2402600–2402601** | settings on a wall (later also a linear element) | How the wall's start (2402600) and finish (2402601) join: 0 Automatic, 1 Mitre, 2 Butt with this wall running through, 3 Butt with the other running through, 4 and 5 Square off likewise, 6 Not joined. Absent: Automatic, as before. At an L join the editor writes both ends, mirrored; a missing end reads its partner's mirrored (bim/bim_joins.dl) | Computer 1, `mod/ui/editor/join-handles` (7 November 2026) |
 | **12850–12852** | properties | A selected join's Join style (click: Automatic, Mitre, Butt, Square off), Runs through (click, at an L join) and Not joined (click) | Computer 1, `mod/ui/editor/join-handles` (7 November 2026) |
 | **40** | selection kind | A join (`bim join picked`): the selection id is the wall whose end names it, the part code that end (0 start, 1 finish) | Computer 1, `mod/ui/editor/join-handles` (7 November 2026) |
