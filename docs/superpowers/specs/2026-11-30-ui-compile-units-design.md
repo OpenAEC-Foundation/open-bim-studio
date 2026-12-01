@@ -145,7 +145,7 @@ until this branch (it rewrote `kernel/api/client.dl` each time).
 **Checked:** the four tests above; 114 tests across all modules on the
 final commit (three, then four more per module part, the formats' and
 drawing tests, `four_families`, `api_types`, `grid_ifc_roundtrip`), all
-PASS, in 46 minutes against 169 for 105 of them before;
+PASS, in 46 minutes (105 of them took 169 minutes after the model cut alone);
 `drawing_seam` gives byte-identical DXF, DWG and SVG to the source tests;
 the application builds and `--self-test` runs. **Not checked:** the full
 test set (about nine hours before, not run), the application's window (the
