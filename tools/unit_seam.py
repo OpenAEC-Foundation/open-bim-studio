@@ -172,6 +172,15 @@ class Unit:
             else:
                 raise SeamError(f"{spec}: unknown line {raw!r}")
         self.paths = [(repo / f).resolve() for f in self.files]
+        # List element types are facts about a function, wherever it lives:
+        # the other units' UNIT files serve too (a file may move between units).
+        for other in sorted((repo / "units").glob("*/UNIT")):
+            if other == spec:
+                continue
+            for raw in other.read_text(encoding="utf-8").splitlines():
+                if raw.startswith("list:"):
+                    pattern, parameter, element = [part.strip() for part in raw[len("list:"):].split("|")]
+                    self.lists.setdefault((pattern, parameter), element)
 
 
 # Finding the seam ----------------------------------------------------------------
@@ -414,7 +423,10 @@ def command_seam(repo, args):
         # Every list result of the last seam.txt; an inner probe as well where
         # its items were lists.
         args.elements = {}
-        for line in (unit.folder / "seam.txt").read_text(encoding="utf-8").splitlines():
+        seam_file = unit.folder / "seam.txt"
+        for line in (seam_file.read_text(encoding="utf-8").splitlines() if seam_file.exists() else []):
+            if line.count("\t") < 3:
+                continue
             kind, result, element, pattern = line.split("\t", 3)
             if result in LIST_RESULTS:
                 nested = element == "a pointer to a list" or element.startswith("the type of (an empty list")
@@ -599,8 +611,7 @@ def shim_and_facade(unit, definition, result, element):
             shim_arguments.append(value)
         elif kind in ("boolean", "a boolean"):
             shim_words.append(f"p{index} {{integer:{value}}}")
-            facade_body += [f"set {local} to 0", f"if {name}:", f"    set {local} to 1"]
-            client_arguments.append(local)
+            client_arguments.append(f"(the unit flag of {name})")
             shim_arguments.append(f"({value} = 1)")
         elif kind in ("pointer", "a pointer"):
             shim_words.append(f"p{index} {{pointer:{value}}}")
@@ -627,11 +638,13 @@ def shim_and_facade(unit, definition, result, element):
     shape = classify_result(result)
     returns = None
     if shape == "managed":
+        # The library allocates the result, the caller takes it over
+        # (`the unit result at … as …`, units/seam.dl): one C runtime.
         storage = result_storage(result, element)
-        shim_words.append("into {pointer:seamTarget}")
-        shim_body.append(f"@intrinsic(\"initialize at\", seamTarget as a pointer to {storage}, {call})")
-        client_arguments.append("seamBlock")
-        facade_body.insert(0, f"set seamBlock to @intrinsic(\"call\", \"libc\", \"malloc\", a pointer, (the size of {storage}) as a word sized unsigned integer)")
+        returns = "pointer"
+        shim_body += [f"set seamBlock to @intrinsic(\"call\", \"libc\", \"malloc\", a pointer, (the size of {storage}) as a word sized unsigned integer)",
+                      f"@intrinsic(\"initialize at\", seamBlock as a pointer to {storage}, {call})",
+                      "return seamBlock"]
     elif shape == "nothing":
         shim_body.append(call[1:-1])
     elif shape == "boolean":
@@ -651,11 +664,7 @@ def shim_and_facade(unit, definition, result, element):
     client_call = "(" + ", ".join([f'@intrinsic("call"', f'"{unit.library}"', f'"{symbol}"', returns or "nothing"] + client_arguments) + "))"
     if shape == "managed":
         storage = result_storage(result, element)
-        facade_body += [client_call[1:-1],
-                        f"set seamResult to the value at (seamBlock as a pointer to {storage})",
-                        f"@intrinsic(\"destroy at\", seamBlock as a pointer to {storage})",
-                        "@intrinsic(\"call\", \"libc\", \"free\", nothing, seamBlock)",
-                        "return seamResult"]
+        facade_body.append(f"return the unit result at {client_call} as {storage}")
     elif shape == "nothing":
         facade_body.append(client_call[1:-1])
     elif shape == "boolean":
@@ -668,7 +677,14 @@ def shim_and_facade(unit, definition, result, element):
         facade_body.append(f"return {client_call}")
     shim = ([f"# returns: {returns}"] if returns else []) + [f"exposed function {shim_pattern}:", "    execute:"] + [
         "        " + line for line in shim_body]
-    facade = [f"function {definition.pattern}:", "    execute:"] + ["        " + line for line in facade_body]
+    # One expression: the wrapper is a replacement (two lines a pattern).
+    # Not when an argument is passed by its address: a replacement would take
+    # the address of the caller's expression.
+    if len(facade_body) == 1 and "the address of" not in facade_body[0]:
+        expression = facade_body[0][len("return "):] if facade_body[0].startswith("return ") else facade_body[0]
+        facade = [f"function {definition.pattern}:", f"    replacement: {expression}"]
+    else:
+        facade = [f"function {definition.pattern}:", "    execute:"] + ["        " + line for line in facade_body]
     return shim, facade
 
 
@@ -688,11 +704,17 @@ def command_generate(repo, args):
     rows = [line.split("\t", 3) for line in (unit.folder / "seam.txt").read_text(encoding="utf-8").splitlines() if line]
     # The records: every class of the unit's files, copied; their imports
     # outside the unit become the records file's imports.
+    # Another unit's facade stands for its records only: the classes need
+    # the other units' classes, not their functions.
     imports = []
     for path in unit.paths:
         for target in (tree.read(path) and tree.imports[path]):
-            if target not in cut and tree.name(target) not in imports and not tree.name(target).startswith("<"):
-                imports.append(tree.name(target))
+            name = tree.name(target)
+            other = re.match(r"(units/[^/]+)/facade/", name)
+            if other:
+                name = other.group(1) + "/records.dl"
+            if target not in cut and name not in imports and not name.startswith("<"):
+                imports.append(name)
     records = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
                "# The record classes of the unit's files, copied, so that the programs that",
                f"# call {unit.library} compile the same layouts without the unit's code.",
@@ -717,7 +739,7 @@ def command_generate(repo, args):
         lines = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
                  f"# The patterns of {name} that other programs call, each calling the library",
                  f"# {unit.library} by its C symbol; constants and small generic functions are copied.",
-                 "import lib/std.dl", "import lib/string.dl", f"import units/{unit.name}/records.dl"]
+                 "import lib/std.dl", "import lib/string.dl", "import units/seam.dl", f"import units/{unit.name}/records.dl"]
         for raw in tree.read(path):
             match = import_closure.IMPORT.match(raw)
             if not match:
@@ -820,7 +842,10 @@ def fingerprint(repo, unit):
     """What the generated seam depends on: UNIT, the unit files' function
     headers and classes, and the patterns callers use."""
     tree = import_closure.Tree(repo)
+    # Every UNIT: list element types are shared between the units.
     digest = hashlib.sha256((unit.folder / "UNIT").read_bytes())
+    for other in sorted((repo / "units").glob("*/UNIT")):
+        digest.update(other.read_bytes())
     for path in unit.paths:
         for definition in definitions_of(path):
             digest.update(definition.pattern.encode("utf-8") + (b"L" if definition.local else b"P"))

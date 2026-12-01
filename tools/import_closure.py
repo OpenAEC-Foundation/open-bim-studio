@@ -380,7 +380,8 @@ def calls(tree, files, group=None):
         words = literal_words(pattern)
         literals = [w for w in words if w]
         distinctive = [w for w in literals if w.lower() not in STOPWORDS and len(w) > 2]
-        if len(literals) < 2 or not distinctive:
+        # One literal word is enough when it is distinctive (`display {frame}`).
+        if not distinctive or (len(literals) < 2 and len(distinctive[0]) < 4):
             continue
         rarest = min(distinctive, key=lambda w: len(index.get(w, ())))
         regex = pattern_regex(words)
