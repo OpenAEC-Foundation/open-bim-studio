@@ -41,6 +41,8 @@ class KernelClientTest(unittest.TestCase):
         root = TOOLS.parent
         for exposed in sorted((root / "units").glob("*/exposed.dl")):
             unit = exposed.parent.name
+            if (exposed.parent / "UNIT").exists():
+                continue  # written by tools/unit_seam.py, whose facades call the library
             result = subprocess.run(
                 [sys.executable, "-B", str(TOOLS / "kernel_client.py"), "--check", "--library", "obs" + unit,
                  "--import", "lib/std.dl",

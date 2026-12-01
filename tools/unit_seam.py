@@ -172,6 +172,15 @@ class Unit:
             else:
                 raise SeamError(f"{spec}: unknown line {raw!r}")
         self.paths = [(repo / f).resolve() for f in self.files]
+        # List element types are facts about a function, wherever it lives:
+        # the other units' UNIT files serve too (a file may move between units).
+        for other in sorted((repo / "units").glob("*/UNIT")):
+            if other == spec:
+                continue
+            for raw in other.read_text(encoding="utf-8").splitlines():
+                if raw.startswith("list:"):
+                    pattern, parameter, element = [part.strip() for part in raw[len("list:"):].split("|")]
+                    self.lists.setdefault((pattern, parameter), element)
 
 
 # Finding the seam ----------------------------------------------------------------
@@ -833,7 +842,10 @@ def fingerprint(repo, unit):
     """What the generated seam depends on: UNIT, the unit files' function
     headers and classes, and the patterns callers use."""
     tree = import_closure.Tree(repo)
+    # Every UNIT: list element types are shared between the units.
     digest = hashlib.sha256((unit.folder / "UNIT").read_bytes())
+    for other in sorted((repo / "units").glob("*/UNIT")):
+        digest.update(other.read_bytes())
     for path in unit.paths:
         for definition in definitions_of(path):
             digest.update(definition.pattern.encode("utf-8") + (b"L" if definition.local else b"P"))
