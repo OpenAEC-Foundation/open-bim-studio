@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MPL-2.0
+# Groups, as Revit's model groups: a named set of model elements that is
+# selected, moved, copied and deleted as one (GP groups the selection, UG
+# ungroups it). A group holds its members' ids and nothing else, so the
+# elements themselves do not change; an opening goes with its wall and is no
+# member of its own. An element belongs to one group at most. A member that
+# is deleted on its own simply drops out: every reading here passes over
+# ids that no longer stand for an element. Written to IFC as IfcGroup with
+# its members assigned to it (IfcRelAssignsToGroup).
+import bim/bim_model.dl
+
+class:
+    patterns:
+        [a|] bim group record
+    members:
+        id as a 64 bit integer
+        name as a string
+        members as the type of (a cad topology list of a 64 bit integer)
+
+function the bim group index of {a 64 bit integer:wanted} in {bim model record:modelValue}:
+    execute:
+        return the bim position of wanted among (modelValue's groups's values)
+
+# Whether element `elementId` can be a member of a group: a wall, slab,
+# column or beam, stair, ramp, railing, building system, instance, sketch
+# element or mesh. Openings go with their walls, and levels, grids and
+# annotations stay outside groups.
+function bim element {a 64 bit integer:elementId} can be grouped in {bim model record:modelValue}:
+    execute:
+        if (the bim wall index of elementId in modelValue)'s valid:
+            return true
+        if (the bim slab index of elementId in modelValue)'s valid:
+            return true
+        if (the bim linear index of elementId in modelValue)'s valid:
+            return true
+        if (the bim stair index of elementId in modelValue)'s valid:
+            return true
+        if (the bim ramp index of elementId in modelValue)'s valid:
+            return true
+        if (the bim railing index of elementId in modelValue)'s valid:
+            return true
+        if (the bim curtain index of elementId in modelValue)'s valid:
+            return true
+        if (the bim instance index of elementId in modelValue)'s valid:
+            return true
+        if (the bim sketch index of elementId in modelValue)'s valid:
+            return true
+        return (the bim mesh index of elementId in modelValue)'s valid
+
+# The members of group `groupId` that still exist, in the group's order;
+# empty for a missing group. The caller frees the list.
+function the bim group members of {a 64 bit integer:groupId} in {bim model record:modelValue}:
+    execute:
+        set liveIds to an empty list of a 64 bit integer
+        set found to the bim group index of groupId in modelValue
+        if found's valid = false:
+            return liveIds
+        set groupValue to the item at found's position in (modelValue's groups's values)
+        loop memberCursor from 0 to the length of (groupValue's members's values):
+            set memberId to the item at memberCursor in (groupValue's members's values)
+            if bim element memberId can be grouped in modelValue:
+                append memberId to liveIds
+        return liveIds
+
+# The group element `elementId` belongs to (an opening: the group of its
+# wall), or the refused id. A group whose members are all gone holds none.
+function the bim group of element {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        set memberId to elementId
+        set openingFound to the bim opening index of elementId in modelValue
+        if openingFound's valid:
+            set memberId to (the item at openingFound's position in (modelValue's openings's values))'s hostId
+        if (bim element memberId can be grouped in modelValue) = false:
+            return the bim refused id
+        loop groupCursor from 0 to the length of (modelValue's groups's values):
+            set groupValue to the item at groupCursor in (modelValue's groups's values)
+            loop memberCursor from 0 to the length of (groupValue's members's values):
+                if (the item at memberCursor in (groupValue's members's values)) = memberId:
+                    return groupValue's id
+        return the bim refused id
+
+# "Group 1", "Group 2", ...: the first such name no group has.
+function the next bim group name in {bim model record:modelValue}:
+    execute:
+        set ordinal to 1
+        loop while ordinal <= ((the length of (modelValue's groups's values)) + 1):
+            set candidate to (the string form of "Group ") + (the string form of ordinal)
+            set taken to false
+            loop groupCursor from 0 to the length of (modelValue's groups's values):
+                if (the item at groupCursor in (modelValue's groups's values))'s name = candidate:
+                    set taken to true
+            if taken = false:
+                return candidate
+            set ordinal to ordinal + 1
+        return (the string form of "Group ") + (the string form of ordinal)
+
+# A new group named `title` of the elements among `memberIds` that can be
+# grouped (an opening stands for its wall), each once; they leave any group
+# they were in, and a group left with no members goes. Its id, or the
+# refused id when no element can be grouped.
+function add bim group named {a string:title} of {a pointer to a list:memberIds} to {a pointer to a bim model record:target}:
+    execute:
+        set gathered to a cad topology list of a 64 bit integer
+        loop idCursor from 0 to the length of memberIds:
+            set candidateId to the item at idCursor in memberIds
+            set openingFound to the bim opening index of candidateId in (@intrinsic("dereference", target))
+            if openingFound's valid:
+                set candidateId to (the item at openingFound's position in (target's openings's values))'s hostId
+            if bim element candidateId can be grouped in (@intrinsic("dereference", target)):
+                set already to false
+                loop gatheredCursor from 0 to the length of (gathered's values):
+                    if (the item at gatheredCursor in (gathered's values)) = candidateId:
+                        set already to true
+                if already = false:
+                    append candidateId to (gathered's values)
+        if (the length of (gathered's values)) = 0:
+            return the bim refused id
+        # Each member leaves the group it was in (new lists: the undo
+        # snapshot shares the old ones).
+        set groupCursor to 0
+        loop while groupCursor < (the length of (target's groups's values)):
+            set groupValue to the item at groupCursor in (target's groups's values)
+            set kept to a cad topology list of a 64 bit integer
+            loop memberCursor from 0 to the length of (groupValue's members's values):
+                set memberId to the item at memberCursor in (groupValue's members's values)
+                set leaving to false
+                loop gatheredCursor from 0 to the length of (gathered's values):
+                    if (the item at gatheredCursor in (gathered's values)) = memberId:
+                        set leaving to true
+                if (leaving = false) and (bim element memberId can be grouped in (@intrinsic("dereference", target))):
+                    append memberId to (kept's values)
+            if (the length of (kept's values)) = (the length of (groupValue's members's values)):
+                set groupCursor to groupCursor + 1
+            else if (the length of (kept's values)) = 0:
+                remove item groupCursor from (target's groups's values)
+                note bim change of groupValue's id in target
+            else:
+                replace item at index groupCursor in (target's groups's values) with (@intrinsic("construct", a bim group record, groupValue's id, groupValue's name, kept))
+                note bim change of groupValue's id in target
+                set groupCursor to groupCursor + 1
+        set fresh to the bim new id in target
+        append (@intrinsic("construct", a bim group record, fresh, title, gathered)) to (target's groups's values)
+        return fresh
+
+# Group `groupId` taken away; its members stay as they are. False when there
+# is no such group.
+function remove bim group {a 64 bit integer:groupId} from {a pointer to a bim model record:target}:
+    execute:
+        set found to the bim group index of groupId in (@intrinsic("dereference", target))
+        if found's valid = false:
+            return false
+        remove item found's position from (target's groups's values)
+        note bim change of groupId in target
+        return true
+
+# Group `groupId` named `title`; false for a missing group or an empty name.
+function rename bim group {a 64 bit integer:groupId} to {a string:title} in {a pointer to a bim model record:target}:
+    execute:
+        set found to the bim group index of groupId in (@intrinsic("dereference", target))
+        if (found's valid = false) or ((the length of title) = 0):
+            return false
+        set groupValue to the item at found's position in (target's groups's values)
+        replace item at index found's position in (target's groups's values) with (@intrinsic("construct", a bim group record, groupValue's id, title, groupValue's members))
+        note bim change of groupId in target
+        return true
