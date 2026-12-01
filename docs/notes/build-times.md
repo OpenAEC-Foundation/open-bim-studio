@@ -54,6 +54,33 @@ test-by-test comparison are in issue 11.
 | `build.sh dev` (`-O0 -g`) | `main` at `c7ca6cb` | 18:34.52 | 4.20 GB | same | same | 2026-11-12 |
 | `build.sh dev` (`-O1 -g`, fresh checkout, kernel library included) | `main` at `c7ca6cb` | 24:46.10 | 5.90 GB | same | same | 2026-11-12 |
 
+## Library units (2026-11-30 and 2026-12-01)
+
+Measured for `docs/superpowers/specs/2026-11-30-ui-compile-units-design.md`
+on the same machine, compiler `dynlex-7` (`.dynlex-root.local`), one
+compiler at a time. "Before" is a clean export of `b4638f7` with `097a37e`
+applied (the `main.dl` compile fix); its test rows include a rebuild of the
+kernel library of about 16 s, which `build.sh` caused on every command
+until `ca34414`. "After" is `agent/ui-units` at `70ba34a6` (eight library
+units).
+
+| target | closure before / after | before | after |
+|---|---|---|---|
+| `build.sh dev` (`-O1 -g`) | 133,195 / 86,369 | 22:32.24, 6.69 GB | 7:51.89, 4.14 GB |
+| `build.sh test arc_wall_editor` | 63,819 / 36,324 | 3:07.29, 1.96 GB | 1:02.74, 0.87 GB |
+| `build.sh test snapping_modes` | 63,854 / 36,359 | 2:58.29, 1.26 GB | 0:59.84, 0.52 GB |
+| `build.sh test cad_export_house` | 78,820 / 47,641 | 4:45.25, 1.82 GB | 1:13.80, 0.66 GB |
+| `build.sh test sheet_plan_parity` | 104,100 / 66,474 | 12:31.99, 2.68 GB | 2:07.22, 1.11 GB |
+| `build.sh kernel` (kernel library alone) | 32,231 | 0:15.82, 0.84 GB | — |
+| probe test importing `bim_editor_core.dl`, one `print` | 63,789 | 2:58.01, 1.18 GB | — |
+
+Intermediate rows: after the drawing unit alone (`65d6a34`) `build.sh dev`
+took 21:32.91 (6.56 GB) and `sheet_plan_parity` 12:16.46; after the model
+unit (`905eced`) `build.sh dev` took 13:59.96 (5.62 GB), `arc_wall_editor`
+0:53.98, `snapping_modes` 0:49.58, `cad_export_house` 1:33.52 and
+`sheet_plan_parity` 5:38.95. A unit library compiles at `-O2` in 15 to 25
+s (`build.sh units` with the drawing and the model library: 0:35).
+
 ## The development build's optimisation level
 
 `build.sh dev` compiles at `-O1` since 14 November 2026 (`BIM_DEV_OPT_LEVEL`,
