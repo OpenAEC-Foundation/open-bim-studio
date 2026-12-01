@@ -414,7 +414,10 @@ def command_seam(repo, args):
         # Every list result of the last seam.txt; an inner probe as well where
         # its items were lists.
         args.elements = {}
-        for line in (unit.folder / "seam.txt").read_text(encoding="utf-8").splitlines():
+        seam_file = unit.folder / "seam.txt"
+        for line in (seam_file.read_text(encoding="utf-8").splitlines() if seam_file.exists() else []):
+            if line.count("\t") < 3:
+                continue
             kind, result, element, pattern = line.split("\t", 3)
             if result in LIST_RESULTS:
                 nested = element == "a pointer to a list" or element.startswith("the type of (an empty list")
