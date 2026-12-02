@@ -14,7 +14,7 @@ bash build.sh generate            # the generated imports only
 bash scripts/check-layers.sh      # the import direction between layers
 ```
 
-`build.sh generate` (run by every command) writes `generated/`: the window style per platform, the self-test entry, the composed model record and dispatchers (`tools/compose_modules.py`), and `generated/version.dl` (`tools/write_version.py`: `BIM_VERSION` or `YYYY.W dev`, plus the short commit). The Windows build scripts and the Windows CI call the same tools.
+`build.sh generate` (run by every command) writes `generated/`: the window style per platform, the self-test entry, the composed model record and dispatchers (`tools/compose_modules.py`), and `generated/version.dl` (`tools/write_version.py`: `BIM_VERSION` or `YYYY.W.N dev`, N the commits of that ISO week the build stands on, plus the short commit). The Windows build scripts and the Windows CI call the same tools.
 
 ## Layout
 

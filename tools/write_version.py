@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Writes generated/version.dl: the version the application shows (issues #3
 and #29). BIM_VERSION, which the release workflow sets to YYYY.W.N, or else
-the ISO year and week marked "dev"; and the short source commit, so local
-builds can be told apart. Called by build.sh generate and the Windows build
+the ISO year and week with a sub-number, marked "dev": the number of commits
+of this ISO week the build stands on, so a later dev build of the week shows
+a higher number; and the short source commit, so local builds can be told
+apart. Called by build.sh generate and the Windows build
 scripts."""
 import argparse
 import datetime
@@ -15,8 +17,17 @@ parser.add_argument("--out", default="generated/version.dl")
 parser.add_argument("--root", default=".")
 arguments = parser.parse_args()
 
-year, week, _ = datetime.date.today().isocalendar()
-version = os.environ.get("BIM_VERSION") or f"{year}.{week} dev"
+today = datetime.date.today()
+year, week, weekday = today.isocalendar()
+monday = today - datetime.timedelta(days=weekday - 1)
+try:
+    counted = subprocess.run(["git", "-C", arguments.root, "rev-list", "--count",
+                              f"--since={monday.isoformat()}T00:00:00", "HEAD"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+    sub_number = int(counted)
+except (OSError, ValueError, subprocess.CalledProcessError):
+    sub_number = 0
+version = os.environ.get("BIM_VERSION") or f"{year}.{week}.{sub_number} dev"
 try:
     commit = subprocess.run(["git", "-C", arguments.root, "rev-parse", "--short", "HEAD"],
                             capture_output=True, text=True, check=True).stdout.strip() or "unknown"

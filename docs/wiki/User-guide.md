@@ -6,7 +6,7 @@ This page describes Open BIM Studio as it is on `main` (31 October 2026 (evening
 
 - `open-bim-studio --example` opens the example building: two storeys on piles with grids, layered walls, windows and doors.
 - Without `--example` the start screen offers new models from templates, **Open...** (`.ifcxb`, `.ifcx`, `.bim`) and recent files.
-- The window title and the bottom of the start screen show the version and source commit, for example `Open BIM Studio 2026.44 dev (fec6f42)`. Quote it in bug reports.
+- The window title and the bottom of the start screen show the version and source commit, for example `Open BIM Studio 2026.49.93 dev (fec6f42)`: year, ISO week and, for a development build, the number of commits of that week it stands on. Quote it in bug reports.
 
 ## The window
 
