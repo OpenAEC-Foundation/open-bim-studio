@@ -661,7 +661,13 @@ def shim_and_facade(unit, definition, result, element):
     shim_pattern = " ".join(shim_words)
     # The facade calls the library's C symbol itself (no client layer).
     symbol = kernel_client.symbol_of(shim_pattern)
-    client_call = "(" + ", ".join([f'@intrinsic("call"', f'"{unit.library}"', f'"{symbol}"', returns or "nothing"] + client_arguments) + "))"
+    # A literal word of the pattern that the body uses becomes a parameter:
+    # where the pattern says `pointer` or `integer`, the type takes its article.
+    literal = set(import_closure.literal_words(definition.pattern))
+    returned = returns or "nothing"
+    if returned in literal:
+        returned = {"pointer": "a pointer", "integer": "an integer"}.get(returned, returned)
+    client_call = "(" + ", ".join([f'@intrinsic("call"', f'"{unit.library}"', f'"{symbol}"', returned] + client_arguments) + "))"
     if shape == "managed":
         storage = result_storage(result, element)
         facade_body.append(f"return the unit result at {client_call} as {storage}")
