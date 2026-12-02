@@ -3,10 +3,13 @@
 # vectors: each batch of strokes stroked lines of its width, each other batch
 # of triangles a filled path in its colour, each label a line of osifont,
 # the drawing font, embedded (`bim_pdf_font.dl`), or of Helvetica when the
-# font cannot be read. The canvas is recorded in PDF points (1/72 inch) with
+# font cannot be read; each picture that carries its PNG file with it (a
+# title block's logo) an image, under the lines. The canvas is recorded in PDF points (1/72 inch) with
 # y down from the top of the page, as on screen; the page flips it.
 import units/gpu/facade/viewer/bim_canvas.dl
 import views/export/bim_pdf_font.dl
+import localisation/bim_base64.dl
+import units/files/facade/exchange/import/bim_image_data.dl
 
 # A number as PDF writes it: two decimals, never an exponent.
 function the bim pdf number of {a 64 bit floating-point number:value}:
@@ -95,6 +98,78 @@ function the bim export size of {bim canvas text record:label} on {bim canvas re
             return label's height * canvas's paperScale
         return fallback
 
+# What the path of a picture that carries its PNG file with it starts with:
+# the file follows in base64 (`bim canvas image record`).
+function the bim carried picture prefix:
+    execute:
+        return the string form of "data:image/png;base64,"
+
+# The place of picture `wanted` among `pictureKeys`, -1 when it is not there.
+local function the bim pdf picture place of {a string:wanted} among {a pointer to a list:pictureKeys}:
+    execute:
+        loop cursor from 0 to the length of pictureKeys:
+            if (the item at cursor in pictureKeys) = wanted:
+                return cursor
+        return -1
+
+# The pictures of the first `pageCount` of `canvases` that carry their PNG
+# file, each once. The caller frees the list.
+local function the bim pdf pictures of {a pointer to a list:canvases} on {integer:pageCount} pages:
+    execute:
+        set pictureKeys to an empty list of a string
+        set dataPrefix to the bim carried picture prefix
+        loop pageCursor from 0 to pageCount:
+            set pageCanvas to the item at pageCursor in canvases
+            loop imageCursor from 0 to the length of (pageCanvas's images's values):
+                set placed to the item at imageCursor in (pageCanvas's images's values)
+                if (the length of placed's path) > (the length of dataPrefix):
+                    if placed's path has dataPrefix at offset 0:
+                        if (the bim pdf picture place of placed's path among pictureKeys) < 0:
+                            append placed's path to pictureKeys
+        return pictureKeys
+
+# The image object of picture `pictureKey`: its pixels as eight bit RGB over
+# white (a PDF image has no transparency of its own), in hexadecimal. A
+# file that is no PNG gives one white pixel, so that the objects keep their
+# numbers.
+local function the bim pdf picture object of {a string:pictureKey}:
+    execute:
+        set carriedLength to the length of (the bim carried picture prefix)
+        set decodedImage to the bim decoded png of (the bim bytes of base64 (the substring of pictureKey from carriedLength spanning ((the length of pictureKey) - carriedLength) bytes))
+        if decodedImage's valid = false:
+            return the string form of "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 7 >>\nstream\nFFFFFF>\nendstream"
+        set pixelTotal to decodedImage's width * decodedImage's height
+        set hexText to a new string buffer containing ((pixelTotal * 6) + 1) bytes
+        set hexDigits to the string form of "0123456789ABCDEF"
+        loop pixelCursor from 0 to pixelTotal:
+            set opacity to ((the character at ((pixelCursor * 4) + 3) in decodedImage's rgba) as an integer) bitwise and 255
+            loop channel from 0 to 3:
+                set shade to ((the character at ((pixelCursor * 4) + channel) in decodedImage's rgba) as an integer) bitwise and 255
+                set mixed to ((shade * opacity) + (255 * (255 - opacity))) / 255
+                store ((the character at (mixed / 16) in hexDigits) as a byte) into the data of hexText at ((pixelCursor * 6) + (channel * 2))
+                store ((the character at (mixed bitwise and 15) in hexDigits) as a byte) into the data of hexText at (((pixelCursor * 6) + (channel * 2)) + 1)
+        store (62 as a byte) into the data of hexText at (pixelTotal * 6)
+        set dictionary to ((the string form of "<< /Type /XObject /Subtype /Image /Width ") + (the string form of decodedImage's width)) + ((the string form of " /Height ") + (the string form of decodedImage's height))
+        set dictionary to dictionary + (((the string form of " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ") + (the string form of (the length of hexText))) + (the string form of " >>\nstream\n"))
+        return dictionary + (hexText + (the string form of "\nendstream"))
+
+# The operators that draw the pictures of `canvas` found among
+# `pictureKeys` (image `/Im1` and on), each through its four corners (top
+# left, top right, bottom right, bottom left).
+local function append bim pdf pictures of {bim canvas record:canvas} on a page {a 64 bit floating-point number:pageHeight} high among {a pointer to a list:pictureKeys} into {a pointer to a list:parts}:
+    execute:
+        loop imageCursor from 0 to the length of (canvas's images's values):
+            set placed to the item at imageCursor in (canvas's images's values)
+            set slotIndex to the bim pdf picture place of placed's path among pictureKeys
+            if (slotIndex >= 0) and ((the length of (placed's corners's values)) >= 4):
+                set topLeft to the item at 0 in (placed's corners's values)
+                set lowRight to the item at 2 in (placed's corners's values)
+                set lowLeft to the item at 3 in (placed's corners's values)
+                set matrix to ((the bim pdf number of (lowRight's x - lowLeft's x)) + (the string form of " ")) + ((the bim pdf number of (lowLeft's y - lowRight's y)) + (the string form of " "))
+                set matrix to matrix + (((the bim pdf number of (topLeft's x - lowLeft's x)) + (the string form of " ")) + ((the bim pdf number of (lowLeft's y - topLeft's y)) + (the string form of " ")))
+                set matrix to matrix + (((the bim pdf number of lowLeft's x) + (the string form of " ")) + (the bim pdf number of (pageHeight - lowLeft's y)))
+                append ((((the string form of "q ") + matrix) + (the string form of " cm /Im")) + ((the string form of (slotIndex + 1)) + (the string form of " Do Q\n"))) to parts
+
 # The page's drawing operators for `canvas` on a page `pageHeight` points
 # high, its labels `textSize` points high, lettered in the drawing font
 # (`the bim pdf drawing font`).
@@ -106,7 +181,17 @@ function the bim pdf content of {bim canvas record:canvas} on a page {a 64 bit f
 # valid.
 function the bim pdf content of {bim canvas record:canvas} on a page {a 64 bit floating-point number:pageHeight} high with text {a 64 bit floating-point number:textSize} high in {bim pdf font record:drawingFont}:
     execute:
+        set noPictures to an empty list of a string
+        set contentText to the bim pdf content of canvas on a page pageHeight high with text textSize high in drawingFont picturing noPictures
+        free noPictures
+        return contentText
+
+# The same, with the pictures of `canvas` that are among `pictureKeys`
+# drawn first, under the lines.
+function the bim pdf content of {bim canvas record:canvas} on a page {a 64 bit floating-point number:pageHeight} high with text {a 64 bit floating-point number:textSize} high in {bim pdf font record:drawingFont} picturing {a pointer to a list:pictureKeys}:
+    execute:
         set parts to an empty list of a string
+        append bim pdf pictures of canvas on a page pageHeight high among pictureKeys into parts
         loop batchCursor from 0 to the length of (canvas's batches's values):
             set batch to the item at batchCursor in (canvas's batches's values)
             if (batch's stroked) and (batch's breadth > 0.0):
@@ -224,7 +309,9 @@ function the bim pdf of pages {a pointer to a list:canvases} sized {a pointer to
         set fontObjectCount to 1
         if drawingFont's valid:
             set fontObjectCount to 5
-        set firstPage to 3 + fontObjectCount
+        set pictureKeys to the bim pdf pictures of canvases on pageCount pages
+        set firstPicture to 3 + fontObjectCount
+        set firstPage to firstPicture + (the length of pictureKeys)
         set kids to an empty list of a string
         loop pageCursor from 0 to pageCount:
             append ((the string form of (firstPage + (pageCursor * 2))) + (the string form of " 0 R")) to kids
@@ -236,11 +323,21 @@ function the bim pdf of pages {a pointer to a list:canvases} sized {a pointer to
             append bim pdf font objects of drawingFont lettering canvases numbered 3 into objectList
         else:
             append (the string form of "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>") to objectList
+        # The pictures after the font, each one object the pages name
+        # `/Im1` and on.
+        set pictureNames to the string form of ""
+        loop pictureCursor from 0 to the length of pictureKeys:
+            append (the bim pdf picture object of (the item at pictureCursor in pictureKeys)) to objectList
+            set pictureNames to pictureNames + ((((the string form of " /Im") + (the string form of (pictureCursor + 1))) + ((the string form of " ") + (the string form of (firstPicture + pictureCursor)))) + (the string form of " 0 R"))
+        set pictureResources to the string form of ""
+        if (the length of pictureKeys) > 0:
+            set pictureResources to ((the string form of " /XObject <<") + pictureNames) + (the string form of " >>")
         loop pageCursor from 0 to pageCount:
             set pageSize to the item at pageCursor in sizes
-            set pageContent to the bim pdf content of (the item at pageCursor in canvases) on a page (pageSize's y) high with text textSize high in drawingFont
-            append ((((the string form of "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ") + (the bim pdf number of pageSize's x)) + ((the string form of " ") + (the bim pdf number of pageSize's y))) + (((the string form of "] /Contents ") + (the string form of ((firstPage + 1) + (pageCursor * 2)))) + (the string form of " 0 R /Resources << /Font << /F1 3 0 R >> >> >>"))) to objectList
+            set pageContent to the bim pdf content of (the item at pageCursor in canvases) on a page (pageSize's y) high with text textSize high in drawingFont picturing pictureKeys
+            append ((((the string form of "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ") + (the bim pdf number of pageSize's x)) + ((the string form of " ") + (the bim pdf number of pageSize's y))) + (((the string form of "] /Contents ") + (the string form of ((firstPage + 1) + (pageCursor * 2)))) + (((the string form of " 0 R /Resources << /Font << /F1 3 0 R >>") + pictureResources) + (the string form of " >> >>")))) to objectList
             append ((((the string form of "<< /Length ") + (the string form of (the length of pageContent))) + (the string form of " >>\nstream\n")) + (pageContent + (the string form of "endstream"))) to objectList
         set file to the bim pdf document of objectList
         free objectList
+        free pictureKeys
         return file
