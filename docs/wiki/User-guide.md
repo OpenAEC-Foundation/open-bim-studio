@@ -93,6 +93,19 @@ The same sentences run through the automation API (`run SENTENCE`) and the MCP
 server (`run_sentence`). A line starting with `>` is kept for real DynLex code,
 which needs a JIT that is not built yet.
 
+## The right-click menu
+
+A right click in a view opens a menu of commands for what is under the pointer, each with its shortcut. It holds commands only; properties are edited in the Properties panel, which the menu's last row (*Properties*) opens.
+
+- **On an element**: the element becomes the selection (an element that is already part of the selection, or of the selected group, keeps the selection as it is). The menu offers, in this order: *Repeat last command* (once a command has run); the element's own editing (*Edit sketch* for a floor, roof, ceiling, wall or building system, *Edit component*, a door's *Flip hand* and *Flip swing*, a building system's part); *Hide in view*, *Select all instances* (on this storey, or in the entire project: every element of the same type, or every instance of the component) and *Create similar*; *Move*, *Copy*, *Rotate*, *Mirror*; *Tag*, *Group* or *Ungroup*, *Make component* or *Explode*, *Delete*; *Zoom to fit*; *Properties*. Grids, levels, dimensions, tags and spaces get the commands that apply to them.
+- **On the empty canvas**: *Repeat last command*, *Deselect* (when something is selected), *Zoom to fit*, *Zoom region* (plan), *Zoom previous*, *Show hidden elements*, *Visibility*, *Thin lines* (plan), *Drawing Rules*, *Undo*, *Redo* and *View properties*.
+- **On a view's tab**: *Close*, *Close other tabs*, *Tile views*, *Tabbed views*.
+- **On a sheet**: a viewport's menu activates it, opens its view, sets its title type, moves, copies or deletes it; the sheet's own menu fits the sheet, opens the sheet overview and, for a page of a sheetview, manages the pages.
+- **While a tool runs**: in the plan a right click ends the tool, as Esc does (Enter or Space starts it again); the next right click opens the menu. In the 3D view the menu opens with *Cancel* as its first row.
+- **Keys**: Down and Up move through the commands, Enter runs the lit one, Esc closes the menu; so does a click beside it.
+
+The menu always opens wholly inside the window and is as wide as its longest row; in a window too low for its rows it continues in a second column.
+
 ## Modelling
 
 - **Wall** (Home > Plane) is one tool. Its shape is chosen in the floating toolbar: Line (chain), Arc (3 points), Tangent arc, Rectangle, Circle, Pick lines; *Location line* switches between centre, exterior and interior face. `AW` starts the three-point arc. Shift keeps the wall straight.
