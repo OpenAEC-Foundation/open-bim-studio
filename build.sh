@@ -95,7 +95,7 @@ write_unit_clients() {
 }
 # The library units of docs/superpowers/specs/2026-11-30-ui-compile-units-design.md:
 # units/NAME/exposed.dl, linked as "obsNAME".
-library_units="model gpu scene views files ifc ifcwrite drawing tools editbase editmiddle editcore edithelp properties editor panels plan"
+library_units="model gpu scene views files ifc ifcwrite drawing tools editbase editmiddle editcore edithelp properties editor panels plan viewpanel"
 generate() {
     write_platform
     write_self_test_stub
