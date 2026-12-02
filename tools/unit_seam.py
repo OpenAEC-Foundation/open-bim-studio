@@ -17,6 +17,8 @@ A unit is described by units/<name>/UNIT (plain text, `#` comments):
                                rather than called across the seam
   also: <pattern>              a pattern the callers use that the text
                                search misses (a call spread over lines)
+  below: <pattern>             a pattern of a lower unit that this unit's
+                               files call and the text search misses
 
 From it the tool writes, in units/<name>/:
 
@@ -27,8 +29,15 @@ From it the tool writes, in units/<name>/:
   exposed.dl   the library's entry: one exposed function per pattern, every
                record, string and list as a plain pointer
   client.dl    (by tools/kernel_client.py) the C calls of those functions
-  facade.dl    the patterns as the callers wrote them, forwarding through
-               the client; constants (`replacement:` functions) are copied
+  facade/      per file of the unit, the patterns as the callers wrote
+               them, each calling the library's C symbol; constants
+               (`replacement:` functions) are copied
+  below/       per file of a lower unit that this unit's files import, the
+               patterns of that file's facade that this unit's files call
+               and no others: the unit's files import these, so the library
+               compiles the calls it makes and not every call any program
+               makes (a full facade is for the programs: the application
+               and the tests)
 
 Usage:
   unit_seam.py check NAME...  refresh and re-point imports when a unit's
@@ -40,8 +49,11 @@ Usage:
   unit_seam.py types NAME DIAG
                               read the probe's diagnostics into seam.txt
   unit_seam.py generate NAME  write records.dl, exposed.dl, facade.dl
-  unit_seam.py imports NAME   point every caller's imports of the unit's
-                              files at its facade
+  unit_seam.py imports        point every import of a unit's file at what
+                              stands for it there: the file itself inside
+                              its unit, units/<importer's unit>/below/ in
+                              another unit, the facade in every other file
+  unit_seam.py below NAME...  write units/NAME/below/ again
 """
 import argparse
 import collections
@@ -147,6 +159,7 @@ class Unit:
         self.keep = set()
         self.also = set()
         self.copy = set()
+        self.below = set()
         spec = self.folder / "UNIT"
         for raw in spec.read_text(encoding="utf-8").splitlines():
             line = raw.split("#", 1)[0].strip() if not raw.strip().startswith("list:") else raw.strip()
@@ -169,6 +182,8 @@ class Unit:
                 self.also.add(value)
             elif key == "copy":
                 self.copy.add(value)
+            elif key == "below":
+                self.below.add(value)
             else:
                 raise SeamError(f"{spec}: unknown line {raw!r}")
         self.paths = [(repo / f).resolve() for f in self.files]
@@ -229,7 +244,10 @@ def seam_patterns(tree, unit, sites=None):
     own = (tree.repo / "units" / unit.name).resolve()
     # Not through the unit's own generated files: they define its patterns
     # again and may still import what the unit no longer holds.
-    owned = {f for f in tree.closure(roots) if own in f.parents}
+    # Nor through any unit's below files, which define lower units' patterns
+    # once more for that unit alone.
+    roots = [path for path in roots if not is_below(tree, path)]
+    owned = {f for f in tree.closure(roots) if own in f.parents or is_below(tree, f)}
     files = import_closure.closure_without(tree, roots, owned) | cut
     group = lambda p: "cut" if p in cut else "rest"
     used = collections.Counter()
@@ -708,6 +726,7 @@ def command_generate(repo, args):
     defined = definitions_by_pattern(unit)
     cut = set(unit.paths)
     rows = [line.split("\t", 3) for line in (unit.folder / "seam.txt").read_text(encoding="utf-8").splitlines() if line]
+    holders = file_units(repo)
     # The records: every class of the unit's files, copied; their imports
     # outside the unit become the records file's imports.
     # Another unit's facade stands for its records only: the classes need
@@ -719,6 +738,9 @@ def command_generate(repo, args):
             other = re.match(r"(units/[^/]+)/facade/", name)
             if other:
                 name = other.group(1) + "/records.dl"
+            lower = BELOW_PATH.match(name)
+            if lower:
+                name = f"units/{holders[lower.group(2)]}/records.dl"
             if target not in cut and name not in imports and not name.startswith("<"):
                 imports.append(name)
     records = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
@@ -751,8 +773,13 @@ def command_generate(repo, args):
             if not match:
                 continue
             target = tree.resolve(path, match.group(1))
+            lower = BELOW_PATH.match(match.group(1))
             if target in cut:
                 lines.append(f"import {facade_path(unit, tree.name(target))}")
+            elif lower:
+                # What the file calls of a lower unit: for the programs that
+                # import this facade, that file's whole facade.
+                lines.append(f"import units/{holders[lower.group(2)]}/facade/{lower.group(2)}")
             elif match.group(1) not in ("lib/std.dl", "lib/string.dl"):
                 lines.append(f"import {match.group(1)}")
         facades[path] = lines
@@ -804,22 +831,63 @@ def facade_path(unit, name):
     return f"units/{unit.name}/facade/{name}"
 
 
-# Pointing the callers at the facade ---------------------------------------------------
+# Pointing the importers at what stands for a unit's file ------------------------------
 
-def command_imports(repo, args):
-    """Every import of a file of the unit, outside it, becomes an import of
-    that file's facade; an import of another unit's facade of a file that
-    now belongs to this unit is re-pointed too (to the facade outside the
-    unit, to the file itself inside it)."""
+FACADE_PATH = re.compile(r"units/([^/]+)/facade/(.+)$")
+BELOW_PATH = re.compile(r"units/([^/]+)/below/(.+)$")
+BELOW_HUB = re.compile(r"units/[^/]+/below\.dl$")
+NOT_SOURCE = ("build", "spikes", "reference", "docs", "tools", "kernel")
+
+
+def below_path(unit, name):
+    return f"units/{unit.name}/below/{name}"
+
+
+def is_below(tree, path):
+    name = tree.name(path)
+    return BELOW_PATH.match(name) is not None or BELOW_HUB.match(name) is not None
+
+
+def unit_order(repo):
+    """The names of the generated units, lowest first: the order in which
+    build.sh builds them (`library_units`), then any it does not name yet."""
+    match = re.search(r'^library_units="([^"]*)"', (repo / "build.sh").read_text(encoding="utf-8"), re.M)
+    listed = [name for name in (match.group(1).split() if match else []) if (repo / "units" / name / "UNIT").exists()]
+    return listed + sorted(spec.parent.name for spec in repo.glob("units/*/UNIT") if spec.parent.name not in listed)
+
+
+def file_units(repo):
+    """file name -> the name of the unit that holds it."""
+    holders = {}
+    for spec in sorted(repo.glob("units/*/UNIT")):
+        for line in spec.read_text(encoding="utf-8").splitlines():
+            if line.startswith("files:"):
+                for name in line[len("files:"):].split():
+                    holders[name] = spec.parent.name
+    return holders
+
+
+def command_imports(repo, args=None):
+    """Every import of a file of a unit becomes an import of what stands for
+    that file where it is written: the file itself inside its unit, the
+    importing unit's below file (units/<importer's unit>/below/<file>) in
+    another unit, the file's facade everywhere else. However the import was
+    written before (the file, a facade, a below file), so a file that moves
+    between units, or into or out of one, is put right by one run."""
     tree = import_closure.Tree(repo)
-    unit = Unit(repo, args.name)
-    cut = set(unit.paths)
-    names = {tree.name(p) for p in cut}
+    units = {name: Unit(repo, name) for name in unit_order(repo)}
+    holders = file_units(repo)
+    homes = {path: unit for unit in units.values() for path in unit.paths}
     changed = 0
-    for path in caller_files(tree, unit) + sorted(cut):
-        if tree.name(path).startswith("generated/"):
+    for path in sorted(repo.rglob("*.dl")):
+        path = path.resolve()
+        parts = path.relative_to(repo).parts
+        if parts[0] in NOT_SOURCE or parts[0] == "generated":
             continue
-        inside = path in cut
+        # A unit's written files (facade, below, records, exposed).
+        if parts[0] == "units" and len(parts) > 2 and parts[1] in units:
+            continue
+        home = homes.get(path)
         lines = path.read_text(encoding="utf-8").split("\n")
         out = []
         replaced = False
@@ -827,13 +895,23 @@ def command_imports(repo, args):
             match = import_closure.IMPORT.match(line)
             if match:
                 written = match.group(1)
-                facade = re.match(r"units/[^/]+/facade/(.+)$", written)
-                target_name = facade.group(1) if facade else None
-                if target_name is None:
+                stand_in = FACADE_PATH.match(written) or BELOW_PATH.match(written)
+                if stand_in:
+                    target_name = stand_in.group(2)
+                else:
                     target = tree.resolve(path, written)
-                    target_name = tree.name(target) if target in cut else None
-                if target_name in names:
-                    new = f"import {target_name}" if inside else f"import {facade_path(unit, target_name)}"
+                    target_name = tree.name(target) if target in homes else None
+                if target_name in holders:
+                    holder = units[holders[target_name]]
+                    if home is holder:
+                        new = f"import {target_name}"
+                    elif home is not None:
+                        new = f"import {below_path(home, target_name)}"
+                    elif not stand_in and "tests" in parts and is_library_test(tree, holder, path):
+                        # A test of the unit's own code compiles its sources.
+                        new = line
+                    else:
+                        new = f"import {facade_path(holder, target_name)}"
                     if new != line:
                         line = new
                         replaced = True
@@ -841,20 +919,33 @@ def command_imports(repo, args):
         if replaced:
             path.write_text("\n".join(out), encoding="utf-8")
             changed += 1
-    print(f"{changed} files now import facades of units/{unit.name}")
+    if changed:
+        print(f"{changed} files import a unit's file by another path now")
+    return changed
+
+
+# A unit's own view of the units below -------------------------------------------------
+
+class Scan:
+    """One search of every call site in the tree, by file."""
+
+    def __init__(self, tree, defined, callers):
+        self.tree = tree
+        self.defined = defined    # pattern -> files defining it
+        self.callers = callers    # pattern -> files calling it
 
 
 def tree_scan(repo):
     """One search of every call site in the tree, by file: what the
     fingerprints of all units are read from, so that checking fifteen units
-    costs one search and not fifteen. (tree, pattern -> files defining it,
-    pattern -> files calling it)."""
+    costs one search and not fifteen. The units' below files are left out:
+    they define lower units' patterns once more."""
     tree = import_closure.Tree(repo)
     roots = []
     for path in sorted(tree.repo.rglob("*.dl")):
-        if path.relative_to(tree.repo).parts[0] not in ("build", "spikes", "reference", "docs", "tools", "kernel"):
+        if path.relative_to(tree.repo).parts[0] not in NOT_SOURCE and not is_below(tree, path.resolve()):
             roots.append(path.resolve())
-    files = tree.closure(roots)
+    files = {path for path in tree.closure(roots) if not is_below(tree, path)}
     defined = collections.defaultdict(set)
     for _, path, _, pattern, local in import_closure.Definitions(tree, files).patterns:
         if not local:
@@ -862,12 +953,12 @@ def tree_scan(repo):
     callers = collections.defaultdict(set)
     for _, pattern, _, path, _ in import_closure.calls(tree, sorted(files), lambda path: path):
         callers[pattern].add(path)
-    return tree, defined, callers
+    return Scan(tree, defined, callers)
 
 
 def scanned_seam(scan, unit):
     """The patterns of `seam_patterns`, read from a scan of the whole tree."""
-    tree, defined, callers = scan
+    tree, defined, callers = scan.tree, scan.defined, scan.callers
     cut = set(unit.paths)
     own = (tree.repo / "units" / unit.name).resolve()
     outside = lambda path: path not in cut and own not in path.parents
@@ -886,6 +977,157 @@ def scanned_seam(scan, unit):
                 used.add(pattern)
                 break
     return used
+
+
+def matched_patterns(rows, patterns):
+    """pattern -> the first file of `rows` (file, text) with a line the
+    pattern matches. Every match counts, not only the most specific pattern
+    at a place as in the seam search: a below file may hold a pattern too
+    many, never one too few."""
+    index = collections.defaultdict(list)
+    for position, (_, text) in enumerate(rows):
+        for word in set(re.findall(r"[A-Za-z][\w-]*", text)):
+            index[word].append(position)
+    found = {}
+    for pattern in patterns:
+        words = import_closure.literal_words(pattern)
+        named = [w for w in words if w and re.fullmatch(r"[A-Za-z][\w-]*", w)]
+        if not [w for w in words if w]:
+            continue
+        regex = import_closure.pattern_regex(words)
+        positions = index.get(min(named, key=lambda w: len(index.get(w, ()))), ()) if named else range(len(rows))
+        for position in positions:
+            if regex.search(rows[position][1]):
+                found[pattern] = rows[position][0]
+                break
+    return found
+
+
+def code_rows(path, lines):
+    return [(path, line) for line in lines
+            if line.strip() and not line.strip().startswith("#")
+            and not import_closure.IMPORT.match(line) and not FUNCTION.match(line)]
+
+
+def write_below(repo, unit, lower):
+    """Writes units/<unit>/below/: for each file of a lower unit that the
+    unit's files import or call, the definitions of that file's facade that
+    they call (a copied function with what it calls in turn), with the
+    lower unit's records and the shared source the facade imports. A below
+    file imports no facade. The patterns the unit's files call of lower
+    files that none of them imports (reached through the facades' own
+    imports before) are in below files as well, which units/<unit>/below.dl
+    imports; every below file imports that one. Returns whether a file
+    changed."""
+    tree = import_closure.Tree(repo)
+    holder = {path: other for other in lower for path in other.paths}
+    # What the lower facades offer: pattern -> (lower file, its definition).
+    offered = {}
+    local_lines = collections.defaultdict(list)
+    shared = {}
+    for path, other in holder.items():
+        facade = repo / facade_path(other, tree.name(path))
+        if not facade.exists():
+            continue
+        shared[path] = [line for line in facade.read_text(encoding="utf-8").splitlines()
+                        if import_closure.IMPORT.match(line) and not FACADE_PATH.search(line)
+                        and line.split()[1] not in ("lib/std.dl", "lib/string.dl", "units/seam.dl")
+                        and not re.fullmatch(r"import units/[^/]+/records\.dl", line)]
+        for definition in definitions_of(facade):
+            if definition.local:
+                local_lines[path].append(definition)
+            else:
+                offered.setdefault(definition.pattern, (path, definition))
+    # What the unit's files import and call.
+    imported = set()
+    rows = []
+    for path in unit.paths:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        rows += code_rows(path, lines)
+        for line in lines:
+            match = import_closure.IMPORT.match(line)
+            if not match:
+                continue
+            stand_in = BELOW_PATH.match(match.group(1)) or FACADE_PATH.match(match.group(1))
+            target = (repo / stand_in.group(2)).resolve() if stand_in else tree.resolve(path, match.group(1))
+            if target in holder:
+                imported.add(target)
+    called = matched_patterns(rows, offered)
+    unknown = sorted(pattern for pattern in unit.below if pattern not in offered)
+    if unknown:
+        raise SeamError(f"units/{unit.name}/UNIT: `below:` names a pattern no lower facade has: {unknown[0]}")
+    wanted = collections.defaultdict(list)       # lower file -> definitions
+    taken = set()
+    queue = sorted(set(called) | unit.below)
+    while queue:
+        pattern = queue.pop()
+        if pattern in taken:
+            continue
+        taken.add(pattern)
+        path, definition = offered[pattern]
+        wanted[path].append(definition)
+        if f'@intrinsic("call", "{holder[path].library}"' in "\n".join(definition.lines):
+            continue
+        # A copy (a constant, a small generic function): what its body calls.
+        mine = {p: v for p, v in offered.items() if holder[v[0]] is holder[path] and p != pattern}
+        queue += [inner for inner in matched_patterns(code_rows(path, definition.lines[1:]), mine) if inner not in taken]
+    changed = False
+    written = set()
+    def write(out, lines):
+        nonlocal changed
+        text = "\n".join(lines) + "\n"
+        written.add(out.resolve())
+        if not out.exists() or out.read_text(encoding="utf-8") != text:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+            changed = True
+
+    for path in sorted(imported | set(wanted)):
+        other = holder[path]
+        name = tree.name(path)
+        lines = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
+                 f"# The patterns of {name} that the files of unit {unit.name} call, as",
+                 f"# {facade_path(other, name)} writes them. The unit's files import",
+                 "# this file and not that facade, so that the library compiles the calls it",
+                 "# makes and not every call any program makes.",
+                 "import lib/std.dl", "import lib/string.dl", "import units/seam.dl", f"import units/{other.name}/records.dl"]
+        lines += shared.get(path, []) + [f"import units/{unit.name}/below.dl"]
+        definitions = sorted(wanted.get(path, ()), key=lambda definition: definition.line)
+        if any(f'@intrinsic("call", "{other.library}"' not in "\n".join(d.lines) and d.parameters() for d in definitions):
+            definitions = sorted(definitions + local_lines.get(path, []), key=lambda definition: definition.line)
+        for definition in definitions:
+            lines += [""] + definition.lines
+        write(repo / below_path(unit, name), lines)
+    hub = unit.folder / "below.dl"
+    if imported or wanted:
+        write(hub, [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
+                    f"# What the files of unit {unit.name} call of lower files that none of them",
+                    "# imports; every below file imports this one.", "import lib/std.dl"]
+              + [f"import {below_path(unit, tree.name(path))}" for path in sorted(set(wanted) - imported)])
+    elif hub.exists():
+        hub.unlink()
+        changed = True
+    folder = unit.folder / "below"
+    for stale in sorted(folder.rglob("*.dl")) if folder.exists() else []:
+        if stale.resolve() not in written:
+            stale.unlink()
+            changed = True
+    # A full facade in the library's closure would define a pattern twice.
+    entry = unit.folder / "exposed.dl"
+    if entry.exists():
+        check = import_closure.Tree(repo)
+        for path in check.closure([entry.resolve()]):
+            for target in check.imports[path]:
+                if FACADE_PATH.match(check.name(target)):
+                    raise SeamError(f"{check.name(path)} imports {check.name(target)} and is compiled in unit {unit.name}: "
+                                    "a file every unit compiles imports records, not facades")
+    return changed
+
+
+def command_below(repo, args):
+    names = unit_order(repo)
+    for name in args.names:
+        write_below(repo, Unit(repo, name), [Unit(repo, other) for other in names[:names.index(name)]])
 
 
 def fingerprint(repo, unit, scan=None):
@@ -929,16 +1171,21 @@ def tree_digest(repo):
 def command_check(repo, args):
     """Refresh each named unit when what its seam depends on changed since
     it was written (units/<name>/seam.fingerprint); build.sh runs this
-    first, for all units in one call. A quick digest of the tree, kept in
-    build/, skips everything when no source changed; otherwise one search of
-    the tree's call sites serves every unit's fingerprint."""
-    tree_now = tree_digest(repo)
+    first, for all units in one call, lowest first. A quick digest of the
+    tree, kept in build/, skips everything when no source changed; otherwise
+    the imports of unit files are put right, each unit's below files are
+    written from the facades of the units before it, and one search of the
+    tree's call sites serves every unit's fingerprint."""
+    quick = repo / "build" / "units" / "tree-digest"
+    if quick.exists() and quick.read_text(encoding="utf-8").strip() == tree_digest(repo):
+        return
+    command_imports(repo)
+    order = unit_order(repo)
     scan = None
     for name in args.names:
         unit = Unit(repo, name)
-        quick = repo / "build" / "units" / f"{unit.name}.tree-digest"
-        if quick.exists() and quick.read_text(encoding="utf-8").strip() == tree_now:
-            continue
+        if write_below(repo, unit, [Unit(repo, other) for other in order[:order.index(name)]]):
+            print(f"units/{unit.name}: what it calls of the units below changed; commit units/{unit.name}/below")
         stored = unit.folder / "seam.fingerprint"
         scan = scan or tree_scan(repo)
         current = fingerprint(repo, unit, scan)
@@ -946,14 +1193,13 @@ def command_check(repo, args):
             print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
             one = argparse.Namespace(name=name)
             command_refresh(repo, one)
-            command_imports(repo, one)
+            command_imports(repo)
             # The tree changed: the units after this one are searched again.
             scan = tree_scan(repo)
             stored.write_text(fingerprint(repo, unit, scan) + "\n", encoding="utf-8")
             print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
-            tree_now = tree_digest(repo)
-        quick.parent.mkdir(parents=True, exist_ok=True)
-        quick.write_text(tree_now + "\n", encoding="utf-8")
+    quick.parent.mkdir(parents=True, exist_ok=True)
+    quick.write_text(tree_digest(repo) + "\n", encoding="utf-8")
 
 
 def command_refresh(repo, args):
@@ -991,7 +1237,9 @@ def main(argv):
     one = sub.add_parser("generate")
     one.add_argument("name")
     one = sub.add_parser("imports")
-    one.add_argument("name")
+    one.add_argument("name", nargs="?", help="ignored: the imports of all units are put right together")
+    one = sub.add_parser("below")
+    one.add_argument("names", nargs="+")
     one = sub.add_parser("refresh")
     one.add_argument("name")
     one = sub.add_parser("check")
@@ -1003,7 +1251,7 @@ def main(argv):
     try:
         {"seam": command_seam, "types": command_types, "generate": command_generate,
          "imports": command_imports, "refresh": command_refresh,
-         "check": command_check, "lists": command_lists}[args.command](repo, args)
+         "check": command_check, "lists": command_lists, "below": command_below}[args.command](repo, args)
     except SeamError as error:
         print(f"unit_seam: {error}", file=sys.stderr)
         return 1

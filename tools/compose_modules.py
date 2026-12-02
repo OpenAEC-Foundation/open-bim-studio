@@ -154,18 +154,23 @@ def model_text(modules):
 
 
 def unit_facades(root):
-    """File -> the facade that stands for it: the files of a library unit
-    (units/<name>/UNIT, tools/unit_seam.py) are compiled only in its library,
-    and the dispatchers reach them through their facades."""
-    facades = {}
+    """File -> what stands for it where the dispatchers are compiled: the
+    files of a library unit (units/<name>/UNIT, tools/unit_seam.py) are
+    compiled only in its library. The dispatchers import the files of their
+    own unit themselves and reach another unit's through their unit's below
+    files (units/<name>/below/), or through the facades when no unit holds
+    the dispatchers."""
+    units = {}
     for spec in sorted(pathlib.Path(root).glob("units/*/UNIT")):
-        names = [name for line in spec.read_text(encoding="utf-8").splitlines() if line.startswith("files:")
-                 for name in line[len("files:"):].split()]
-        # The dispatchers inside a unit import its files themselves.
-        if "generated/compose.dl" in names:
+        units[spec.parent.name] = [name for line in spec.read_text(encoding="utf-8").splitlines()
+                                   if line.startswith("files:") for name in line[len("files:"):].split()]
+    home = next((unit for unit, names in units.items() if "generated/compose.dl" in names), None)
+    facades = {}
+    for unit, names in units.items():
+        if unit == home:
             continue
         for name in names:
-            facades[name] = f"units/{spec.parent.name}/facade/{name}"
+            facades[name] = f"units/{home}/below/{name}" if home else f"units/{unit}/facade/{name}"
     return facades
 
 

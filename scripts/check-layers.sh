@@ -67,7 +67,10 @@ if [ -n "$drawing" ]; then
     exit 1
 fi
 # The units written by tools/unit_seam.py (units/<name>/UNIT): no module file
-# outside a unit imports one of its files; it imports the file's facade.
+# outside a unit imports one of its files; it imports the file's facade. A
+# file inside a unit imports another unit's file through its own unit's
+# below files (units/<its unit>/below/), never through a facade, which would
+# compile every call any program makes into the unit's library.
 unit_sources=$(python3 -B - <<'PYTHON'
 import pathlib, re, sys
 files = {}
@@ -79,16 +82,27 @@ for spec in sorted(pathlib.Path("units").glob("*/UNIT")):
 roots = "bim viewer exchange ifc views materials localisation automation ui elements pattern structural architectural mep".split()
 for root in roots:
     for path in sorted(pathlib.Path(root).rglob("*.dl")):
-        if "tests" in path.parts or str(path) in files:
+        if "tests" in path.parts:
             continue
+        home = files.get(str(path))
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = re.match(r"import (\S+)", line)
-            if match and match.group(1) in files:
-                print(f"{path}:{number}: {line} (units/{files[match.group(1)]}/facade/{match.group(1)})")
+            if not match:
+                continue
+            target = match.group(1)
+            stand_in = re.match(r"units/([^/]+)/(facade|below)/(.+)$", target)
+            if home is None and target in files:
+                print(f"{path}:{number}: {line} (units/{files[target]}/facade/{target})")
+            elif home is None and stand_in and stand_in.group(2) == "below":
+                print(f"{path}:{number}: {line} (a below file is for the files of unit {stand_in.group(1)})")
+            elif home is not None and stand_in and (stand_in.group(2) == "facade" or stand_in.group(1) != home):
+                print(f"{path}:{number}: {line} (units/{home}/below/{stand_in.group(3)})")
+            elif home is not None and target in files and files[target] != home:
+                print(f"{path}:{number}: {line} (units/{home}/below/{target})")
 PYTHON
 )
 if [ -n "$unit_sources" ]; then
-    echo "modules importing a library unit's file instead of its facade:"
+    echo "modules importing a library unit's file other than through its facade or their own unit's below file (tools/unit_seam.py imports):"
     echo "$unit_sources"
     exit 1
 fi
