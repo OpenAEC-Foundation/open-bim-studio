@@ -79,7 +79,8 @@ the statement.
 | | before | after |
 |---|---|---|
 | `dynlex ui/shell/main.dl -O0` | 169.9 s, 0.56 GB | 9.6 s, 0.56 GB |
-| `build.sh dev` (`-O1 -g`) after a change of `main.dl` | 3:15 (the design's §8, not run again) | 33.6 s, 1.10 GB |
+| `build.sh dev` (`-O1 -g`) after a change of `main.dl` | 3:15 (the design's §8, not run again) | 33.6 s and 21.2 s (two runs), 1.10 GB |
+| `build.sh dev` from an empty build directory | 362.6 s, 1.23 GB | 199.2 s, 1.10 GB |
 
 ## A reproducer
 

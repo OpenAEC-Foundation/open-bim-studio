@@ -38,6 +38,11 @@ imported, matched, typed and generated), `docs/subject_and_chaining.md`,
 - One program compiles on one thread. Compile time grows faster than the
   closure's size, so a test imports only the files it needs. Use `-O0` while
   developing and `-O2` for releases.
+- A body's compile time grows with the variables in scope around it: the
+  type inference copies its entry for each of them for every attempt at a
+  statement. State that many statements share goes in a record, one
+  variable whatever its members (`studio` in `ui/shell/main.dl`;
+  `docs/notes/top-level-variables-compile-cost.md`).
 
 ## 2. Functions and patterns
 
@@ -181,6 +186,8 @@ let a native result fall on the floor.
 | a value left unused | an action-shaped call returned a value | `ignore` it or consume it |
 | `stop_because_a_list_index_is_out_of_bounds` from `loop while (i < n) and ((the item at i in xs) < v)` | `and` and `or` evaluate both operands; nothing short-circuits (measured 2026-10-31) | guard the read with an `if`, or stop the loop by a flag |
 | a test takes minutes to compile | its closure is most of the application | import less; model-level tests stay under 20k lines |
+| a program compiles slowly for its closure | hundreds of variables in one body (top-level statements share one scope) | keep the shared state in a record |
+| "too many ambiguous operand groupings" | more than eight operands without brackets in one expression; `a's b` counts as an operand more than `a` | brackets: `(studio's camera)'s scale` |
 | diagnostics differ between Linux and Windows | path spellings in messages | compare on Linux; the fixture runner strips the checkout path |
 
 ## 8. Module rules

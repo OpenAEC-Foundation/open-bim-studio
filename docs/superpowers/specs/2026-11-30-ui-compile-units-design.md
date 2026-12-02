@@ -12,8 +12,9 @@ editor and the properties panel in seven (§5a), and, on `agent/ui-units-3`,
 the panels, the plan panel, the view panel, the automation and the shell in
 five (§5b), after each unit was given its own trimmed view of the units
 below it. Every closure is at most 29,857 lines; `ui/shell/main.dl`'s is
-25,084. What remains is not closure size (§7).
-**Date:** 2026-11-30, updated 2026-12-01 and 2026-12-02 (twice)
+25,410. The program's own compile, which no cut of its imports touched, fell
+from 170 s to 9.6 s once the frame loop's state stood in one record (§7a).
+**Date:** 2026-11-30, updated 2026-12-01 and 2026-12-02 (three times)
 **Builds on:** ADR-0008 (`docs/architecture/decisions/0008-compile-units-with-c-abi-seams.md`),
 `docs/superpowers/specs/2026-10-27-restructuring-design.md` §5, §6 and §11,
 `docs/notes/build-times.md`, `docs/notes/layering.md`.
@@ -47,8 +48,12 @@ call about 1,300; each unit now compiles only the calls it makes. That took
 panels, the automation and the shell into five more units and the program
 itself to 25,084 lines; a build needs 1.23 GB instead of 2.85 GB and the
 full test set eight minutes. The application's compile did not follow: 3:02
-of its 3:32 remain, because the 3,900 lines of the frame loop in `main.dl`
-take about 2:50 by themselves, whatever they import (§7).
+of its 3:32 remained, because the 3,900 lines of the frame loop in `main.dl`
+took about 2:50 by themselves, whatever they import (§7). That was the
+compiler copying its state of the 1,000 variables around the loop for every
+attempt at a statement, not the loop's length; with the variables that
+outlive a frame as members of one record `main.dl` compiles in 9.6 s and
+`build.sh dev` after a change takes 21 to 34 s (§7a).
 
 ## 2. What a unit is here
 
@@ -478,7 +483,8 @@ Every compile unit is under the ceiling (**measured**): the twenty
 libraries at most 29,857 lines, the program 25,084, the kernel library
 32,231 (§6, not touched here).
 
-**The frame loop of `main.dl`.** `ui/shell/main.dl` is 4,694 lines of
+**The frame loop of `main.dl`** (as it stood; §7a has what was found and
+done). `ui/shell/main.dl` was 4,694 lines of
 top-level statements and no function: 800 lines of set-up and one
 `loop while window remains open` of 3,900 lines with 494 statements at its
 first level, 330 variables set before it and 640 names set in all. It compiles in 2:52 at `-O0`
@@ -494,6 +500,53 @@ members first. **Estimated**, from the cost of `bim_app_parts.dl`'s 2,158
 lines in the shell unit (the whole library compiles in 0:06): the same
 3,900 lines as functions of 100 to 300 lines would compile in well under a
 minute. Not started.
+
+## 7a. The frame loop, measured and remedied (2026-12-02, on `4adc2d76`)
+
+§7 took the loop's length for the cause and functions for the remedy. The
+measurement (`docs/notes/top-level-variables-compile-cost.md`, every figure
+**measured**) says otherwise:
+
+- All of the compile is type inference, and most of it the copying,
+  comparing and freeing of one structure: the inference's entry for every
+  variable in scope (what it may point at). A statement is inferred in
+  trials, each of which copies all entries on its first write, and every
+  `if` merges its branches into a new set. Around the loop's last
+  statements stood 1,000 variables with 31,000 entries between them.
+- The cost is not spread evenly: the loop's first 360 first-level
+  statements (3,104 lines) compile in 30 s, the last 80 (270 lines, the
+  calls that draw the interface, ten to twenty arguments each) take 129 s.
+  One of those calls alone after the set-up costs nothing measurable. A
+  statement costs its attempts times the state at that point.
+- So the remedy is fewer variables, not shorter bodies. The 304 variables
+  of the set-up that the loop or the lines after it use became the members
+  of `a bim shell state record`; the set-up became the function that
+  returns it (`the bim shell state at start`, its lines unchanged); the
+  loop reads and writes `studio's NAME`. The loop is still one top-level
+  body of 3,900 lines, with its 676 temporaries as variables; the entries
+  fell to 2,148.
+
+| | before | after |
+|---|---|---|
+| `dynlex ui/shell/main.dl -O0` | 169.9 s, 0.56 GB | 9.6 s, 0.56 GB |
+| `build.sh dev` (`-O1 -g`) after a change of `main.dl` | 3:15 | 21 to 34 s (two runs), 1.10 GB |
+| `build.sh dev` from an empty build directory | 6:03 (362.6 s, 1.23 GB) | 3:19 (199.2 s, 1.10 GB) |
+| closure of `ui/shell/main.dl` | 25,084 | 25,410 |
+
+`tools/frame_state.py` wrote the change from the program in its earlier
+form and writes it again for a branch that still has that form: member
+types from the compiler (a probe function per variable, as the seam's),
+a word such as `editor` told apart as variable or pattern word by the
+patterns of the closure, every use in brackets so that no expression gains
+an operand. One line of the program was changed by hand first: the import
+named on the command line is started by the loop's first frame, because
+its thread holds the address of the job record, which now stands in the
+state record and not in a variable of the set-up.
+
+The stages of the frame as functions of the shell unit are still possible
+and no longer needed for the build; they would take the loop out of every
+build of the program (**estimated** some seconds of the 9.6) and would
+need the loop's temporaries that cross a stage in a record too.
 
 **The model unit**, 29,857 lines, is the nearest to the ceiling and the one
 unit the trimming could not help (it calls no unit). Its next feature needs
@@ -530,13 +583,13 @@ start); a full test set of 8:05 (12:01 before this round).
 `bim_ui.dl` and `bim_plan_panel.dl` that §8 recommended before was not
 needed and not done.
 
-**Not gained:** build time. `build.sh dev` from an empty build directory
-takes 6:01 (6:13 before this round), after a change 3:15 (3:44): the
-application's own 3:02 is the frame loop of `main.dl` (§7), which no cut of
-its imports touches.
+**Build time, gained after all (§7a):** the units alone left `build.sh dev`
+at 6:01 from an empty build directory and 3:15 after a change, the
+application's own 3:02 being the frame loop of `main.dl`. With the loop's
+state in one record the program compiles in 9.6 s at `-O0`, and
+`build.sh dev` takes 21 to 34 s after a change of `main.dl` and 3:19 from
+an empty build directory, nearly all of that the twenty libraries.
 
-**Recommendation:** turn the frame loop of `main.dl` into functions of the
-shell unit, stage by stage, state first (§7); **estimated** two to three
-days, and the only step left that shortens the build after an edit by
-minutes. After that the kernel library (§6) is the last unit above 30,000
-lines.
+**Recommendation:** nothing further for the build after an edit. The
+kernel library (§6) is the last unit above 30,000 lines; the frame's stages
+as functions (§7a) are a matter of reading the program, not of build time.

@@ -33,7 +33,11 @@ word is literal where a pattern has it between the same neighbours.
 To merge a branch that changed the plain program: convert the common ancestor
 and the branch's file with this tool and merge the two results into the
 converted file (`git merge-file`); the conversion is line by line, so the
-changes stay where they were.
+changes stay where they were. The last plain form in this repository is the
+parent of the commit that added this tool. A variable a branch adds to the
+set-up becomes a member when the loop uses it; a plain file that takes the
+address of a set-up variable for something that outlives the set-up (a
+thread, a callback) has to be changed first, as the import's start was.
 """
 import argparse
 import collections
