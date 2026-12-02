@@ -749,7 +749,10 @@ def command_generate(repo, args):
             lower = BELOW_PATH.match(name)
             if lower:
                 name = f"units/{holders[lower.group(2)]}/records.dl"
-            if target not in cut and name not in imports and not name.startswith("<"):
+            # Not the files build.sh writes anew (the version, which changes with
+            # every commit): they hold no class, and every unit above compiles
+            # these records.
+            if target not in cut and name not in imports and not name.startswith(("<", "generated/")):
                 imports.append(name)
     records = [f"# Written by tools/unit_seam.py from units/{unit.name}/UNIT; do not edit.",
                "# The record classes of the unit's files, copied, so that the programs that",
