@@ -997,6 +997,9 @@ def scanned_seam(scan, unit):
     return used
 
 
+MATCHERS = {}   # pattern -> (its literal words that are names, its regex)
+
+
 def matched_patterns(rows, patterns):
     """pattern -> the first file of `rows` (file, text) with a line the
     pattern matches. Every match counts, not only the most specific pattern
@@ -1008,11 +1011,13 @@ def matched_patterns(rows, patterns):
             index[word].append(position)
     found = {}
     for pattern in patterns:
-        words = import_closure.literal_words(pattern)
-        named = [w for w in words if w and re.fullmatch(r"[A-Za-z][\w-]*", w)]
-        if not [w for w in words if w]:
+        if pattern not in MATCHERS:
+            words = import_closure.literal_words(pattern)
+            MATCHERS[pattern] = ([w for w in words if w and re.fullmatch(r"[A-Za-z][\w-]*", w)],
+                                 import_closure.pattern_regex(words) if [w for w in words if w] else None)
+        named, regex = MATCHERS[pattern]
+        if regex is None:
             continue
-        regex = import_closure.pattern_regex(words)
         positions = index.get(min(named, key=lambda w: len(index.get(w, ()))), ()) if named else range(len(rows))
         for position in positions:
             if regex.search(rows[position][1]):
