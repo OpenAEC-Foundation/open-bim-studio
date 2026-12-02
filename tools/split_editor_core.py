@@ -32,6 +32,7 @@ split follows the code as it is then.
   split_editor_core.py plan  [--lower-lines N[,M]]   report the split, write nothing
   split_editor_core.py write [--lower-lines N[,M]]   write the files and re-point
                                                      the helpers' imports
+  --core FILE [--lower FILE[,FILE]]                  the same for another file
 """
 import argparse
 import collections
@@ -66,6 +67,15 @@ PART_HEADERS = {
 # call graph, so that each part fits a compile unit.
 """,
 }
+
+
+def part_header(name):
+    """The comment that opens a lower file."""
+    return PART_HEADERS.get(name) or f"""# SPDX-License-Identifier: MPL-2.0
+# A lower part of {CORE}: the records, the constants and the functions that
+# call nothing of the parts above. Cut by tools/split_editor_core.py along the
+# call graph, so that each part fits a compile unit.
+"""
 
 
 class Block:
@@ -343,7 +353,7 @@ def write(repo, tree, header, imports, nodes, placed, files):
         # the helpers of the parts above.
         own_imports = [i for i in imports if helper_part.get(i, 0) <= number]
         top = number == len(files) - 1
-        out = (header if top else PART_HEADERS[name].splitlines()) + [f"import {lower}" for lower in files[:number]]
+        out = (header if top else part_header(name).splitlines()) + [f"import {lower}" for lower in files[:number]]
         out += [f"import {i}" for i in own_imports]
         for index, node in enumerate(nodes):
             if placed[index] == number and not node.helper:
@@ -369,7 +379,16 @@ def main(argv):
     parser.add_argument("command", choices=("plan", "write"))
     parser.add_argument("--lower-lines", default=LOWER_LINES,
                         help="the sizes of the lower files in lines, lowest first, comma separated (one or two)")
+    parser.add_argument("--core", help="another file to split than the editor core")
+    parser.add_argument("--lower", help="with --core: its lower files, lowest first, comma separated")
     args = parser.parse_args(argv)
+    if args.core:
+        # The same split of another file (measured for ui/panels/bim_ui.dl and
+        # bim_plan_panel.dl in the design document, section 7).
+        global CORE, LOWER_FILES, ALL_FILES
+        CORE = args.core
+        LOWER_FILES = (args.lower or CORE[:-len(".dl")] + "_base.dl").split(",")
+        ALL_FILES = LOWER_FILES + [CORE]
     budgets = [int(word) for word in str(args.lower_lines).split(",")]
     if len(budgets) > len(LOWER_FILES):
         raise SystemExit(f"split_editor_core: at most {len(LOWER_FILES)} lower files")
