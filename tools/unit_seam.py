@@ -915,6 +915,10 @@ def command_imports(repo, args=None):
                     if new != line:
                         line = new
                         replaced = True
+                elif stand_in and (repo / target_name).is_file():
+                    # A stand-in of a file that no unit holds any more.
+                    line = f"import {target_name}"
+                    replaced = True
             out.append(line)
         if replaced:
             path.write_text("\n".join(out), encoding="utf-8")
@@ -1113,14 +1117,12 @@ def write_below(repo, unit, lower):
             stale.unlink()
             changed = True
     # A full facade in the library's closure would define a pattern twice.
-    entry = unit.folder / "exposed.dl"
-    if entry.exists():
-        check = import_closure.Tree(repo)
-        for path in check.closure([entry.resolve()]):
-            for target in check.imports[path]:
-                if FACADE_PATH.match(check.name(target)):
-                    raise SeamError(f"{check.name(path)} imports {check.name(target)} and is compiled in unit {unit.name}: "
-                                    "a file every unit compiles imports records, not facades")
+    check = import_closure.Tree(repo)
+    for path in check.closure(unit.paths):
+        for target in check.imports[path]:
+            if FACADE_PATH.match(check.name(target)):
+                raise SeamError(f"{check.name(path)} imports {check.name(target)} and is compiled in unit {unit.name}: "
+                                "a file every unit compiles imports records, not facades")
     return changed
 
 
