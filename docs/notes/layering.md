@@ -76,3 +76,13 @@ The editor and the properties panel followed on 2026-12-02 as seven units on
 top of those (tools; editbase, editmiddle, editcore, the three files
 `tools/split_editor_core.py` cuts the editor core into; edithelp; properties;
 editor), which removed seven more edges (42 to 35).
+
+Since 2026-12-02 a file inside a unit imports another unit's file through
+its own unit's below file, `units/<its unit>/below/<path>` (the patterns of
+that file's facade that the unit's files call, and no others); a program's
+or a test's file imports the facade. `tools/unit_seam.py imports` writes
+every such import as it must be, and `scripts/check-layers.sh` refuses a
+facade import inside a unit and a below import outside its unit. The panels,
+the plan panel, the view panel, the automation and the shell became five
+more units (panels, plan, viewpanel, automation, shell), which removed five
+more edges (35 to 30); `units/app/UNIT` lists the program's own files.

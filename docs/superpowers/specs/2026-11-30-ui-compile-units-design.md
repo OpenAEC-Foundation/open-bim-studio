@@ -6,12 +6,14 @@ into compile units whose import closures are each at most 30,000 lines,
 joined by C-ABI seams that carry scalars and pointers only; in which order,
 and what does each cut need?
 
-**Status:** in progress. Fifteen units are cut: the eight library units of
-§5 and, on `agent/ui-units-2`, the editor and the properties panel in seven
-(§5a), after `ui/editor/bim_editor_core.dl` was split along its call graph.
-The panels, the shell and the automation are not cut: two panel files do not
-fit a unit as files (§7), which needs the next decision (§8).
-**Date:** 2026-11-30, updated 2026-12-01 and 2026-12-02
+**Status:** the ceiling is met. Twenty library units are cut and the
+program is the twenty-first compile unit: the eight library units of §5, the
+editor and the properties panel in seven (§5a), and, on `agent/ui-units-3`,
+the panels, the plan panel, the view panel, the automation and the shell in
+five (§5b), after each unit was given its own trimmed view of the units
+below it. Every closure is at most 29,857 lines; `ui/shell/main.dl`'s is
+25,084. What remains is not closure size (§7).
+**Date:** 2026-11-30, updated 2026-12-01 and 2026-12-02 (twice)
 **Builds on:** ADR-0008 (`docs/architecture/decisions/0008-compile-units-with-c-abi-seams.md`),
 `docs/superpowers/specs/2026-10-27-restructuring-design.md` §5, §6 and §11,
 `docs/notes/build-times.md`, `docs/notes/layering.md`.
@@ -37,9 +39,16 @@ import cycle of 16,000 lines, was then split by a script along its call graph
 into three files, and the editor and the properties panel became seven more
 units of at most 29,649 lines (§5a): the application's closure fell further
 to 60,789 lines, its compile from 7:37 to 3:32 and the full test set to
-twelve minutes. What is left is the
-panels, the shell and the automation, about 32,000 lines: `bim_ui.dl` and
-`bim_plan_panel.dl` are each too large for a unit as one file (§7, §8).
+twelve minutes. Then the fixed cost of a unit was cut (§5b): a unit's files
+imported the lower units' facades whole, about 10,000 lines of which they
+call about 1,300; each unit now compiles only the calls it makes. That took
+5,000 to 8,400 lines off every unit above the library units, let
+`bim_ui.dl` and `bim_plan_panel.dl` into units unsplit, and brought the
+panels, the automation and the shell into five more units and the program
+itself to 25,084 lines; a build needs 1.23 GB instead of 2.85 GB and the
+full test set eight minutes. The application's compile did not follow: 3:02
+of its 3:32 remain, because the 3,900 lines of the frame loop in `main.dl`
+take about 2:50 by themselves, whatever they import (§7).
 
 ## 2. What a unit is here
 
@@ -67,15 +76,40 @@ library `libobs<name>`. `tools/unit_seam.py` writes the rest from it:
   symbol; constants (`replacement:`) and small generic functions (`copy:`)
   are copied. A facade imports what its file imported, so callers keep the
   definitions they reached before.
-- **The callers.** `unit_seam.py imports` changes every import of a unit file
-  outside the unit into an import of its facade: import lines only.
+- **The below files** (since §5b). A facade holds every pattern any program
+  calls of its file; a unit that imported it compiled them all. So for each
+  unit the tool writes `units/<name>/below/<path>`: the definitions of the
+  lower file's facade that this unit's files call (matched as the seam is,
+  but every match counts, so a below file may hold a pattern too many and
+  never one too few), a copied function with what it calls, the lower
+  unit's records and the shared source the facade imported. A below file
+  imports no facade; what the unit's files call of lower files that none
+  of them imports (reached through the facades' own imports before) is in
+  below files that `units/<name>/below.dl` imports, and every below file
+  imports that one. `below:` in UNIT names a pattern the match misses. A
+  full facade and a below file in one program would define a pattern twice
+  (an error), so a file that several units compile imports records, never
+  facades; the tool refuses otherwise.
+- **The program.** `units/app/UNIT` lists the program's own files with
+  `program:` instead of `library:`: no library, seam or facade, only
+  `units/app/below/`, so `main.dl` too compiles the calls it makes.
+  `build.sh dev-test` points the bundled checks' facade imports at the same
+  files, writes them again for what the checks call, and puts the stub and
+  the files back when it ends.
+- **The callers.** `unit_seam.py imports` writes every import of a unit file
+  as it must be where it stands: the file itself inside its unit, the
+  importing unit's below file in another unit, the facade in a program or
+  a test; however it was written before, so a file that moves between
+  units is put right by one run. Import lines only.
   `scripts/check-layers.sh` refuses a direct import of a unit's file from
-  outside it.
+  outside it, a facade import inside a unit and a below import outside its
+  unit.
 - **The build.** `build.sh` runs `unit_seam.py check` for all units in one
   call (a fingerprint of each unit's headers, classes, callers and the list
   element types of its patterns, read from one search of the tree's call
   sites; on a change it writes the seam again, which the change's author
-  commits),
+  commits; the imports and the below files are written in the same call,
+  and the pass repeats until it writes nothing),
   compiles each `exposed.dl` with `--emit-object --no-main -O2`, keeps only
   the unit's own symbols global, archives all unit objects with the kernel
   and the platform shim, and writes each `libobs<name>.a` as a linker script
@@ -279,6 +313,153 @@ per unit: `check` now takes all units and searches once (the patterns it
 finds are those of the search per unit for all fourteen generated seams,
 compared).
 
+## 5b. A unit's own view of the units below, and five more units (measured, 2026-12-02, on `37610169`)
+
+**The fixed cost, taken apart.** The closure of the editor unit was 29,366
+lines: its own files and entry 4,237, the kernel's shared source 7,514, the
+records of the units below 4,420, the compiler's library and `lib/json.dl`
+2,641, a few shared files, and **the facades of the units below: 10,174
+lines, of which the unit's own files call 1,318**. A facade holds every
+pattern any program calls of its file (the application, 464 tests, every
+other unit), and a facade imports the facades its file imported, so a unit
+that called a handful of patterns compiled them all. The properties unit:
+9,243 lines of facades, 1,584 called; the tools unit: 5,952 and 539.
+
+**The cut.** Each unit gets its own trimmed copies, the below files of §2,
+written by the tool from the facades and from what the unit's files call.
+Nothing else changes: the libraries, their symbols and the facades are what
+they were, and a unit's files change in their import lines only
+(`units/model/facade/bim/bim_model.dl` becomes
+`units/editor/below/bim/bim_model.dl`). 694 below files, 27,064 lines
+together, stand beside 233 facades of 14,411 lines.
+
+| unit | closure before | after |
+|---|---|---|
+| model (the lowest: it calls no unit) | 29,857 | 29,857 |
+| gpu | 19,315 | 17,522 |
+| scene | 28,938 | 26,832 |
+| views | 24,566 | 19,704 |
+| files | 24,475 | 19,502 |
+| ifc | 24,922 | 20,326 |
+| ifcwrite | 21,335 | 17,227 |
+| drawing (by hand, not trimmed) | 21,633 | 21,633 |
+| tools | 26,450 | 21,330 |
+| editbase | 28,638 | 23,811 |
+| editmiddle | 28,645 | 22,792 |
+| editcore | 28,107 | 21,511 |
+| edithelp | 25,560 | 17,146 |
+| properties | 29,649 | 22,629 |
+| editor | 29,366 | 21,130 |
+
+All fourteen trimmed libraries compiled at the first attempt, and the full
+test set passed on that commit (464 of 464, 11:13). A unit above the editor
+now carries about 17,000 lines that are not its own (25,200 before), so it
+holds 10,000 to 12,000 of its own: **`bim_ui.dl` (4,587 lines) and
+`bim_plan_panel.dl` (6,339) fit a unit as they are, and neither was
+split.** `tools/split_editor_core.py --core FILE` is still there for the
+day one of them outgrows its unit.
+
+**The units**, each cut as in §2, lowest first:
+
+| unit | files | own lines | closure | seam |
+|---|---|---|---|---|
+| panels: `bim_ui.dl` with its layout, the type labels and menu, the workspace tabs, the rules, project, model explorer, analytic detail and CAD export windows, the screens round the application's files | 11 | 7,721 | 25,588 | 113 functions, 107 copied constants |
+| plan: `bim_plan_panel.dl`, the plan projection and recording, the grid controls, the modify options | 5 | 7,593 | 26,698 | 126, 1 |
+| viewpanel: `bim_view_panel.dl`, the modify preview, the mesh loading, the section's GPU drawing | 4 | 4,021 | 21,928 | 86, 17 |
+| automation: the type manager, the scripting API and its sentences, the search, the command line | 6 | 6,217 | 23,558 | 71, 24 |
+| shell: `bim_app_parts.dl`, the view projection, the sheet renderer and workspace, the sheet cache, the plan zoom, the application icon | 7 | 3,183 | 21,458 | 72, 10 |
+| the program (`units/app/UNIT`, not a library): `main.dl`, the window styles, the veil, the self-test entry | 5 | 4,806 | 25,084 | none |
+
+The graph continues §5a's: editor ← panels ← plan ← viewpanel; panels ←
+automation; shell on all of them; the program on top. The layer baseline
+fell from 35 to 30 edges.
+
+**Effect (measured).**
+
+| after | application closure |
+|---|---|
+| before (`37610169`) | 60,789 |
+| panels | 55,080 |
+| plan | 48,240 |
+| viewpanel | 44,821 |
+| automation | 39,212 |
+| shell | 36,556 |
+| the program's own below files, the file screens into panels | 25,084 |
+
+| run | before (`37610169`) | after |
+|---|---|---|
+| `build.sh dev` from an empty build directory | 6:13, 2.85 GB | 6:01, 1.23 GB |
+| of which the kernel and the unit libraries | about 2:30 (16 libraries; §5a, not timed apart here) | 2:59 (21 libraries, the seam check 0:12 of it) |
+| of which the application | about 3:32 (the build after a change less the seam check) | 3:02 |
+| `build.sh dev` after a change in `main.dl` | 3:44, 2.85 GB | 3:15, 1.23 GB |
+| the seam check of all units after a source change | 0:10 | 0:12 |
+| the application at `-O0`, compile alone | not measured | 2:52, 0.56 GB |
+| a program of `main.dl`'s 51 imports and one `print`, `-O0` | not measured | 0:02 |
+| the first 798 lines of `main.dl` (everything before the frame loop), `-O0` | not measured | 0:03 |
+| the full test set, three at a time | 12:01 (464 tests) | 8:05 (464 tests; 11:13 after the trimming alone) |
+
+The peak memory of a build fell by more than half, and the twenty-one
+libraries take half a minute more than the sixteen did. The
+application's compile fell by a seventh only, and the three rows at `-O0`
+say why: its imports cost two seconds, its 800 lines of set-up three, and
+the 3,900 lines of the frame loop, one body of top-level statements, the
+rest. Closure size was the cost while the closure was 60,000 lines; it is
+not any more (§7).
+
+**Checked:** after every cut the application built without a diagnostic and
+the fifteen tests passed (`align_faces`, `column_levels`, `model_groups`,
+`opening_frame_side`, `property_field_select`, `sketch_workplane_height`,
+`member_tag_elements`, `member_centre_lines`, `ramp_tool`,
+`extend_pick_walls`, `sheet_plan_parity`, `api_types`,
+`beam_catalogue_choice`, `properties`, `section_projection`) with the 15 to
+35 tests whose imports the cut changed; the full test set after the trimming
+and on the final commit (464 of 464 pass both times); `build.sh dev-test align_faces
+sheet_plan_parity api_types` builds the application with the three checks
+in it and they pass (it stopped on a warning at `ui/shell/main.dl:461`
+before, which is written unambiguously now); `scripts/check-layers.sh`; the
+tools' own tests. **Not checked:** the application's window (no cut was
+looked at on screen; the frame now crosses five more seams, and the veil
+behind the Settings window and the unsaved-changes dialog is drawn by the
+program just before the dialog instead of by the dialog), frame times, the
+Windows workflow (its unit step reads the unit list from `build.sh` now and
+checks the seams in one call; not run), `build.sh app` at `-O2`, the
+installer.
+
+Faults the cuts found:
+
+- **Upward calls.** `ui/editor/bim_modify_options.dl` names the plan
+  panel's screen layout record and `ui/shell/bim_view_projection.dl` calls
+  `draw bim levels in section of`, which `bim_app_parts.dl` defines: a
+  program compiles both because patterns resolve per program, a unit does
+  not. The first went into the plan unit, the second into the shell unit.
+- **A call to the compiler's graphics runtime.** The veil behind a dialog
+  (`bim_ui_files.dl`) called `dynlex_graphics_draw_rectangle` by name. The
+  compiler links that runtime only into a program that names it, so a
+  library holding the call left every test that reached the library without
+  the symbol. The function moved to `ui/shell/bim_window_veil.dl`, which
+  only the program compiles, and the program draws the veil just before the
+  dialog (the first thing the dialog drew). It is also the only call to that
+  runtime in the tree, and it passes the frame's window where the runtime
+  expects its own graphics state (the tree draws through
+  `viewer/vulkan`): whether the veil has ever shown was not looked at, and
+  the call was moved as it is.
+- **The hand-written drawing facades** imported two generated facades for
+  their types; inside a unit that would define patterns twice beside the
+  below files. They import the records now; `drawing_seam` imports the two
+  facades it had reached through them.
+- **A call read as another pattern.** `append bim fill of rings …` matched
+  `append bim fill of ring {ring} …` (a word that begins a longer word), so
+  the seam missed the pattern called; `also:` names it in `units/plan/UNIT`.
+- **A seam found too early.** When a file joined an existing unit, the seam
+  was searched while its callers still imported the file itself, and the
+  check then stored a fingerprint for a seam that missed what a test called.
+  The check now compares the seam with the callers after pointing them at
+  the facade and searches again when they call more, and repeats its pass
+  over all units until it writes nothing.
+- **The check became slow**, 63 s, because writing the below files compiled
+  a regular expression per pattern per call (716,000 times); with the
+  matchers kept it takes 12 s.
+
 ## 6. The kernel
 
 The kernel library's closure is 32,231 lines: `kernel/brep` 19,093
@@ -291,86 +472,71 @@ the two halves. The kernel's shared source (core, fast, planar, nurbs:
 7,514 lines in the application's closure) is part of every unit's closure
 and is the largest fixed cost of a unit (§7).
 
-## 7. What remains: the panels, the shell, the automation
+## 7. What remains
 
-The application's closure is 60,789 lines (**measured**): ui/panels 17,842,
-facades and records 16,336, ui/shell 8,661, kernel shared source 7,514,
-ui/properties 2,911 (the type manager), automation 2,648, the libraries
-2,682, a few smaller files.
+Every compile unit is under the ceiling (**measured**): the twenty
+libraries at most 29,857 lines, the program 25,084, the kernel library
+32,231 (§6, not touched here).
 
-The fixed cost of a unit is larger than §7 first estimated (15,000 to
-18,000): **measured** 20,700 lines for a unit on the library units (kernel
-shared source 7,514, facades and records about 10,300, libraries 2,700),
-23,700 for one on the editor core and 25,200 for one on the editor unit. A
-unit above the editor therefore holds at most about 4,500 lines of its own,
-its `exposed.dl` included (5.6 to 6.1 lines per exposed function,
-**measured** on the three largest seams).
+**The frame loop of `main.dl`.** `ui/shell/main.dl` is 4,694 lines of
+top-level statements and no function: 800 lines of set-up and one
+`loop while window remains open` of 3,900 lines with 494 statements at its
+first level, 330 variables set before it and 640 names set in all. It compiles in 2:52 at `-O0`
+(**measured**), of which its imports are 0:02 and the set-up 0:03: the
+compiler's cost grows much faster than the size of one body, as it does
+with the size of a closure. This, not the closure, is now what
+`build.sh dev` waits for after any change (3:15, of which the application
+3:02). The remedy is the one already applied to the 1,300 lines that became
+`bim_app_parts.dl`: the stages of the frame as functions in the shell unit
+(or a unit above it), with the frame's state in records they take by
+pointer. It is not code motion: the loop's variables have to become record
+members first. **Estimated**, from the cost of `bim_app_parts.dl`'s 2,158
+lines in the shell unit (the whole library compiles in 0:06): the same
+3,900 lines as functions of 100 to 300 lines would compile in well under a
+minute. Not started.
 
-What that means for the units planned here (closures **measured** with
-`import_closure.py unit` on the tree with the editor cut; a unit's
-`exposed.dl` comes on top):
+**The model unit**, 29,857 lines, is the nearest to the ceiling and the one
+unit the trimming could not help (it calls no unit). Its next feature needs
+a file moved out or the unit split in two (the model record and bim below,
+the disciplines' model code above).
 
-| planned unit | contents | own lines | closure |
-|---|---|---|---|
-| panels, lower | `bim_ui.dl` with `bim_ui_layout.dl` | 4,682 | 29,891 measured, and about 410 lines of `exposed.dl` for its 70 called functions (**estimated** from the measured seam): about 30,300 |
-| panels, plan | `bim_plan_panel.dl` | 6,339 | 36,555 measured with `bim_ui.dl` in it; about 32,500 with `bim_ui.dl` cut (**estimated**) |
-| panels, view | `bim_view_panel.dl` | 3,255 | 40,005 measured: it imports the plan panel |
-| type manager, automation | `bim_type_manager.dl`, `bim_api.dl`, `bim_sentences.dl` | 5,475 | 32,963 and 35,637 measured: both import `bim_ui.dl` |
-| shell | `bim_app_parts.dl` and the rest of ui/shell | 3,970 | 43,663 measured: it imports the view panel |
+**The records.** A unit above the editor still compiles 4,400 to 5,500
+lines of the lower units' record classes whole (`units/gpu/records.dl`
+alone 1,139) and, through them, the kernel's shared source (7,514, §6).
+Trimming them as the facades were would need the classes a unit names and
+the classes those name; **estimated** 2,000 to 3,000 lines a unit, not
+measured. No unit needs it today.
 
-So no unit above the editor fits while `bim_ui.dl` (4,587 lines) and
-`bim_plan_panel.dl` (6,339) are single files: the first is 300 lines over
-on its own, the second 2,500, and everything else imports one of them.
-Neither was cut (the rule was not to force a unit that does not fit). Two
-small files beside them fit a unit of their own (`bim_rules_window.dl` and
-`bim_cad_export.dl`, 752 lines, closure about 26,500) and were left: a seam
-for 1% of the program.
+**The veil** (§5b): the one call to the compiler's graphics runtime, which
+keeps a file with the program. Drawing it through `viewer/vulkan` like the
+rest of the interface would let it return to `bim_ui_files.dl`; that
+changes what is on screen and needs a look at the window.
 
-The same split would make them fit. `tools/split_editor_core.py --core FILE`
-plans it without writing (**measured**):
-
-| file | lower part | upper part | functions of the lower part the upper calls |
-|---|---|---|---|
-| `ui/panels/bim_ui.dl` | 2,387 | 2,175 | 27 |
-| `ui/panels/bim_plan_panel.dl` | 3,298 | 3,005 | 88 |
-
-With both split, the panels become four or five units (**estimated**: two
-of `bim_ui`, two of the plan panel with projection and recording, one of
-the view panel), the type manager with the automation one, the shell's
-files besides `main.dl` one. `ui/shell/main.dl` stays the program: 4,691
-lines, of which the tool finds 718 that are definitions calling nothing
-else in the file; on a fixed cost of about 25,200 and the facades of six or
-seven more units its closure would be about 32,000 to 33,000 lines
-(**estimated**), so the ceiling there needs its functions moved out as well.
+**The drawing unit** is still written by hand (§2) and not trimmed; at
+21,633 lines it has no need.
 
 ## 8. Verdict
 
-**Done:** fifteen units of at most 29,857 lines each (eight library units,
-seven of the editor and the properties panel), the generator that writes and
-keeps their seams, the script that splits the editor core and can redo it,
-an application that compiles in 3:32 (7:37 before the editor cuts; with its
-libraries from an empty build directory 6:03, before 10:04), and a full test
-set of twelve minutes.
+**Done:** twenty library units of at most 29,857 lines each and a program
+of 25,084 (the application's closure was 133,195 lines at the start, 60,789
+before this round); the generator that writes and keeps their seams, and
+now each unit's own view of the units below it, which took 5,000 to 8,400
+lines off every unit above the library units and is why the panels fit
+unsplit; a build that needs 1.23 GB where it needed 2.85 GB (6.69 GB at the
+start); a full test set of 8:05 (12:01 before this round).
 
-**Decided and done (2026-12-02):** the split of `bim_editor_core.dl` this
-section recommended, in three files rather than two (§5a).
+**Decided and done (2026-12-02):** the split of `bim_editor_core.dl`
+(§5a); to go on to the ceiling for every unit (§5b). The split of
+`bim_ui.dl` and `bim_plan_panel.dl` that §8 recommended before was not
+needed and not done.
 
-**Needs a decision:** the panels do not fit as they are. `bim_ui.dl` and
-`bim_plan_panel.dl` are each larger than a unit above the editor can hold
-(§7), and the view panel, the type manager, the automation and the shell
-all import one of them, so none of those can be cut first. The application
-stays at 60,789 lines until they are split.
+**Not gained:** build time. `build.sh dev` from an empty build directory
+takes 6:01 (6:13 before this round), after a change 3:15 (3:44): the
+application's own 3:02 is the frame loop of `main.dl` (§7), which no cut of
+its imports touches.
 
-**Recommendation:** split `ui/panels/bim_ui.dl` and
-`ui/panels/bim_plan_panel.dl` with the same script, each in two files (the
-plan in §7 shows clean boundaries: 27 and 88 functions cross), then cut the
-panels, the type manager with the automation, and the shell's files as
-units. **Estimated** from the seven cuts done (25 minutes each with the
-application build and the tests): one day, and an application closure of
-about 32,000 to 33,000 lines, `main.dl`'s own. The properties unit (29,649)
-and the editor unit (29,366) stand close to the ceiling: the next feature
-in `bim_editor_properties.dl` or `bim_editor.dl` will need a file moved to
-a unit below, or the properties panel split the same way. The largest lever
-on every unit is the fixed cost: the kernel's shared source (7,514 lines in
-each closure, §6) and the facades each unit file imports whole (a facade
-per file, where a caller needs a few patterns of it).
+**Recommendation:** turn the frame loop of `main.dl` into functions of the
+shell unit, stage by stage, state first (§7); **estimated** two to three
+days, and the only step left that shortens the build after an edit by
+minutes. After that the kernel library (§6) is the last unit above 30,000
+lines.
