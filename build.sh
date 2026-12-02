@@ -255,6 +255,17 @@ case "$command" in
             fi
             mkdir -p "$out/tests"
             write_self_test_bundle "$@"
+            # The bundled checks are compiled in the program, which calls the
+            # units through its own below files (units/app/UNIT): the checks'
+            # facade imports become those, written again for what the checks
+            # call, and put back with the stub when this command ends.
+            restore_self_test() {
+                write_self_test_stub
+                python3 -B tools/unit_seam.py below app
+            }
+            trap restore_self_test EXIT
+            sed -i -E 's#^import units/[^/]+/facade/#import units/app/below/#' generated/self_test.dl
+            python3 -B tools/unit_seam.py below app
             if ! "$dynlex" ui/shell/main.dl "-O$dev_opt" "${debug_flags[@]}" -o "$out/open-bim-studio-dev" > "$out/tests/app.diag" 2>&1 || [ -s "$out/tests/app.diag" ]; then
                 echo 'app DIAG'; head -20 "$out/tests/app.diag"; exit 1
             fi

@@ -19,6 +19,11 @@ A unit is described by units/<name>/UNIT (plain text, `#` comments):
                                search misses (a call spread over lines)
   below: <pattern>             a pattern of a lower unit that this unit's
                                files call and the text search misses
+  program: ui/shell/main.dl    instead of `library:`: the files are a
+                               program's own (it and what only it imports).
+                               No library, seam or facade is written, only
+                               below/, so the program too compiles the
+                               calls it makes and no others
 
 From it the tool writes, in units/<name>/:
 
@@ -160,6 +165,7 @@ class Unit:
         self.also = set()
         self.copy = set()
         self.below = set()
+        self.program = None
         spec = self.folder / "UNIT"
         for raw in spec.read_text(encoding="utf-8").splitlines():
             line = raw.split("#", 1)[0].strip() if not raw.strip().startswith("list:") else raw.strip()
@@ -184,6 +190,8 @@ class Unit:
                 self.copy.add(value)
             elif key == "below":
                 self.below.add(value)
+            elif key == "program":
+                self.program = value
             else:
                 raise SeamError(f"{spec}: unknown line {raw!r}")
         self.paths = [(repo / f).resolve() for f in self.files]
@@ -856,6 +864,11 @@ def unit_order(repo):
     return listed + sorted(spec.parent.name for spec in repo.glob("units/*/UNIT") if spec.parent.name not in listed)
 
 
+def program_units(repo):
+    """The names of the units that are a program's own files (`program:`)."""
+    return [name for name in unit_order(repo) if Unit(repo, name).program]
+
+
 def file_units(repo):
     """file name -> the name of the unit that holds it."""
     holders = {}
@@ -903,8 +916,9 @@ def command_imports(repo, args=None):
                     target_name = tree.name(target) if target in homes else None
                 if target_name in holders:
                     holder = units[holders[target_name]]
-                    if home is holder:
-                        new = f"import {target_name}"
+                    if home is holder or (holder.program and not stand_in):
+                        # Its own unit's file, or a program's file (which has no facade).
+                        new = line if stand_in is None else f"import {target_name}"
                     elif home is not None:
                         new = f"import {below_path(home, target_name)}"
                     elif not stand_in and "tests" in parts and is_library_test(tree, holder, path):
@@ -1181,25 +1195,42 @@ def command_check(repo, args):
     quick = repo / "build" / "units" / "tree-digest"
     if quick.exists() and quick.read_text(encoding="utf-8").strip() == tree_digest(repo):
         return
-    command_imports(repo)
     order = unit_order(repo)
-    scan = None
-    for name in args.names:
-        unit = Unit(repo, name)
-        if write_below(repo, unit, [Unit(repo, other) for other in order[:order.index(name)]]):
-            print(f"units/{unit.name}: what it calls of the units below changed; commit units/{unit.name}/below")
-        stored = unit.folder / "seam.fingerprint"
-        scan = scan or tree_scan(repo)
-        current = fingerprint(repo, unit, scan)
-        if not (stored.exists() and stored.read_text(encoding="utf-8").strip() == current):
-            print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
-            one = argparse.Namespace(name=name)
-            command_refresh(repo, one)
-            command_imports(repo)
-            # The tree changed: the units after this one are searched again.
-            scan = tree_scan(repo)
-            stored.write_text(fingerprint(repo, unit, scan) + "\n", encoding="utf-8")
-            print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
+    # A seam written late in a pass can change what an earlier unit's callers
+    # reach (a facade that did not exist yet): passes until one writes nothing.
+    for attempt in range(4):
+        rewritten = command_imports(repo) > 0
+        scan = None
+        for name in args.names:
+            unit = Unit(repo, name)
+            if write_below(repo, unit, [Unit(repo, other) for other in order[:order.index(name)]]):
+                print(f"units/{unit.name}: what it calls of the units below changed; commit units/{unit.name}/below")
+            stored = unit.folder / "seam.fingerprint"
+            scan = scan or tree_scan(repo)
+            current = fingerprint(repo, unit, scan)
+            if not (stored.exists() and stored.read_text(encoding="utf-8").strip() == current):
+                print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
+                one = argparse.Namespace(name=name)
+                command_refresh(repo, one)
+                command_imports(repo)
+                # The tree changed: the units after this one are searched again.
+                scan = tree_scan(repo)
+                # The callers import the facade only now: what they call that
+                # the seam, found before, does not list yet.
+                listed = {line.split("\t", 1)[1] for line in
+                          (unit.folder / "seam-patterns.txt").read_text(encoding="utf-8").splitlines() if "\t" in line}
+                if scanned_seam(scan, unit) - listed - unit.keep:
+                    command_refresh(repo, one)
+                    scan = tree_scan(repo)
+                stored.write_text(fingerprint(repo, unit, scan) + "\n", encoding="utf-8")
+                print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
+                rewritten = True
+        if not rewritten:
+            break
+    # A program's own files: no seam, only what they call of the units.
+    for name in program_units(repo):
+        if name not in args.names and write_below(repo, Unit(repo, name), [Unit(repo, other) for other in order[:order.index(name)]]):
+            print(f"units/{name}: what the program calls of the units changed; commit units/{name}/below")
     quick.parent.mkdir(parents=True, exist_ok=True)
     quick.write_text(tree_digest(repo) + "\n", encoding="utf-8")
 
