@@ -354,7 +354,8 @@ function keep bim boundary spans {a pointer to a list:spanList} of {a 64 bit int
                 set bim setting ((bim boundary span setting) + cursor) of elementId to ((the item at cursor in spanList) as a 64 bit integer) keeping true in target
         note bim change of elementId in target
 
-# The boundary sketch of plate `slabId`: its outline's segments, in the plan.
+# The boundary sketch of plate `slabId`, in the plan: its outline's segments,
+# then the four lines of each of its openings, in the order of their numbers.
 function the bim boundary segments of slab {a 64 bit integer:slabId} in {bim model record:modelValue}:
     execute:
         set found to the bim slab index of slabId in modelValue
@@ -364,19 +365,15 @@ function the bim boundary segments of slab {a 64 bit integer:slabId} in {bim mod
         set spans to the bim boundary spans of slabId in modelValue
         set sketchSegments to the bim boundary segments of (slabValue's outline's values) spanned spans
         free spans
+        set holeRings to the bim plate holes of slabId in modelValue
+        loop holeCursor from 0 to the length of holeRings:
+            set holeRing to the item at holeCursor in holeRings
+            loop corner from 0 to 4:
+                append (the bim boundary line from (the item at corner in holeRing) to (the item at (the remainder of (corner + 1) divided by 4) in holeRing)) to (sketchSegments's values)
+        free bim plate holes holeRings
         return sketchSegments
 
-# Plate `slabId` takes the loop of `pieces` as its outline, keeping its
-# arcs. Returns why not, or an empty text.
-function set bim slab {a 64 bit integer:slabId} boundary to {a pointer to a list:pieces} in {a pointer to a bim model record:target}:
-    execute:
-        set chained to the bim boundary loop of pieces
-        if chained's valid = false:
-            return chained's message
-        if (set bim slab slabId outline to (chained's corners's values) in target) = false:
-            return the string form of "the boundary crosses itself"
-        keep bim boundary spans (chained's spans's values) of slabId in target
-        return the string form of ""
+# ---------------------------------------------------------------- a plate's loops
 
 # The signed area of polygon `corners`: positive counter-clockwise.
 function the bim signed area of {a pointer to a list:corners}:
@@ -388,6 +385,301 @@ function the bim signed area of {a pointer to a list:corners}:
             set next to the item at (the remainder of (cursor + 1) divided by count) in corners
             set twice to twice + ((here's x * next's y) - (next's x * here's y))
         return twice * 0.5
+
+# A plate's sketch read as loops: the segments of its outline (`outer`) and
+# the rectangles of its openings (`rings`, four corners each, in
+# micrometres as the model keeps them), or why not (`message`).
+class:
+    patterns:
+        [a|] bim plate sketch record
+    members:
+        valid as a boolean
+        message as a string
+        outer as the type of (a cad topology list of a bim boundary segment record)
+        rings as the type of (a cad topology list of a cad vector2)
+
+# The group of each segment of `pieces`: segments that share an end,
+# directly or through others, are one group, numbered from 0 in the order
+# of their first segment; -1 for a segment shorter than the tolerance.
+local function the bim boundary groups of {a pointer to a list:pieces}:
+    execute:
+        set labels to an empty list of an integer
+        set count to the length of pieces
+        loop cursor from 0 to count:
+            append (0 - 1) to labels
+        set groupCount to 0
+        loop seed from 0 to count:
+            set seedPiece to the item at seed in pieces
+            set unlabelled to (the item at seed in labels) < 0
+            if unlabelled and ((bim boundary point seedPiece's start meets seedPiece's finish) = false):
+                replace item at index seed in labels with groupCount
+                set growing to true
+                loop while growing:
+                    set growing to false
+                    loop cursor from 0 to count:
+                        set candidate to the item at cursor in pieces
+                        set waiting to (the item at cursor in labels) < 0
+                        if waiting and ((bim boundary point candidate's start meets candidate's finish) = false):
+                            set joined to false
+                            loop other from 0 to count:
+                                if (the item at other in labels) = groupCount:
+                                    set member to the item at other in pieces
+                                    if ((bim boundary point candidate's start meets member's start) or (bim boundary point candidate's start meets member's finish)) or ((bim boundary point candidate's finish meets member's start) or (bim boundary point candidate's finish meets member's finish)):
+                                        set joined to true
+                            if joined:
+                                replace item at index cursor in labels with groupCount
+                                set growing to true
+                set groupCount to groupCount + 1
+        return labels
+
+local function the bim refused plate sketch because {a string:reason}:
+    execute:
+        return @intrinsic("construct", a bim plate sketch record, false, reason, a cad topology list of a bim boundary segment record, a cad topology list of a cad vector2)
+
+# The segments `pieces` of a plate's sketch read as its outline and its
+# openings (Revit's floor sketch: a closed loop inside the outline is a
+# hole). One loop is the outline, as before. Of several, the largest is the
+# outline and each other one an opening, which the model keeps as a
+# rectangle: refused when a loop is open, crosses itself, crosses or leaves
+# the outline, meets or lies inside another inner loop, or is not four
+# straight lines at right angles.
+local function the bim plate sketch of {a pointer to a list:pieces}:
+    execute:
+        set labels to the bim boundary groups of pieces
+        set groupCount to 0
+        loop cursor from 0 to the length of labels:
+            set groupCount to the maximum of groupCount and ((the item at cursor in labels) + 1)
+        if groupCount < 2:
+            set everyPiece to a cad topology list of a bim boundary segment record
+            loop cursor from 0 to the length of pieces:
+                append (the item at cursor in pieces) to (everyPiece's values)
+            free labels
+            return @intrinsic("construct", a bim plate sketch record, true, the string form of "", everyPiece, a cad topology list of a cad vector2)
+        # Each group's polygon; empty for a group that is no closed loop.
+        set polygons to an empty list of the type of (an empty list of a cad vector2)
+        set reason to the string form of ""
+        set outerGroup to 0
+        set outerArea to -1.0
+        loop group from 0 to groupCount:
+            set members to an empty list of a bim boundary segment record
+            loop cursor from 0 to the length of pieces:
+                if (the item at cursor in labels) = group:
+                    append (the item at cursor in pieces) to members
+            set chained to the bim boundary loop of members
+            set polygon to an empty list of a cad vector2
+            if chained's valid:
+                loop cursor from 0 to the length of (chained's corners's values):
+                    append (the item at cursor in (chained's corners's values)) to polygon
+                if (bim outline polygon is simple) = false:
+                    if (the length of reason) = 0:
+                        set reason to the string form of "a loop of the sketch crosses itself"
+                else:
+                    set enclosed to the absolute value of (the bim signed area of polygon)
+                    if enclosed > outerArea:
+                        set outerArea to enclosed
+                        set outerGroup to group
+            else if (the length of reason) = 0:
+                set strayStart to (the item at 0 in members)'s start
+                set reason to (the string form of "the sketch has lines or arcs that do not close into a loop, near ") + ((the string form of strayStart's x) + ((the string form of ", ") + (the string form of strayStart's y)))
+            free members
+            append polygon to polygons
+        set outerPieces to a cad topology list of a bim boundary segment record
+        set holeRings to a cad topology list of a cad vector2
+        if (the length of reason) = 0:
+            loop cursor from 0 to the length of pieces:
+                if (the item at cursor in labels) = outerGroup:
+                    append (the item at cursor in pieces) to (outerPieces's values)
+            set outerRing to the item at outerGroup in polygons
+            loop group from 0 to groupCount:
+                if (group != outerGroup) and ((the length of reason) = 0):
+                    set polygon to the item at group in polygons
+                    set quantized to an empty list of a cad vector2
+                    loop cursor from 0 to the length of polygon:
+                        set exact to the item at cursor in polygon
+                        append (a cad vector2 with x ((the rounded value of (exact's x * 1000000.0)) / 1000000.0) and y ((the rounded value of (exact's y * 1000000.0)) / 1000000.0)) to quantized
+                    if bim plate rings polygon and outerRing touch:
+                        set reason to the string form of "a loop crosses or touches the outline: an opening lies wholly inside it"
+                    else if (bim plate point (the item at 0 in polygon) is inside outerRing) = false:
+                        set reason to the string form of "a loop lies outside the outline"
+                    else if (bim plate opening rectangle quantized fits outerRing) = false:
+                        set reason to the string form of "an opening is a rectangle: an inner loop needs four straight lines at right angles (a circle, arc or other shape cannot be an opening)"
+                    else:
+                        # Clear of the openings found so far.
+                        set earlier to an empty list of a cad vector2
+                        loop cursor from 0 to the length of (holeRings's values):
+                            append (the item at cursor in (holeRings's values)) to earlier
+                            if (the length of earlier) = 4:
+                                if (the length of reason) = 0:
+                                    if bim plate rings quantized and earlier touch:
+                                        set reason to the string form of "two inner loops cross or touch"
+                                    else if (bim plate point (the item at 0 in quantized) is inside earlier) or (bim plate point (the item at 0 in earlier) is inside quantized):
+                                        set reason to the string form of "a loop lies inside another inner loop: an opening cannot hold a loop"
+                                clear earlier
+                        free earlier
+                    if (the length of reason) = 0:
+                        loop cursor from 0 to 4:
+                            append (the item at cursor in quantized) to (holeRings's values)
+                    free quantized
+        loop group from 0 to groupCount:
+            free (the item at group in polygons)
+        free polygons
+        free labels
+        if (the length of reason) > 0:
+            return the bim refused plate sketch because reason
+        return @intrinsic("construct", a bim plate sketch record, true, the string form of "", outerPieces, holeRings)
+
+# Why the segments `pieces` are no plate's outline with its openings, or an
+# empty text.
+function the bim plate sketch refusal of {a pointer to a list:pieces}:
+    execute:
+        set drawn to the bim plate sketch of pieces
+        return drawn's message
+
+# The segments of `pieces` that make the plate's outline: all of them
+# unless inner loops make openings.
+function the bim outline segments of plate sketch {a pointer to a list:pieces}:
+    execute:
+        set drawn to the bim plate sketch of pieces
+        if drawn's valid:
+            return drawn's outer
+        set everyPiece to a cad topology list of a bim boundary segment record
+        loop cursor from 0 to the length of pieces:
+            append (the item at cursor in pieces) to (everyPiece's values)
+        return everyPiece
+
+# How many openings the inner loops of `pieces` make.
+function the bim opening count of plate sketch {a pointer to a list:pieces}:
+    execute:
+        set drawn to the bim plate sketch of pieces
+        return (the length of (drawn's rings's values)) / 4
+
+# Plate `slabId` takes `cornerList` as its outline and the rectangles of
+# `ringList` (four corners each) as its openings. An opening that is as it
+# was keeps its number; the numbers of the ones that went serve the new
+# ones before fresh numbers do, so that editing a sketch does not use up
+# the plate's 128. Everything that can refuse is checked before the model
+# changes. Returns why not, or an empty text.
+local function set bim slab {a 64 bit integer:slabId} outline to {a pointer to a list:cornerList} around rectangles {a pointer to a list:ringList} in {a pointer to a bim model record:target}:
+    execute:
+        set found to the bim slab index of slabId in (@intrinsic("dereference", target))
+        if found's valid = false:
+            return the string form of "the plate is gone"
+        if (bim outline cornerList is simple) = false:
+            return the string form of "the boundary crosses itself"
+        set slabValue to the item at found's position in (target's slabs's values)
+        # The plate as it will be, under an id that has no openings, so
+        # that each rectangle is weighed against the new outline and its
+        # layers only.
+        set copied to a cad topology list of a cad vector2
+        loop cursor from 0 to the length of cornerList:
+            append (the item at cursor in cornerList) to (copied's values)
+        set candidate to slabValue
+        set candidate's outline to copied
+        set candidate's id to the bim refused id
+        set holeCount to (the length of ringList) / 4
+        set oneRing to an empty list of a cad vector2
+        loop hole from 0 to holeCount:
+            clear oneRing
+            loop corner from 0 to 4:
+                append (the item at ((hole * 4) + corner) in ringList) to oneRing
+            if (bim plate opening oneRing numbered 1 fits candidate in (@intrinsic("dereference", target))) = false:
+                free oneRing
+                return the string form of "an opening does not fit inside every layer of the plate"
+        # The openings that stay as they are, and the numbers that go.
+        set stays to an empty list of a boolean
+        loop hole from 0 to holeCount:
+            append false to stays
+        set spareIds to an empty list of an integer
+        set serialCount to the bim plate opening serials of slabId in (@intrinsic("dereference", target))
+        loop openingId from 1 to (serialCount + 1):
+            set stored to the bim plate opening openingId of slabId in (@intrinsic("dereference", target))
+            if (the length of stored) = 4:
+                set matched to false
+                loop hole from 0 to holeCount:
+                    set taken to the item at hole in stays
+                    if (matched = false) and (taken = false):
+                        set same to true
+                        loop corner from 0 to 4:
+                            if (the cad distance from (the item at corner in stored) to (the item at ((hole * 4) + corner) in ringList)) > 0.0000005:
+                                set same to false
+                        if same:
+                            set matched to true
+                            replace item at index hole in stays with true
+                if matched = false:
+                    append openingId to spareIds
+            free stored
+        set fresh to 0
+        loop hole from 0 to holeCount:
+            if (the item at hole in stays) = false:
+                set fresh to fresh + 1
+        if (serialCount + (fresh - (the length of spareIds))) > the bim plate opening limit:
+            free oneRing
+            free stays
+            free spareIds
+            return the string form of "the plate has had too many openings to take another"
+        loop cursor from 0 to the length of spareIds:
+            ignore delete bim plate opening (the item at cursor in spareIds) on slabId in target
+        set refusal to the string form of ""
+        if (set bim slab slabId outline to cornerList in target) = false:
+            set refusal to the string form of "the boundary crosses itself"
+        set reused to 0
+        loop hole from 0 to holeCount:
+            set staying to the item at hole in stays
+            if (staying = false) and ((the length of refusal) = 0):
+                if reused < (the length of spareIds):
+                    set firstCode to (bim plate opening coordinates setting) + (((the item at reused in spareIds) - 1) * 8)
+                    loop corner from 0 to 4:
+                        set placed to the item at ((hole * 4) + corner) in ringList
+                        set bim setting (firstCode + (corner * 2)) of slabId to ((the rounded value of (placed's x * 1000000.0)) as a 64 bit integer) keeping true in target
+                        set bim setting (firstCode + ((corner * 2) + 1)) of slabId to ((the rounded value of (placed's y * 1000000.0)) as a 64 bit integer) keeping true in target
+                    set reused to reused + 1
+                else:
+                    clear oneRing
+                    loop corner from 0 to 4:
+                        append (the item at ((hole * 4) + corner) in ringList) to oneRing
+                    if (add bim plate opening on slabId around oneRing in target) < 0:
+                        set refusal to the string form of "an opening does not fit inside every layer of the plate"
+        free oneRing
+        free stays
+        free spareIds
+        if (the length of refusal) = 0:
+            set nowStored to the item at found's position in (target's slabs's values)
+            if (bim plate openings of nowStored are valid in (@intrinsic("dereference", target))) = false:
+                set refusal to the string form of "an opening does not fit inside every layer of the plate"
+        note bim change of slabId in target
+        return refusal
+
+# Plate `slabId` takes the loops of `pieces`: the outer one as its outline,
+# keeping its arcs, each loop inside it as an opening (none: its openings
+# go). Returns why not, or an empty text.
+function set bim slab {a 64 bit integer:slabId} boundary to {a pointer to a list:pieces} in {a pointer to a bim model record:target}:
+    execute:
+        set drawn to the bim plate sketch of pieces
+        if drawn's valid = false:
+            return drawn's message
+        set chained to the bim boundary loop of (drawn's outer's values)
+        if chained's valid = false:
+            return chained's message
+        set refusal to set bim slab slabId outline to (chained's corners's values) around rectangles (drawn's rings's values) in target
+        if (the length of refusal) > 0:
+            return refusal
+        keep bim boundary spans (chained's spans's values) of slabId in target
+        return the string form of ""
+
+# Plate `slabId`, just made from the outer loop of `pieces`, takes their
+# inner loops as its openings. Returns why not, or an empty text.
+function keep bim plate {a 64 bit integer:slabId} openings of sketch {a pointer to a list:pieces} in {a pointer to a bim model record:target}:
+    execute:
+        set drawn to the bim plate sketch of pieces
+        if drawn's valid = false:
+            return drawn's message
+        if (the length of (drawn's rings's values)) = 0:
+            return the string form of ""
+        set found to the bim slab index of slabId in (@intrinsic("dereference", target))
+        if found's valid = false:
+            return the string form of "the plate is gone"
+        set madeOutline to (the item at found's position in (target's slabs's values))'s outline
+        return set bim slab slabId outline to (madeOutline's values) around rectangles (drawn's rings's values) in target
 
 # The loop of `pieces` run anticlockwise.
 function the bim anticlockwise boundary loop of {a pointer to a list:pieces}:

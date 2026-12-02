@@ -115,6 +115,7 @@ Tab on a floor, roof, ceiling, wall profile, building system or crop region open
 - Draw: line, rectangle (R), circle (C), ellipse (E), arc by start–end–radius (D), arc by centre (O), tangent arc (N).
 - Type a value while drawing (digits, Enter): a length, a radius, the ellipse's semi-axes, a rectangle's width then height.
 - Trim/Extend to a corner (T): click two lines on the parts to keep.
+- Openings: in the sketch of a floor, roof or ceiling, a rectangle drawn wholly inside the outline becomes an opening on Tab, the same opening the *Floor/roof opening* tool makes. Opening the sketch again shows each opening as an inner loop: move it to move the hole, delete its lines to remove it. An opening is a rectangle (four straight lines at right angles, at any angle); a circle, an arc or another shape inside the outline is refused, as is a loop that is open, crosses the outline, lies outside it or lies inside another opening.
 - Box selection: left to right selects what lies inside, right to left also what it touches; Shift adds. Drag a point or edge to move it; K switches an arc between keeping its bulge and keeping its radius.
 
 ## Views and sheets
