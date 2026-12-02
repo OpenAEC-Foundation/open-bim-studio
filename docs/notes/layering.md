@@ -71,3 +71,8 @@ layer 1. Units form an acyclic graph (model, gpu, scene, views; files, ifc,
 ifcwrite; drawing): each unit's record classes are copied for its callers,
 and in a cycle a library would compile its own classes twice. Cutting the
 model and the services out removed 61 baseline edges (103 to 42).
+
+The editor and the properties panel followed on 2026-12-02 as seven units on
+top of those (tools; editbase, editmiddle, editcore, the three files
+`tools/split_editor_core.py` cuts the editor core into; edithelp; properties;
+editor), which removed seven more edges (42 to 35).

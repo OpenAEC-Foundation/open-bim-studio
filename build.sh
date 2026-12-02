@@ -155,13 +155,17 @@ build_kernel_library() {
 # or the flags differ from the digest it was built from, never by file times.
 build_unit_libraries() {
     mkdir -p "$out/units"
+    # A generated seam (units/NAME/UNIT) is written again when the unit's
+    # files or their callers changed (tools/unit_seam.py check): all units in
+    # one call, lowest first, so the tree's call sites are searched once.
+    seam_units=""
+    for unit in $library_units; do
+        if [ -f "units/$unit/UNIT" ]; then seam_units="$seam_units $unit"; fi
+    done
+    # shellcheck disable=SC2086
+    python3 -B tools/unit_seam.py check $seam_units || exit 1
     for unit in $library_units; do
         archive="$out/units/libobs$unit.a"
-        # A generated seam (units/NAME/UNIT) is written again when the unit's
-        # files or their callers changed (tools/unit_seam.py check).
-        if [ -f "units/$unit/UNIT" ]; then
-            python3 -B tools/unit_seam.py check "$unit" || exit 1
-        fi
         digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$(stat -c '%s:%Y' "$dynlex")" "flags:-O2" "globals:obs-only")
         if [ ! -f "$out/units/obs$unit.o" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
             if ! "$dynlex" "units/$unit/exposed.dl" --emit-object --no-main -O2 -o "$out/units/obs$unit.o" > "$out/units/obs$unit.diag" 2>&1 || [ -s "$out/units/obs$unit.diag" ]; then

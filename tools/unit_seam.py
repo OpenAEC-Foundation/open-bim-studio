@@ -31,7 +31,7 @@ From it the tool writes, in units/<name>/:
                the client; constants (`replacement:` functions) are copied
 
 Usage:
-  unit_seam.py check NAME     refresh and re-point imports when the unit's
+  unit_seam.py check NAME...  refresh and re-point imports when a unit's
                               files or their callers changed (build.sh)
   unit_seam.py refresh NAME   all of seam, the probe compiles, types and
                               generate (under the compiler lock)
@@ -844,10 +844,53 @@ def command_imports(repo, args):
     print(f"{changed} files now import facades of units/{unit.name}")
 
 
-def fingerprint(repo, unit):
+def tree_scan(repo):
+    """One search of every call site in the tree, by file: what the
+    fingerprints of all units are read from, so that checking fifteen units
+    costs one search and not fifteen. (tree, pattern -> files defining it,
+    pattern -> files calling it)."""
+    tree = import_closure.Tree(repo)
+    roots = []
+    for path in sorted(tree.repo.rglob("*.dl")):
+        if path.relative_to(tree.repo).parts[0] not in ("build", "spikes", "reference", "docs", "tools", "kernel"):
+            roots.append(path.resolve())
+    files = tree.closure(roots)
+    defined = collections.defaultdict(set)
+    for _, path, _, pattern, local in import_closure.Definitions(tree, files).patterns:
+        if not local:
+            defined[pattern].add(path)
+    callers = collections.defaultdict(set)
+    for _, pattern, _, path, _ in import_closure.calls(tree, sorted(files), lambda path: path):
+        callers[pattern].add(path)
+    return tree, defined, callers
+
+
+def scanned_seam(scan, unit):
+    """The patterns of `seam_patterns`, read from a scan of the whole tree."""
+    tree, defined, callers = scan
+    cut = set(unit.paths)
+    own = (tree.repo / "units" / unit.name).resolve()
+    outside = lambda path: path not in cut and own not in path.parents
+    library_tests = {}
+    used = set()
+    for pattern, where in defined.items():
+        # Defined in the unit and nowhere else (its own facades aside).
+        if not where & cut or any(outside(path) for path in where):
+            continue
+        for caller in callers.get(pattern, ()):
+            if not outside(caller):
+                continue
+            if caller not in library_tests:
+                library_tests[caller] = tree.repo in caller.parents and is_library_test(tree, unit, caller)
+            if not library_tests[caller]:
+                used.add(pattern)
+                break
+    return used
+
+
+def fingerprint(repo, unit, scan=None):
     """What the generated seam depends on: UNIT, the unit files' function
     headers and classes, and the patterns callers use."""
-    tree = import_closure.Tree(repo)
     digest = hashlib.sha256((unit.folder / "UNIT").read_bytes())
     # List element types are shared between the units: those of this unit's
     # own patterns count, wherever they are written. A new unit's UNIT does
@@ -863,7 +906,8 @@ def fingerprint(repo, unit):
                 digest.update("\n".join(definition.lines).encode("utf-8"))
         for block in classes_of(path):
             digest.update(block.encode("utf-8"))
-    for pattern in sorted(seam_patterns(tree, unit)):
+    used = scanned_seam(scan, unit) if scan else seam_patterns(import_closure.Tree(repo), unit)
+    for pattern in sorted(used):
         digest.update(pattern.encode("utf-8"))
     return digest.hexdigest()
 
@@ -883,26 +927,33 @@ def tree_digest(repo):
 
 
 def command_check(repo, args):
-    """Refresh the unit when what its seam depends on changed since it was
-    written (units/<name>/seam.fingerprint); build.sh runs this first. The
-    full fingerprint takes seconds, so a quick digest of the tree, kept in
-    build/, skips it when nothing changed."""
-    unit = Unit(repo, args.name)
-    quick = repo / "build" / "units" / f"{unit.name}.tree-digest"
+    """Refresh each named unit when what its seam depends on changed since
+    it was written (units/<name>/seam.fingerprint); build.sh runs this
+    first, for all units in one call. A quick digest of the tree, kept in
+    build/, skips everything when no source changed; otherwise one search of
+    the tree's call sites serves every unit's fingerprint."""
     tree_now = tree_digest(repo)
-    if quick.exists() and quick.read_text(encoding="utf-8").strip() == tree_now:
-        return
-    stored = unit.folder / "seam.fingerprint"
-    current = fingerprint(repo, unit)
-    if not (stored.exists() and stored.read_text(encoding="utf-8").strip() == current):
-        print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
-        command_refresh(repo, args)
-        command_imports(repo, args)
-        stored.write_text(fingerprint(repo, unit) + "\n", encoding="utf-8")
-        print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
-        tree_now = tree_digest(repo)
-    quick.parent.mkdir(parents=True, exist_ok=True)
-    quick.write_text(tree_now + "\n", encoding="utf-8")
+    scan = None
+    for name in args.names:
+        unit = Unit(repo, name)
+        quick = repo / "build" / "units" / f"{unit.name}.tree-digest"
+        if quick.exists() and quick.read_text(encoding="utf-8").strip() == tree_now:
+            continue
+        stored = unit.folder / "seam.fingerprint"
+        scan = scan or tree_scan(repo)
+        current = fingerprint(repo, unit, scan)
+        if not (stored.exists() and stored.read_text(encoding="utf-8").strip() == current):
+            print(f"units/{unit.name}: the unit's files or their callers changed; writing its seam again")
+            one = argparse.Namespace(name=name)
+            command_refresh(repo, one)
+            command_imports(repo, one)
+            # The tree changed: the units after this one are searched again.
+            scan = tree_scan(repo)
+            stored.write_text(fingerprint(repo, unit, scan) + "\n", encoding="utf-8")
+            print(f"units/{unit.name}: rewritten; commit units/{unit.name} with the change that caused it")
+            tree_now = tree_digest(repo)
+        quick.parent.mkdir(parents=True, exist_ok=True)
+        quick.write_text(tree_now + "\n", encoding="utf-8")
 
 
 def command_refresh(repo, args):
@@ -944,7 +995,7 @@ def main(argv):
     one = sub.add_parser("refresh")
     one.add_argument("name")
     one = sub.add_parser("check")
-    one.add_argument("name")
+    one.add_argument("names", nargs="+")
     one = sub.add_parser("lists")
     one.add_argument("name")
     args = parser.parse_args(argv)
