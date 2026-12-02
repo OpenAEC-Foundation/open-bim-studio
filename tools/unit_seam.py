@@ -842,10 +842,14 @@ def fingerprint(repo, unit):
     """What the generated seam depends on: UNIT, the unit files' function
     headers and classes, and the patterns callers use."""
     tree = import_closure.Tree(repo)
-    # Every UNIT: list element types are shared between the units.
     digest = hashlib.sha256((unit.folder / "UNIT").read_bytes())
-    for other in sorted((repo / "units").glob("*/UNIT")):
-        digest.update(other.read_bytes())
+    # List element types are shared between the units: those of this unit's
+    # own patterns count, wherever they are written. A new unit's UNIT does
+    # not touch the seams of the others.
+    own = {definition.pattern for path in unit.paths for definition in definitions_of(path)}
+    for (pattern, parameter), element in sorted(unit.lists.items()):
+        if pattern in own:
+            digest.update(f"{pattern}|{parameter}|{element}\n".encode("utf-8"))
     for path in unit.paths:
         for definition in definitions_of(path):
             digest.update(definition.pattern.encode("utf-8") + (b"L" if definition.local else b"P"))
