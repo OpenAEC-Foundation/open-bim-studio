@@ -31,6 +31,45 @@ refused with a message naming that sheet, since a view sits on one sheet; a
 schedule may stand on many, its view made with the first placement. A row
 pressed and released without dragging opens the view, as a click does.
 
+### A sheet prints whole
+
+**Place view** (PV) seats the view where it fits with its title, clear of the
+title block, the legend and the other viewports (`settle bim viewport … of
+sheet`, `views/sheets/bim_sheet.dl`). What gives way when it does not fit
+follows drawing practice: a drawing keeps its scale and the paper follows it.
+
+- A sheet whose paper nobody chose takes the smallest standard paper, A4 to A0,
+  on which the view fits at its scale: from A4 up for the sheet's only view,
+  from the sheet's paper up beside other views (a paper never shrinks under
+  views already placed).
+- A sheet whose paper or turn was set in its properties, and every page of a
+  sheetview, keeps its paper (`bim sheet … keeps its paper`, setting 2400700).
+  The view then takes the next standard scale of NEN-EN-ISO 5455 at which it
+  fits. That also happens when A0 is too small.
+- The message says what changed; both are one undo step.
+
+A view can still end up where it does not fit: dragged there, its scale or
+the model changed afterwards, or no paper and scale holding it. Revit prints
+such a viewport over the title block; here the sheet clips it instead (`the
+bim print area of viewport`): to the drawing frame, or, when it lies over the
+title block, to the clear part of the frame beside or above the title block
+that holds most of it. The editor outlines the whole of a clipped view in red
+and states the fault in red at the top of the sheet pane; neither is printed.
+Exporting such a sheet repeats the fault in the status message.
+
+The legend stands above the title block. When a viewport lies over that
+place it moves to the first free one of: left of the title block on the lower
+border, the upper right corner, the upper left corner. With none free it is
+left out, which is a placement fault (`the bim placement fault of sheet`). It
+lists what the sheet's views draw: cut elements, grids, levels and height
+chains for sections, grids and levels for elevations, and for plans the
+section and elevation marks, dimensions, room labels, floor levels and centre
+lines their drawing types apply.
+
+New sheets are numbered one past the highest `A-` number there is, from A-101
+(`the bim next sheet number after`): after A-109 comes A-110, and a number
+below the highest that a deleted sheet left free stays free.
+
 On an individual sheet, click a viewport to select it. Drag it to move it;
 Ctrl-drag previews a copy; G and C pick a destination; Escape cancels, and
 lets go of the selected viewport. Delete removes the placement, keeping the
