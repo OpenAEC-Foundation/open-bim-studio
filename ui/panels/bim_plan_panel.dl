@@ -1577,6 +1577,12 @@ function bim section grid head lift:
     replacement:
         2.0
 
+# The same in an elevation, where the line ends at the grid's top: the stub
+# between the building and the head is three radii long.
+function bim elevation grid head lift:
+    replacement:
+        4.0
+
 # Where grid `gridValue` ends at the top in a section: at its own high
 # elevation, or, when it shares the common height, at `drawnTop` (the top of
 # what the section draws, a roof's ridge) when that is higher, so that the
@@ -1596,7 +1602,9 @@ function draw bim grids in section of {bim editor record:editor} through {bim dr
 
 # As `draw bim grids in section of`. With `endless`, a grid counts where its
 # line, drawn on past its ends, meets the section line (an elevation's line
-# runs outside the building, past where the grids end).
+# runs outside the building, past where the grids end), and its line stops
+# at its top: an elevation keeps its facade clear of grid lines, each grid
+# a head above the building on a stub three head radii long.
 function draw bim grids met endlessly {boolean:endless} in section of {bim editor record:editor} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
     execute:
         if (bim category bim grid category is visible in editor's sectionRules) = false:
@@ -1635,9 +1643,17 @@ function draw bim grids met endlessly {boolean:endless} in section of {bim edito
                     # The head stands clear above the grid's top (the top
                     # of the building when the grid shares the storeys'
                     # range): the line runs a head's radius past it.
-                    set headCentre to a cad vector2 with x top's x and y (top's y - ((bim section grid head lift) * (headRadius * symbolScale)))
+                    set headLift to bim section grid head lift
+                    if endless:
+                        set headLift to bim elevation grid head lift
+                        set bottom to top
+                    set headCentre to a cad vector2 with x top's x and y (top's y - (headLift * (headRadius * symbolScale)))
                     set dashTop to a cad vector2 with x top's x and y (headCentre's y + (headRadius * symbolScale))
-                    if canvas's paperScale > 0.0:
+                    if endless:
+                        # The stub is too short for the dash-dot.
+                        append dashTop to pairs
+                        append bottom to pairs
+                    else if canvas's paperScale > 0.0:
                         append bim paper dash dot from dashTop to bottom at canvas's paperScale into pairs
                     else:
                         append bim scaled dash dot from dashTop to bottom at transform's scale into pairs
@@ -2331,9 +2347,87 @@ function bim slab {bim slab record:slabValue} is dashed in plan in {bim model re
     execute:
         return (the bim role of plate slabValue in modelValue) != bim floor planar role
 
+# Whether floors `first` and `second` lie flush as one plane of one make:
+# on one storey, level, of the same type, thickness and material, their
+# tops at the same height. The joint between two such floors is no edge of
+# the floor and a plan draws none. Roofs and ceilings, whose edges a plan
+# dashes, keep the edge they share (a ridge).
+local function bim plate {bim slab record:first} lies flush with {bim slab record:second} in {bim model record:modelValue}:
+    execute:
+        if (first's levelId != second's levelId) or (first's typeId != second's typeId):
+            return false
+        if (bim slab first is dashed in plan in modelValue) or (bim slab second is dashed in plan in modelValue):
+            return false
+        if (first's pitch != 0.0) or (second's pitch != 0.0):
+            return false
+        if (the absolute value of (first's top - second's top)) > 0.0005:
+            return false
+        if (the absolute value of ((the bim thickness of plate first in modelValue) - (the bim thickness of plate second in modelValue))) > 0.0005:
+            return false
+        return (the bim material of plate first in modelValue) = (the bim material of plate second in modelValue)
+
+# What is left of the outline edge from `edgeFrom` to `edgeTo` of plate
+# `slabValue` once the stretches are taken out along which another plate
+# lying flush with it (`bim plate … lies flush with`) has an outline edge on
+# the same line (within a millimetre): the joint between two floors drawn
+# as parts of one. The pieces left are parameters along the edge, from 0 to
+# 1, in `pieceStarts` and `pieceEnds`.
+local function find bim open stretches of edge from {cad vector2:edgeFrom} to {cad vector2:edgeTo} of {bim slab record:slabValue} in {bim model record:modelValue} into {a pointer to a list:pieceStarts} and {a pointer to a list:pieceEnds}:
+    execute:
+        clear pieceStarts
+        clear pieceEnds
+        append 0.0 to pieceStarts
+        append 1.0 to pieceEnds
+        set runX to edgeTo's x - edgeFrom's x
+        set runY to edgeTo's y - edgeFrom's y
+        set runSquared to (runX * runX) + (runY * runY)
+        if runSquared <= 1e-12:
+            return nothing
+        set runLength to the square root of runSquared
+        loop otherCursor from 0 to the length of (modelValue's slabs's values):
+            set otherPlate to the item at otherCursor in (modelValue's slabs's values)
+            if (otherPlate's id != slabValue's id) and (bim plate slabValue lies flush with otherPlate in modelValue):
+                set otherCount to the length of (otherPlate's outline's values)
+                loop otherCorner from 0 to otherCount:
+                    set otherFrom to the item at otherCorner in (otherPlate's outline's values)
+                    set otherTo to the item at (the remainder of (otherCorner + 1) divided by otherCount) in (otherPlate's outline's values)
+                    set offFrom to (((otherFrom's x - edgeFrom's x) * runY) - ((otherFrom's y - edgeFrom's y) * runX)) / runLength
+                    set offTo to (((otherTo's x - edgeFrom's x) * runY) - ((otherTo's y - edgeFrom's y) * runX)) / runLength
+                    if ((the absolute value of offFrom) <= 0.001) and ((the absolute value of offTo) <= 0.001):
+                        set alongFrom to (((otherFrom's x - edgeFrom's x) * runX) + ((otherFrom's y - edgeFrom's y) * runY)) / runSquared
+                        set alongTo to (((otherTo's x - edgeFrom's x) * runX) + ((otherTo's y - edgeFrom's y) * runY)) / runSquared
+                        set coveredFrom to the maximum of 0.0 and (the minimum of alongFrom and alongTo)
+                        set coveredTo to the minimum of 1.0 and (the maximum of alongFrom and alongTo)
+                        if ((coveredTo - coveredFrom) * runLength) > 0.001:
+                            # Every piece loses what the other edge covers.
+                            set keptStarts to an empty list of a 64 bit floating-point number
+                            set keptEnds to an empty list of a 64 bit floating-point number
+                            loop pieceCursor from 0 to the length of pieceStarts:
+                                set pieceStart to the item at pieceCursor in pieceStarts
+                                set pieceEnd to the item at pieceCursor in pieceEnds
+                                if (coveredTo <= pieceStart) or (coveredFrom >= pieceEnd):
+                                    append pieceStart to keptStarts
+                                    append pieceEnd to keptEnds
+                                else:
+                                    if ((coveredFrom - pieceStart) * runLength) > 0.001:
+                                        append pieceStart to keptStarts
+                                        append coveredFrom to keptEnds
+                                    if ((pieceEnd - coveredTo) * runLength) > 0.001:
+                                        append coveredTo to keptStarts
+                                        append pieceEnd to keptEnds
+                            clear pieceStarts
+                            clear pieceEnds
+                            loop pieceCursor from 0 to the length of keptStarts:
+                                append (the item at pieceCursor in keptStarts) to pieceStarts
+                                append (the item at pieceCursor in keptEnds) to pieceEnds
+                            free keptStarts
+                            free keptEnds
+
 # Appends the edges of slab `slabValue` as pixel pairs through `transform`
 # to `pairs`: its openings' rectangles, then its outline, dashed (pieces
-# `dash` long, gaps half as long) when `bim slab … is dashed in plan`.
+# `dash` long, gaps half as long) when `bim slab … is dashed in plan`. An
+# outline edge is left out along another plate that lies flush with it
+# (`find bim open stretches of edge`): two floors drawn side by side as one.
 function append bim edges of slab {bim slab record:slabValue} in {bim model record:modelValue} through {bim drawing transform record:transform} dashing {a 64 bit floating-point number:dash} into {a pointer to a list:pairs}:
     execute:
         append bim edges of slab slabValue in modelValue through transform dashing dash with gaps (dash * 0.5) into pairs
@@ -2350,17 +2444,29 @@ function append bim edges of slab {bim slab record:slabValue} in {bim model reco
         free bim plate holes holeRings
         set isDashed to bim slab slabValue is dashed in plan in modelValue
         set count to the length of (slabValue's outline's values)
+        set openStarts to an empty list of a 64 bit floating-point number
+        set openEnds to an empty list of a 64 bit floating-point number
         loop corner from 0 to count:
-            set here to the bim pixel of (the item at corner in (slabValue's outline's values)) through transform
-            set following to the bim pixel of (the item at (the remainder of (corner + 1) divided by count) in (slabValue's outline's values)) through transform
-            if isDashed:
-                # Dashed from the same end whichever way the edge runs, so an
-                # edge two plates share (the ridge between two roof planes)
-                # draws its dashes once, not two sets out of step.
-                append bim dashes from here to following dashing dash with gaps gap into pairs
-            else:
-                append here to pairs
-                append following to pairs
+            set cornerHere to the item at corner in (slabValue's outline's values)
+            set cornerNext to the item at (the remainder of (corner + 1) divided by count) in (slabValue's outline's values)
+            set wholeHere to the bim pixel of cornerHere through transform
+            set wholeNext to the bim pixel of cornerNext through transform
+            find bim open stretches of edge from cornerHere to cornerNext of slabValue in modelValue into openStarts and openEnds
+            loop openCursor from 0 to the length of openStarts:
+                set openFrom to the item at openCursor in openStarts
+                set openTo to the item at openCursor in openEnds
+                set here to a cad vector2 with x (wholeHere's x + ((wholeNext's x - wholeHere's x) * openFrom)) and y (wholeHere's y + ((wholeNext's y - wholeHere's y) * openFrom))
+                set following to a cad vector2 with x (wholeHere's x + ((wholeNext's x - wholeHere's x) * openTo)) and y (wholeHere's y + ((wholeNext's y - wholeHere's y) * openTo))
+                if isDashed:
+                    # Dashed from the same end whichever way the edge runs, so an
+                    # edge two plates share (the ridge between two roof planes)
+                    # draws its dashes once, not two sets out of step.
+                    append bim dashes from here to following dashing dash with gaps gap into pairs
+                else:
+                    append here to pairs
+                    append following to pairs
+        free openStarts
+        free openEnds
 
 # Whether the opening `holeRing` in a floor of the plan's storey shows a
 # stair arriving from another storey (`append bim stairs arriving in plan
@@ -3198,7 +3304,7 @@ local function scale bim mark corners {a pointer to a list:cornerList} from {int
             replace item at index cornerCursor in cornerList with (a cad vector2 with x (pivot's x + ((moving's x - pivot's x) * factor)) and y (pivot's y + ((moving's y - pivot's y) * factor)))
 
 # The storey's floor level in each room of the plan, as the project's
-# drawing standard marks and writes it ("P", "P +2,800", with the datum
+# drawing standard marks and writes it ("P = 0", "2800+P", with the datum
 # height when the project is georeferenced), under the room's label, when
 # the plan's drawing type applies the Level marks annotation. `textHeight`
 # is the room labels' (`draw bim space labels`): the mark stands with the
@@ -4052,9 +4158,12 @@ function append bim strokes {a pointer to a list:strokePairs} inside convex {a p
 
 # Ramp `rampValue` in plan: its outline up to where its walking surface
 # passes `cutLevel` (above its storey) as pixel pairs into `solidPairs`,
-# beyond it dashed into `dashedPairs`, a line across the ramp where it is
-# cut, and its walking line from the foot with an arrow at the head into
-# `walkPairs`.
+# beyond it dashed into `dashedPairs`, a break line across the ramp where
+# it is cut, and its walking line from the foot with an arrow at the head
+# into `walkPairs`. The break line runs askew over the cut, a quarter of
+# the ramp's width before it on the right and after it on the left (less
+# where the cut lies nearer an end), with a zigzag at its middle, as a
+# stair's or ramp's break is drawn by hand.
 local function append bim ramp {bim ramp record:rampValue} in plan of {bim model record:modelValue} cut at {a 64 bit floating-point number:cutLevel} through {bim drawing transform record:transform} dashing {a 64 bit floating-point number:dashLength} with gaps {a 64 bit floating-point number:gapLength} into {a pointer to a list:solidPairs} and {a pointer to a list:dashedPairs} walking {a pointer to a list:walkPairs}:
     execute:
         set rampRun to the cad distance from rampValue's start to rampValue's finish
@@ -4069,8 +4178,10 @@ local function append bim ramp {bim ramp record:rampValue} in plan of {bim model
         set footRight to a cad vector2 with x (rampValue's start's x - sideX) and y (rampValue's start's y - sideY)
         set headLeft to a cad vector2 with x (rampValue's finish's x + sideX) and y (rampValue's finish's y + sideY)
         set headRight to a cad vector2 with x (rampValue's finish's x - sideX) and y (rampValue's finish's y - sideY)
-        set cutLeft to a cad vector2 with x ((rampValue's start's x + (ux * cutStation)) + sideX) and y ((rampValue's start's y + (uy * cutStation)) + sideY)
-        set cutRight to a cad vector2 with x ((rampValue's start's x + (ux * cutStation)) - sideX) and y ((rampValue's start's y + (uy * cutStation)) - sideY)
+        set breakSkew to the minimum of (rampValue's width * 0.25) and (the minimum of cutStation and (rampRun - cutStation))
+        set breakSkew to the maximum of 0.0 and breakSkew
+        set cutLeft to a cad vector2 with x ((rampValue's start's x + (ux * (cutStation + breakSkew))) + sideX) and y ((rampValue's start's y + (uy * (cutStation + breakSkew))) + sideY)
+        set cutRight to a cad vector2 with x ((rampValue's start's x + (ux * (cutStation - breakSkew))) - sideX) and y ((rampValue's start's y + (uy * (cutStation - breakSkew))) - sideY)
         set below to an empty list of a cad vector2
         set above to an empty list of a cad vector2
         if cutStation > 1e-9:
@@ -4090,9 +4201,26 @@ local function append bim ramp {bim ramp record:rampValue} in plan of {bim model
             append headLeft to above
             append headRight to above
             append headLeft to above
-            # The cut line across the ramp, where it passes the cut.
+            # The break line across the ramp, where it passes the cut.
             if cutStation > 1e-9:
+                set breakReach to the cad distance from cutRight to cutLeft
+                set breakX to (cutLeft's x - cutRight's x) / breakReach
+                set breakY to (cutLeft's y - cutRight's y) / breakReach
+                set zigzag to rampValue's width * 0.06
+                set breakMiddle to a cad vector2 with x ((cutRight's x + cutLeft's x) * 0.5) and y ((cutRight's y + cutLeft's y) * 0.5)
+                set zigStart to a cad vector2 with x (breakMiddle's x - (breakX * zigzag)) and y (breakMiddle's y - (breakY * zigzag))
+                set zigUp to a cad vector2 with x ((breakMiddle's x - (breakX * (zigzag / 3.0))) - (breakY * (zigzag * 2.0))) and y ((breakMiddle's y - (breakY * (zigzag / 3.0))) + (breakX * (zigzag * 2.0)))
+                set zigDown to a cad vector2 with x ((breakMiddle's x + (breakX * (zigzag / 3.0))) + (breakY * (zigzag * 2.0))) and y ((breakMiddle's y + (breakY * (zigzag / 3.0))) - (breakX * (zigzag * 2.0)))
+                set zigEnd to a cad vector2 with x (breakMiddle's x + (breakX * zigzag)) and y (breakMiddle's y + (breakY * zigzag))
                 append cutRight to below
+                append zigStart to below
+                append zigStart to below
+                append zigUp to below
+                append zigUp to below
+                append zigDown to below
+                append zigDown to below
+                append zigEnd to below
+                append zigEnd to below
                 append cutLeft to below
         else:
             append headRight to below

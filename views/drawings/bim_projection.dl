@@ -91,7 +91,9 @@ function the bim finish of face {integer:triangleIndex} in {bim projection mesh 
         return the item at finishSlot in finishNames
 
 # A visible piece of an edge, in drawing coordinates, with its depth at its
-# middle.
+# middle. `outline` marks a piece that stands against the background, with
+# nothing of the model beside it on one side (`the bim outline split of`);
+# a projection itself marks none.
 class:
     patterns:
         [a|] bim projected edge record
@@ -100,6 +102,7 @@ class:
         start as a cad vector2
         finish as a cad vector2
         depth as a 64 bit floating-point number
+        outline as a boolean
 
 # An edge the projection draws unless it is flush, in drawing coordinates
 # and depth. A `oneSided` edge has exactly one face beside it that looks
@@ -650,7 +653,7 @@ local function append bim visible pieces of edge {cad vector3:edgeStart} till {c
                 set middle to (pieceStart + pieceEnd) * 0.5
                 set startPoint to a cad vector2 with x (edgeStart's x + (runX * pieceStart)) and y (edgeStart's y + (runY * pieceStart))
                 set endPoint to a cad vector2 with x (edgeStart's x + (runX * pieceEnd)) and y (edgeStart's y + (runY * pieceEnd))
-                append (@intrinsic("construct", a bim projected edge record, elementId, startPoint, endPoint, edgeStart's z + (runZ * middle))) to foundPieces
+                append (@intrinsic("construct", a bim projected edge record, elementId, startPoint, endPoint, edgeStart's z + (runZ * middle), false)) to foundPieces
         free pieceStarts
         free pieceEnds
 
@@ -1454,6 +1457,121 @@ local function the bim projected edges of {a pointer to a list:meshes} on {cad p
         free pieceEnds
         free cutLows
         free cutHighs
+        return result
+
+# ------------------------------------------------------------- outline
+
+# How far beside an edge the drawing is probed for the background (metres),
+# how far apart along it, and how closely the place where the background
+# begins is found.
+local function the bim outline probe offset:
+    replacement:
+        0.02
+local function the bim outline probe spacing:
+    replacement:
+        0.1
+local function the bim outline probe precision:
+    replacement:
+        0.002
+
+# Whether drawing spot `probeSpot` lies on a triangle of `occluders`: on
+# the model as drawn, not on the background.
+local function bim spot {cad vector2:probeSpot} lies on the model among {bim projection occluders record:occluders}:
+    execute:
+        if (the length of (occluders's lows's values)) = 0:
+            return false
+        set gridHighX to occluders's gridLow's x + (occluders's cellWidth * (occluders's columns as a 64 bit floating-point number))
+        set gridHighY to occluders's gridLow's y + (occluders's cellHeight * (occluders's rows as a 64 bit floating-point number))
+        if ((probeSpot's x < occluders's gridLow's x) or (probeSpot's x > gridHighX)) or ((probeSpot's y < occluders's gridLow's y) or (probeSpot's y > gridHighY)):
+            return false
+        set cellIndex to ((the bim grid row of probeSpot's y in occluders) * occluders's columns) + (the bim grid column of probeSpot's x in occluders)
+        set itemFrom to the item at cellIndex in (occluders's cellStarts's values)
+        set itemTo to the item at (cellIndex + 1) in (occluders's cellStarts's values)
+        loop itemCursor from itemFrom to itemTo:
+            set triangleIndex to the item at itemCursor in (occluders's cellItems's values)
+            set triangleLow to the item at triangleIndex in (occluders's lows's values)
+            set triangleHigh to the item at triangleIndex in (occluders's highs's values)
+            if ((triangleLow's x <= probeSpot's x) and (triangleHigh's x >= probeSpot's x)) and ((triangleLow's y <= probeSpot's y) and (triangleHigh's y >= probeSpot's y)):
+                set cornerA to the item at (triangleIndex * 3) in (occluders's corners's values)
+                set cornerB to the item at ((triangleIndex * 3) + 1) in (occluders's corners's values)
+                set cornerC to the item at ((triangleIndex * 3) + 2) in (occluders's corners's values)
+                # Anticlockwise: inside lies left of every side.
+                set sideAB to ((cornerB's x - cornerA's x) * (probeSpot's y - cornerA's y)) - ((cornerB's y - cornerA's y) * (probeSpot's x - cornerA's x))
+                set sideBC to ((cornerC's x - cornerB's x) * (probeSpot's y - cornerB's y)) - ((cornerC's y - cornerB's y) * (probeSpot's x - cornerB's x))
+                set sideCA to ((cornerA's x - cornerC's x) * (probeSpot's y - cornerC's y)) - ((cornerA's y - cornerC's y) * (probeSpot's x - cornerC's x))
+                if ((sideAB >= 0.0) and (sideBC >= 0.0)) and (sideCA >= 0.0):
+                    return true
+        return false
+
+# Whether the edge from `edgeFrom` toward the unit direction `edgeHeading`
+# stands against the background `reach` metres along it: the spot a probe
+# offset to its left or the one to its right lies off the model.
+local function bim edge from {cad vector2:edgeFrom} heading {cad vector2:edgeHeading} meets the background at {a 64 bit floating-point number:reach} among {bim projection occluders record:occluders}:
+    execute:
+        set besideX to (0.0 - edgeHeading's y) * (the bim outline probe offset)
+        set besideY to edgeHeading's x * (the bim outline probe offset)
+        set onEdgeX to edgeFrom's x + (edgeHeading's x * reach)
+        set onEdgeY to edgeFrom's y + (edgeHeading's y * reach)
+        if (bim spot (a cad vector2 with x (onEdgeX + besideX) and y (onEdgeY + besideY)) lies on the model among occluders) = false:
+            return true
+        return (bim spot (a cad vector2 with x (onEdgeX - besideX) and y (onEdgeY - besideY)) lies on the model among occluders) = false
+
+# The visible edges `shownEdges` of the projection of `meshes` on
+# `viewPlane` (as `the bim projected edges of` worked them out, with the
+# same width and depth), each cut where the background begins or ends
+# beside it and its pieces marked `outline` where they stand against it:
+# an elevation's silhouette, which it draws heavier than the edges seen
+# within the building. An edge is probed every 100 mm, 20 mm to either
+# side, and the turn between two probes that differ found to 2 mm.
+function the bim outline split of {a pointer to a list:shownEdges} among {a pointer to a list:meshes} on {cad plane:viewPlane} from {a 64 bit floating-point number:lowAlong} to {a 64 bit floating-point number:highAlong} within {a 64 bit floating-point number:depthLimit}:
+    execute:
+        set result to a cad topology list of a bim projected edge record
+        set depthAxis to the bim depth axis of viewPlane
+        set farDepth to 1e300
+        if depthLimit > 0.0:
+            set farDepth to depthLimit
+        set occluders to @intrinsic("construct", a bim projection occluders record, a cad topology list of a cad vector3, a cad topology list of a cad vector2, a cad topology list of a cad vector2, a cad topology list of a 64 bit floating-point number, a cad vector2 with x 0.0 and y 0.0, 1.0, 1.0, 1, 1, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of a 64 bit integer)
+        set viewCorners to an empty list of a cad vector3
+        loop meshCursor from 0 to the length of meshes:
+            set projectionMesh to the item at meshCursor in meshes
+            set cornerOffset to the length of viewCorners
+            loop cornerCursor from 0 to the length of (projectionMesh's shape's positions's values):
+                append (the bim view coordinates of (the item at cornerCursor in (projectionMesh's shape's positions's values)) on viewPlane deep along depthAxis) to viewCorners
+            add bim occluders of projectionMesh's shape at viewCorners offset cornerOffset from lowAlong to highAlong until farDepth into occluders
+        index bim occluders (the address of occluders)
+        loop edgeCursor from 0 to the length of shownEdges:
+            set shownEdge to the item at edgeCursor in shownEdges
+            set edgeLength to the cad distance from shownEdge's start to shownEdge's finish
+            if edgeLength > 1e-9:
+                set edgeHeading to a cad vector2 with x ((shownEdge's finish's x - shownEdge's start's x) / edgeLength) and y ((shownEdge's finish's y - shownEdge's start's y) / edgeLength)
+                set probeCount to ((the floor of (edgeLength / (the bim outline probe spacing))) as an integer) + 1
+                set probeStep to edgeLength / (probeCount as a 64 bit floating-point number)
+                set pieceFrom to 0.0
+                set lastReach to probeStep * 0.5
+                set pieceState to bim edge from shownEdge's start heading edgeHeading meets the background at lastReach among occluders
+                loop probeCursor from 1 to probeCount:
+                    set probeReach to probeStep * ((probeCursor as a 64 bit floating-point number) + 0.5)
+                    set probeState to bim edge from shownEdge's start heading edgeHeading meets the background at probeReach among occluders
+                    if probeState != pieceState:
+                        # The turn lies between the last probe and this one.
+                        set turnLow to lastReach
+                        set turnHigh to probeReach
+                        loop while (turnHigh - turnLow) > (the bim outline probe precision):
+                            set turnMiddle to (turnLow + turnHigh) * 0.5
+                            if (bim edge from shownEdge's start heading edgeHeading meets the background at turnMiddle among occluders) = pieceState:
+                                set turnLow to turnMiddle
+                            else:
+                                set turnHigh to turnMiddle
+                        set turnReach to (turnLow + turnHigh) * 0.5
+                        set pieceStart to a cad vector2 with x (shownEdge's start's x + (edgeHeading's x * pieceFrom)) and y (shownEdge's start's y + (edgeHeading's y * pieceFrom))
+                        set pieceEnd to a cad vector2 with x (shownEdge's start's x + (edgeHeading's x * turnReach)) and y (shownEdge's start's y + (edgeHeading's y * turnReach))
+                        append (@intrinsic("construct", a bim projected edge record, shownEdge's elementId, pieceStart, pieceEnd, shownEdge's depth, pieceState)) to (result's values)
+                        set pieceFrom to turnReach
+                        set pieceState to probeState
+                    set lastReach to probeReach
+                set lastStart to a cad vector2 with x (shownEdge's start's x + (edgeHeading's x * pieceFrom)) and y (shownEdge's start's y + (edgeHeading's y * pieceFrom))
+                append (@intrinsic("construct", a bim projected edge record, shownEdge's elementId, lastStart, shownEdge's finish, shownEdge's depth, pieceState)) to (result's values)
+        free viewCorners
         return result
 
 # ---------------------------------------------------- kept while editing
