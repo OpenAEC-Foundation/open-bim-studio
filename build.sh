@@ -195,7 +195,7 @@ build_unit_libraries() {
     ar rcs "$out/units/libobs-units-objects.a" $unit_objects "$out/kernel/obskernel.o" "$out/platform/obs_platform.o"
     natives=$(for unit in $library_units; do python3 -B tools/import_closure.py files "units/$unit/exposed.dl"; done \
         | grep -v '^<' | sort -u | xargs grep -hoE '@intrinsic\("(variadic )?call", "[^"]+"' 2>/dev/null \
-        | sed 's/.*, "//; s/"$//' | grep -vE '^(libc|obs.*|dwmapi|user32|dynlex_graphics)$' | sort -u \
+        | sed 's/.*, "//; s/"$//' | grep -vE '^(libc|obs.*|dwmapi|user32)$' | sort -u \
         | sed 's/^:/-l:/; t; s/^/-l/' | tr '\n' ' ')
     for unit in $library_units; do
         printf 'GROUP ( %s AS_NEEDED ( %s) )\n' "$out/units/libobs-units-objects.a" "$natives" > "$out/units/libobs$unit.a"
