@@ -107,6 +107,7 @@ generate() {
 }
 generate
 compiler_hash=$(sha256sum "$dynlex" | cut -d' ' -f1)
+unit_symbol_filter_hash=$(sha256sum tools/isolate_unit_symbols.py | cut -d' ' -f1)
 command=${1:-app}
 shift || true
 if [ "$command" = generate ]; then
@@ -168,16 +169,14 @@ build_unit_libraries() {
     python3 -B tools/unit_seam.py check $seam_units || exit 1
     for unit in $library_units; do
         archive="$out/units/libobs$unit.a"
-        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$compiler_hash" "flags:-O2" "globals:obs-only")
+        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$compiler_hash" "flags:-O2" "symbol-filter:$unit_symbol_filter_hash")
         if [ ! -f "$out/units/obs$unit.o" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
             if ! "$dynlex" "units/$unit/exposed.dl" --emit-object --no-main -O2 -o "$out/units/obs$unit.o" > "$out/units/obs$unit.diag" 2>&1 || [ -s "$out/units/obs$unit.diag" ]; then
                 echo "$unit library DIAG"; head -20 "$out/units/obs$unit.diag"; exit 1
             fi
-            # Only the unit's own exposed functions stay global: an exposed function
-            # of shared source (the GLFW callbacks of viewer/vulkan/graphics.dl,
-            # which the canvas imports) would otherwise be defined twice at link.
-            nm --defined-only -g "$out/units/obs$unit.o" | awk '{print $3}' | grep "obs$unit" > "$out/units/obs$unit.symbols" || true
-            objcopy --keep-global-symbols="$out/units/obs$unit.symbols" "$out/units/obs$unit.o"
+            # Shared callbacks are defined in more than one unit. Constants
+            # retain the linker visibility assigned by the compiler.
+            python3 -B tools/isolate_unit_symbols.py "obs$unit" "$out/units/obs$unit.o"
             echo "$digest" > "$out/units/obs$unit.digest"
             echo "$unit library: $out/units/obs$unit.o"
         fi
