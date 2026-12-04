@@ -446,8 +446,7 @@ def definitions_by_pattern(unit):
     return found
 
 
-def command_seam(repo, args):
-    tree = import_closure.Tree(repo)
+def command_seam(repo, args, used=None):
     unit = Unit(repo, args.name)
     if args.elements:
         # Every list result of the last seam.txt; an inner probe as well where
@@ -461,16 +460,15 @@ def command_seam(repo, args):
             if result in LIST_RESULTS:
                 nested = element == "a pointer to a list" or element.startswith("the type of (an empty list")
                 args.elements[pattern] = ("inner " if nested else "") + result
-    used = seam_patterns(tree, unit)
-    for pattern in unit.also:
-        used[pattern] += 1
+    if used is None:
+        used = seam_patterns(import_closure.Tree(repo), unit)
     defined = definitions_by_pattern(unit)
     probe = [f"# Written by tools/unit_seam.py: the type probe of unit {unit.name}. Each call",
              "# is passed to a probe function of its own, whose instantiation `--dump-purity`",
              "# reports with the call's result type. Compiled, never run.",
              "import lib/std.dl"] + [f"import {f}" for f in unit.files] + [""]
     rows = []
-    for pattern in sorted(used):
+    for pattern in sorted(set(used) | unit.also):
         if pattern in unit.keep or pattern not in defined:
             continue
         definition = defined[pattern]
@@ -572,9 +570,13 @@ def command_types(repo, args):
             rows.append(f"{kind}\t-\t-\t{pattern}")
     (unit.folder / "seam.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
     print(dict(collections.Counter(row.split("\t")[0] for row in rows)))
+    pending = repo / "build" / "units" / f"{unit.name}-lists.txt"
     if lists:
-        (repo / "build" / "units" / f"{unit.name}-lists.txt").write_text("\n".join(lists) + "\n", encoding="utf-8")
+        pending.write_text("\n".join(lists) + "\n", encoding="utf-8")
         print(f"{len(lists)} list results need their element type: seam {unit.name} --elements")
+    else:
+        pending.unlink(missing_ok=True)
+    return bool(lists)
 
 
 # Generating the seam -----------------------------------------------------------------
@@ -1259,8 +1261,9 @@ def command_refresh(repo, args):
     compiler = pathlib.Path(configured) if configured else root / "build" / "dynlex"
     probe = repo / "build" / "units" / f"{args.name}-probe.dl"
     report = repo / "build" / "units" / f"{args.name}-probe.report"
+    used = seam_patterns(import_closure.Tree(repo), Unit(repo, args.name))
     for round_number in range(3):
-        command_seam(repo, argparse.Namespace(name=args.name, elements=round_number > 0))
+        command_seam(repo, argparse.Namespace(name=args.name, elements=round_number > 0), used)
         with open(report, "w", encoding="utf-8") as out:
             result = subprocess.run([str(compiler), str(probe.relative_to(repo)), "--dump-purity", "--emit-object",
                                      "-O0", "-o", str(probe.with_suffix(".o").relative_to(repo))],
@@ -1271,7 +1274,8 @@ def command_refresh(repo, args):
             detail = errors[:5] if errors else report_lines[-5:]
             raise SeamError(f"the {args.name} probe exited with status {result.returncode} ({report}):\n"
                             + "\n".join(detail))
-        command_types(repo, argparse.Namespace(name=args.name, report=str(report)))
+        if not command_types(repo, argparse.Namespace(name=args.name, report=str(report))):
+            break
     command_generate(repo, argparse.Namespace(name=args.name))
 
 

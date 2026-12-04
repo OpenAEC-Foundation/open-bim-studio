@@ -7,4 +7,4 @@ the pinned checkout contains the change. Empty is the goal.
 
 | File | Change | Upstream |
 |---|---|---|
-| `lib/json.dl` | `patches/lib-json-public-parse.patch` and `patches/lib-json-bounded-string.patch` applied to the checkout's file at `c2d32bea` | to be opened in stage 3 |
+| `lib/json.dl` | The public parser and bounded string allocation from the local patches, based on `c2d32bea`, with explicit grouping for hexadecimal escapes | to be opened in stage 3 |
