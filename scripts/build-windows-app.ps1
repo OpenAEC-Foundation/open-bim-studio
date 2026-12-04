@@ -70,6 +70,8 @@ try {
     if ($LASTEXITCODE -ne 0 -or ($diagnostics | Out-String).Trim().Length -gt 0) { $diagnostics | Write-Output; throw 'Kernel library compilation failed or emitted diagnostics.' }
     & "$toolBin\llvm-ar.exe" rcs "$outPath\libobskernel.a" $kernelObject
     if ($LASTEXITCODE -ne 0) { throw 'Kernel library archive failed.' }
+    & "$repoPath/scripts/build-windows-units.ps1" -CompilerTree $treePath -Output (Join-Path $outPath 'units') `
+        -LibraryDirectory $outPath -KernelObject $kernelObject -PlatformObject $object
     $env:LIBRARY_PATH = "$outPath;$dependencyLib;$env:LIBRARY_PATH"
     $env:LIB = "$outPath;$dependencyLib;$env:LIB"
 

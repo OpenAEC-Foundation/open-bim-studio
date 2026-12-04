@@ -49,18 +49,22 @@ Copy-Item viewer\shaders\*.spv build\shaders -Force
 
 # The platform shim and the kernel library, linked as obs_platform and obskernel.
 $shim = Join-Path $out 'libobs_platform.a'
-if (-not (Test-Path $shim) -or (Get-Item 'platform\obs_platform.c').LastWriteTime -gt (Get-Item $shim).LastWriteTime) {
-    & "$toolBin\clang-$env:DYNLEX_WINDOWS_TOOLCHAIN_LLVM_VERSION.exe" --target=$env:DYNLEX_WINDOWS_TOOLCHAIN_TARGET -std=c11 -O2 -c platform\obs_platform.c -o (Join-Path $out 'obs_platform.o')
+$platformObject = Join-Path $out 'obs_platform.o'
+if (-not (Test-Path $shim) -or -not (Test-Path $platformObject) -or (Get-Item 'platform\obs_platform.c').LastWriteTime -gt (Get-Item $shim).LastWriteTime) {
+    & "$toolBin\clang-$env:DYNLEX_WINDOWS_TOOLCHAIN_LLVM_VERSION.exe" --target=$env:DYNLEX_WINDOWS_TOOLCHAIN_TARGET -std=c11 -O2 -c platform\obs_platform.c -o $platformObject
     if ($LASTEXITCODE -ne 0) { throw 'The platform shim does not compile.' }
-    & "$toolBin\llvm-ar.exe" rcs $shim (Join-Path $out 'obs_platform.o')
+    & "$toolBin\llvm-ar.exe" rcs $shim $platformObject
+    if ($LASTEXITCODE -ne 0) { throw 'The platform shim archive failed.' }
 }
 $archive = Join-Path $out 'kernel\libobskernel.a'
+$kernelObject = Join-Path $out 'kernel\obskernel.o'
 $kernelNewer = Get-ChildItem kernel -Recurse -Filter '*.dl' | Where-Object { -not (Test-Path $archive) -or $_.LastWriteTime -gt (Get-Item $archive).LastWriteTime } | Select-Object -First 1
-if ($Kernel -or $kernelNewer) {
+if ($Kernel -or $kernelNewer -or -not (Test-Path $kernelObject)) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $diag = & $compiler kernel/api/exposed.dl --emit-object --no-main "-$Optimization" -o (Join-Path $out 'kernel\obskernel.o') 2>&1
+    $diag = & $compiler kernel/api/exposed.dl --emit-object --no-main "-$Optimization" -o $kernelObject 2>&1
     if ($LASTEXITCODE -ne 0 -or ($diag | Out-String).Trim().Length -gt 0) { $diag | Write-Output; throw 'The kernel library does not compile.' }
-    & "$toolBin\llvm-ar.exe" rcs $archive (Join-Path $out 'kernel\obskernel.o')
+    & "$toolBin\llvm-ar.exe" rcs $archive $kernelObject
+    if ($LASTEXITCODE -ne 0) { throw 'The kernel library archive failed.' }
     Write-Output ("kernel library: " + [int]$sw.Elapsed.TotalSeconds + " s")
 }
 $env:LIBRARY_PATH = "$out\kernel;$out;$dependencyLib"
@@ -75,7 +79,12 @@ function Find-Test([string] $name) {
 }
 
 $names = @()
-if ($Tests) { $names += ($Tests -split '[ ,]+') }
+if ($Tests) {
+    & (Join-Path $PSScriptRoot 'build-windows-units.ps1') -CompilerTree $compilerTree `
+        -Output (Join-Path $out 'units') -LibraryDirectory $out `
+        -KernelObject $kernelObject -PlatformObject $platformObject
+    $names += ($Tests -split '[ ,]+')
+}
 if ($Kernel) { $names += 'link', 'mesh_round_trip', 'body_round_trip', 'construction_round_trip', 'wireframe_round_trip' }
 $failed = @()
 foreach ($name in $names) {
