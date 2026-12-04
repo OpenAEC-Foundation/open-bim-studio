@@ -281,7 +281,7 @@ HEADER = """# SPDX-License-Identifier: MPL-2.0
 # Each type keeps its template name ("Name" of set "Type identity", which the
 # naming rules take over the rule name) and its IFC predefined type
 # ("PredefinedType" of set "IFC attributes", which the IFC writer uses).
-import bim/bim_model.dl
+import units/tools/below/bim/bim_model.dl
 
 local function keep bim inb name {{a string:typeName}} and predefined type {{a string:predefinedType}} of {{a 64 bit integer:typeId}} in {{a pointer to a bim model record:target}}:
     execute:

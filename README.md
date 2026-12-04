@@ -198,7 +198,7 @@ generated/     The model record and dispatchers composed from the MODULE manifes
 tests/         Example and review models (tests/models/)
 tools/         Module composer, test bundler, probes, icon maker, README images, GPU example
 installer/     Linux installer and Windows package scripts and licences
-patches/       Toolchain patches for reproducing earlier builds
+patches/       Patches for the pinned and earlier toolchains
 lib/           Overrides of the compiler checkout's library (lib/README.md)
 scripts/       The Windows build script and the layer check
 build.sh       Local build, run, test and installer entry point
