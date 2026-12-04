@@ -155,6 +155,8 @@ Open BIM Studio is part of the [OpenAEC Foundation](https://github.com/OpenAEC-F
 
 To open a project, replace `--example` with its path: `bash ./build.sh run-dev /absolute/path/to/project.ifcxb`. The development executable is `$BIM_BUILD_DIR/open-bim-studio-dev`; `bash ./build.sh app` and `bash ./build.sh run --example` build and run the optimised application. `OBS_CSG_DETAIL=1` opens the experimental fastener CSG detail panel at startup; see [the fastener guide](docs/notes/fastener-components.md#csg-detail-in-obs).
 
+Before building DynLex, apply the [managed argument lifetime fix](patches/dynlex-nested-flex-temporaries.patch) from the Studio checkout with `git -C "$DYNLEX_ROOT" apply "$PWD/patches/dynlex-nested-flex-temporaries.patch"`.
+
 Instead of `DYNLEX_ROOT` you can save the compiler-checkout path on one line in `.dynlex-root.local` (ignored by Git; `DYNLEX_ROOT` wins). Record both the source commit and the compiler-binary hash when you report a build.
 
 `build.sh` compiles from the repository root: imports such as `bim/x.dl` resolve here, `lib/std.dl` in the compiler checkout, and a file under `lib/` here shadows the checkout's (see `lib/README.md`). Every build command first runs `build.sh generate`, which composes the model record and dispatchers from the `MODULE` manifests into `generated/` (`tools/compose_modules.py`) and copies the prebuilt shaders to `build/shaders`. It does not edit the compiler checkout.

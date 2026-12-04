@@ -155,6 +155,8 @@ Open BIM Studio hoort bij de familie van apps van de [OpenAEC Foundation](https:
 
 Open een project door `--example` te vervangen door het pad: `bash ./build.sh run-dev /absolute/path/to/project.ifcxb`. Het ontwikkelprogramma is `$BIM_BUILD_DIR/open-bim-studio-dev`; `bash ./build.sh app` en `bash ./build.sh run --example` bouwen en starten de geoptimaliseerde applicatie.
 
+Pas vóór het bouwen van DynLex vanuit de Studio-checkout de [reparatie voor de levensduur van functieargumenten](patches/dynlex-nested-flex-temporaries.patch) toe met `git -C "$DYNLEX_ROOT" apply "$PWD/patches/dynlex-nested-flex-temporaries.patch"`.
+
 In plaats van `DYNLEX_ROOT` kun je het pad naar de compilercheckout op één regel in `.dynlex-root.local` zetten (genegeerd door Git; `DYNLEX_ROOT` gaat voor). Noteer zowel de broncommit als de hash van de compiler als je een build meldt.
 
 `build.sh` compileert vanuit de root van de repository: imports zoals `bim/x.dl` worden hier gevonden, `lib/std.dl` in de compilercheckout, en een bestand onder `lib/` hier gaat voor dat van de checkout (zie `lib/README.md`). Elke buildopdracht draait eerst `build.sh generate`, dat het modelrecord en de dispatchers uit de `MODULE`-manifests samenstelt in `generated/` (`tools/compose_modules.py`) en de voorgebouwde shaders naar `build/shaders` kopieert. Het wijzigt de compilercheckout niet.

@@ -1265,10 +1265,12 @@ def command_refresh(repo, args):
             result = subprocess.run([str(compiler), str(probe.relative_to(repo)), "--dump-purity", "--emit-object",
                                      "-O0", "-o", str(probe.with_suffix(".o").relative_to(repo))],
                                     cwd=repo, stdout=out, stderr=subprocess.STDOUT, check=False)
-        errors = [line for line in report.read_text(encoding="utf-8", errors="replace").splitlines() if "Error" in line]
+        report_lines = report.read_text(encoding="utf-8", errors="replace").splitlines()
+        errors = [line for line in report_lines if ": Error:" in line or "FATAL:" in line]
         if result.returncode or errors:
+            detail = errors[:5] if errors else report_lines[-5:]
             raise SeamError(f"the {args.name} probe exited with status {result.returncode} ({report}):\n"
-                            + "\n".join(errors[:5]))
+                            + "\n".join(detail))
         command_types(repo, argparse.Namespace(name=args.name, report=str(report)))
     command_generate(repo, argparse.Namespace(name=args.name))
 

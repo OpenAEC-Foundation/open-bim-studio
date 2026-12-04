@@ -106,6 +106,7 @@ generate() {
     if [ "$out/shaders" != "$here/build/shaders" ]; then cp viewer/shaders/*.spv "$out/shaders/"; fi
 }
 generate
+compiler_hash=$(sha256sum "$dynlex" | cut -d' ' -f1)
 command=${1:-app}
 shift || true
 if [ "$command" = generate ]; then
@@ -137,11 +138,14 @@ export LIBRARY_PATH="$out/platform${LIBRARY_PATH:+:$LIBRARY_PATH}"
 build_kernel_library() {
     mkdir -p "$out/kernel"
     archive="$out/kernel/libobskernel.a"
-    if [ ! -f "$archive" ] || [ -n "$(find kernel -name '*.dl' -newer "$archive" -print -quit)" ]; then
+    digest_file="$out/kernel/obskernel.digest"
+    digest=$(python3 -B tools/import_closure.py digest kernel/api/exposed.dl --extra "compiler:$compiler_hash" "flags:-O2")
+    if [ ! -f "$archive" ] || [ ! -f "$digest_file" ] || [ "$(cat "$digest_file")" != "$digest" ]; then
         if ! "$dynlex" kernel/api/exposed.dl --emit-object --no-main -O2 -o "$out/kernel/obskernel.o" > "$out/kernel/obskernel.diag" 2>&1 || [ -s "$out/kernel/obskernel.diag" ]; then
             echo 'kernel library DIAG'; head -20 "$out/kernel/obskernel.diag"; exit 1
         fi
         ar rcs "$archive" "$out/kernel/obskernel.o"
+        echo "$digest" > "$digest_file"
         echo "kernel library: $archive"
     fi
     export LIBRARY_PATH="$out/kernel${LIBRARY_PATH:+:$LIBRARY_PATH}"
@@ -164,7 +168,7 @@ build_unit_libraries() {
     python3 -B tools/unit_seam.py check $seam_units || exit 1
     for unit in $library_units; do
         archive="$out/units/libobs$unit.a"
-        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$(stat -c '%s:%Y' "$dynlex")" "flags:-O2" "globals:obs-only")
+        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$compiler_hash" "flags:-O2" "globals:obs-only")
         if [ ! -f "$out/units/obs$unit.o" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
             if ! "$dynlex" "units/$unit/exposed.dl" --emit-object --no-main -O2 -o "$out/units/obs$unit.o" > "$out/units/obs$unit.diag" 2>&1 || [ -s "$out/units/obs$unit.diag" ]; then
                 echo "$unit library DIAG"; head -20 "$out/units/obs$unit.diag"; exit 1
