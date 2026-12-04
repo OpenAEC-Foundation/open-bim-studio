@@ -42,6 +42,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import import_closure  # noqa: E402
+from dynlex_source import declaration, executable_text  # noqa: E402
 
 CORE = "ui/editor/bim_editor_core.dl"
 BASE = "ui/editor/bim_editor_base.dl"
@@ -51,7 +52,6 @@ ALL_FILES = [BASE, MIDDLE, CORE]
 # The lower files' sizes in lines, helpers included: what leaves each part
 # room for the facades and records of the parts below it under the ceiling.
 LOWER_LINES = "6500,5200"
-FUNCTION = re.compile(r"^(local |exposed |flex )?function (.+):\s*$")
 PART_HEADERS = {
     BASE: """# SPDX-License-Identifier: MPL-2.0
 # The lowest part of the editor core: the editor's records, the tool and state
@@ -85,20 +85,23 @@ class Block:
         self.lines = lines          # comment and blank lines above, then the block
         self.head = head            # index in lines of the block's first line
         first = lines[head]
-        match = FUNCTION.match(first)
-        self.pattern = match.group(2) if match else None
-        self.local = bool(match and match.group(1) == "local ")
+        self.header = declaration(first)
+        self.pattern = self.header.pattern if self.header else None
+        self.local = bool(self.header and self.header.local)
         self.is_class = first.startswith("class:")
         self.names = class_names(lines[head:]) if self.is_class else []
 
     @property
     def constant(self):
         body = [l.strip() for l in self.lines[self.head + 1:] if l.strip() and not l.strip().startswith("#")]
-        return bool(self.pattern) and "{" not in self.pattern and bool(body) and body[0].startswith("replacement:")
+        return bool(self.pattern) and "{" not in self.pattern and (
+            self.header.kind == "replacement" or bool(body) and body[0].startswith("replacement:")
+        )
 
     def code(self):
         """The lines that can call something: the body, without comments."""
-        return [l for l in self.lines[self.head + 1:] if l.strip() and not l.strip().startswith("#")]
+        return [code for line in self.lines[self.head:] if line.strip() and not line.lstrip().startswith("#")
+                if (code := executable_text(line))]
 
 
 def class_names(lines):

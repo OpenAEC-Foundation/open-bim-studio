@@ -1,4 +1,7 @@
-# DynLex upstream: our pin against DynLex master
+# DynLex upstream: our October 2026 compiler pin
+
+This comparison records the earlier compiler choice. The application now builds
+with the upstream release in [DYNLEX_VERSION](../../DYNLEX_VERSION).
 
 **Decision question:** should this repository move from its pinned DynLex commit to DynLex master,
 and what must reach upstream first?

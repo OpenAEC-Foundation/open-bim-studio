@@ -135,7 +135,7 @@ Houd privé-projecttekeningen, klantmodellen, inloggegevens en lokale toolchainp
 ```sh
 git clone https://github.com/OpenAEC-Foundation/open-bim-studio.git
 cd open-bim-studio
-export DYNLEX_ROOT="/absolute/path/to/dynlex-cadkernel"   # een gebouwde, passende DynLex-checkout
+export DYNLEX_ROOT="/absolute/path/to/dynlex"   # de gebouwde, vastgezette DynLex-checkout
 export BIM_BUILD_DIR="$PWD/build/local-dev"
 bash ./build.sh toolchain-info                             # paden en compilerhash; compileert niets
 BIM_DEBUG=0 bash ./build.sh dev
@@ -144,7 +144,7 @@ bash ./build.sh run-dev --example
 
 Vereist:
 
-- Een **checkout van de DynLex-fork** op de vastgezette commit (`codex/cadkernel-port` op `c2d32bea` met de patches uit `patches/`), ter plekke gebouwd in `build/dynlex`. Een willekeurige upstream-compiler wordt niet ondersteund. Zie de [toolchain notes](docs/notes/application-and-toolchain.md).
+- Een [DynLex-checkout](https://github.com/OpenAEC-Foundation/dynlex) op de release in [`DYNLEX_VERSION`](DYNLEX_VERSION), ter plekke gebouwd in `build/dynlex`. Deze release levert de declaratie-, collectie- en opmaaksyntaxis van de applicatie.
 - Bash, een C-compiler en `ar` voor de native platformbrug; Python 3 voor het bundelen van tests en hulpmiddelen voor tekeningimport.
 - Vulkan/GLFW en lettertypen (de installer verwacht Noto Sans).
 - Genoeg RAM. Draai **één DynLex-compiler per fysieke computer** en gebruik aparte buildmappen.

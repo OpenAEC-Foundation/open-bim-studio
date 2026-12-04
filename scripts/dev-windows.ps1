@@ -38,7 +38,7 @@ New-Item -ItemType Directory -Force $out, (Join-Path $out 'kernel'), 'generated'
 # The generated files and the shaders, as build.sh generate writes them.
 [IO.File]::WriteAllText((Join-Path $repo 'generated\platform.dl'), "import ui/shell/window_style_windows.dl`n")
 if (-not (Test-Path 'generated\self_test.dl')) {
-    [IO.File]::WriteAllText((Join-Path $repo 'generated\self_test.dl'), "# Written by scripts/dev-windows.ps1: the self-test entry of ui/shell/main.dl.`nfunction run bim app checks:`n    execute:`n        ignore 0`n")
+    [IO.File]::WriteAllText((Join-Path $repo 'generated\self_test.dl'), "# Written by scripts/dev-windows.ps1: the self-test entry of ui/shell/main.dl.`nto run bim app checks: ignore 0`n")
 }
 & python -B tools\write_version.py --root $repo --out (Join-Path $repo 'generated\version.dl')
 & python -B tools\compose_modules.py --root $repo --out (Join-Path $repo 'generated') | Out-Null

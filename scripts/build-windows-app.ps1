@@ -37,7 +37,7 @@ try {
     New-Item -ItemType Directory -Force generated, build\shaders | Out-Null
     [IO.File]::WriteAllText((Join-Path $repoPath 'generated\platform.dl'), "import ui/shell/window_style_windows.dl`n")
     $stub = "# Written by scripts/build-windows-app.ps1: the self-test entry of ui/shell/main.dl.`n" +
-        "function run bim app checks:`n    execute:`n        ignore 0`n"
+        "to run bim app checks: ignore 0`n"
     [IO.File]::WriteAllText((Join-Path $repoPath 'generated\self_test.dl'), $stub)
     $env:BIM_VERSION = $Version
     & python -B (Join-Path $repoPath 'tools\write_version.py') --root $repoPath --out (Join-Path $repoPath 'generated\version.dl')

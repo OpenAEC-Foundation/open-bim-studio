@@ -11,14 +11,17 @@ import re
 import sys
 from pathlib import Path
 
+from dynlex_source import declaration
+
 
 def collisions(text):
     words = set()
     active = False
     seen = set()
     for number, line in enumerate(text.splitlines(), 1):
-        if re.match(r"(?:local )?function ", line):
-            signature = re.sub(r"^(?:local )?function ", "", line)
+        header = declaration(line) if not line[:1].isspace() else None
+        if header:
+            signature = header.pattern
             parameters = set(re.findall(r":([A-Za-z_][A-Za-z_0-9]*)}", signature))
             literals = re.sub(r"\{[^}]*\}", " ", signature)
             # [word]/[choices] and {literal:word} are explicit literals in
@@ -32,9 +35,14 @@ def collisions(text):
         elif line and not line[0].isspace() and not line.startswith("#"):
             active = False
         if active:
-            declaration = re.match(r"\s+(?:set (\w+) to|loop (\w+) from)", line)
-            if declaration:
-                name = next(value for value in declaration.groups() if value)
+            code = header.body if header else line.strip()
+            assigned = re.match(r"set (\w+(?:(?:, | and )\w+)*) to\b", code)
+            loop = re.match(r"loop (\w+) from\b|for each (\w+)(?: at (\w+))? in\b", code)
+            if assigned:
+                names = re.split(r", | and ", assigned[1])
+            else:
+                names = loop.groups() if loop else ()
+            for name in names:
                 if name in words and name not in seen:
                     seen.add(name)
                     yield number, name

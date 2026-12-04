@@ -318,10 +318,9 @@ local function add bim inb linear type {{a string:typeName}} as role {{integer:r
 # The types of the INB template added to `target`, each when the model lacks
 # a type of its role and name, named by the rules once at the end. The number
 # added.
-function add bim inb template types to {{a pointer to a bim model record:target}}:
-    execute:
-        set added to 0
-        set layerValues to an empty list of a bim layer record
+to get add bim inb template types to {{a pointer to a bim model record:target}}:
+    set added to 0
+    set layerValues to an empty list of a bim layer record
 """
 
 
@@ -348,17 +347,17 @@ def generate(catalogue):
         name = dynlex_string(record["name"])
         predefined = dynlex_string(record["predefined_type"])
         if "layers" in record:
-            lines.append("        clear layerValues")
+            lines.append("    clear layerValues")
             for layer in record["layers"]:
-                lines.append(f"        append (@intrinsic(\"construct\", a bim layer record, {dynlex_string(layer['material'])}, {dynlex_real(layer['thickness_m'])})) to layerValues")
-            lines.append(f"        set added to added + (add bim inb planar type {name} as role ({role}) predefined {predefined} with layerValues to target)")
+                lines.append(f"    append (@intrinsic(\"construct\", a bim layer record, {dynlex_string(layer['material'])}, {dynlex_real(layer['thickness_m'])})) to layerValues")
+            lines.append(f"    set added to added + (add bim inb planar type {name} as role ({role}) predefined {predefined} with layerValues to target)")
         else:
             profile = record["profile"]
-            lines.append(f"        set added to added + (add bim inb linear type {name} as role ({role}) predefined {predefined} sized {dynlex_real(profile['width_m'])} by {dynlex_real(profile['depth_m'])} round {'true' if profile['round'] else 'false'} of {dynlex_string(profile['material'])} to target)")
-    lines += ["        free layerValues",
-              "        if added > 0:",
-              "            name bim types by the rules in target",
-              "        return added"]
+            lines.append(f"    set added to added + (add bim inb linear type {name} as role ({role}) predefined {predefined} sized {dynlex_real(profile['width_m'])} by {dynlex_real(profile['depth_m'])} round {'true' if profile['round'] else 'false'} of {dynlex_string(profile['material'])} to target)")
+    lines += ["    free layerValues",
+              "    if added > 0:",
+              "        name bim types by the rules in target",
+              "    return added"]
     return "\n".join(lines) + "\n"
 
 

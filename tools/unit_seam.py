@@ -63,6 +63,7 @@ Usage:
 import argparse
 import collections
 import hashlib
+import os
 import pathlib
 import re
 import sys
@@ -70,8 +71,8 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import import_closure  # noqa: E402
 import kernel_client  # noqa: E402
+from dynlex_source import declaration, executable_text, execute_definition  # noqa: E402
 
-FUNCTION = re.compile(r"^(local |exposed |flex )?function (.+):\s*$")
 PARAMETER = re.compile(r"\{([^{}]*)\}")
 SCALARS = {
     "integer": "an integer", "an integer": "an integer", "a 32 bit integer": "an integer",
@@ -100,16 +101,19 @@ class SeamError(Exception):
 # Reading the tree --------------------------------------------------------------
 
 class Definition:
-    def __init__(self, path, line, pattern, local, lines):
+    def __init__(self, path, line, header, lines):
         self.path = path
         self.line = line
-        self.pattern = pattern
-        self.local = local
+        self.header = header
+        self.pattern = header.pattern
+        self.local = header.local
         self.lines = lines  # the whole definition, header included
 
     @property
     def replacement(self):
-        return any(l.strip().startswith("replacement:") for l in self.lines[1:3])
+        return self.header.kind == "replacement" or any(
+            line.strip().startswith("replacement:") for line in self.lines[1:3]
+        )
 
     def parameters(self):
         """(type text or None, name) for each parameter."""
@@ -141,9 +145,9 @@ def definitions_of(path):
     lines = path.read_text(encoding="utf-8").splitlines()
     out = []
     for start, end in top_level_blocks(lines):
-        match = FUNCTION.match(lines[start])
-        if match:
-            out.append(Definition(path, start + 1, match.group(2), match.group(1) == "local ", lines[start:end]))
+        header = declaration(lines[start])
+        if header:
+            out.append(Definition(path, start + 1, header, lines[start:end]))
     return out
 
 
@@ -313,7 +317,7 @@ def element_of(expression, lines, number, members, known):
             assigned = re.match(r"^\s*set " + re.escape(name) + r" to (.+)$", line)
             if assigned:
                 return known(assigned.group(1))
-            if re.match(r"^(local |exposed )?function ", line):
+            if not line[:1].isspace() and declaration(line):
                 return None
         return None
     match = re.fullmatch(r"(\w+)'s values", text)
@@ -323,7 +327,7 @@ def element_of(expression, lines, number, members, known):
             declared = LIST_DECLARATION.match(line)
             if declared and declared.group(1) == name and declared.group(2).startswith("a cad"):
                 return declared.group(3)
-            if re.match(r"^(local |exposed )?function ", line):
+            if not line[:1].isspace() and declaration(line):
                 break
         return None
     match = re.fullmatch(r".*'s (\w+)'s values", text)
@@ -512,7 +516,9 @@ def returns_value(definition):
     `execute:` body does when it has a `return` with a value."""
     if definition.replacement:
         return True
-    return any(re.match(r"^\s+return\s+(?!nothing\b)\S", line) for line in definition.lines[1:])
+    return definition.header.kind == "value" or any(
+        re.match(r"^\s+return\s+(?!nothing\b)\S", line) for line in definition.lines[1:]
+    )
 
 
 # Reading the probe's diagnostics -------------------------------------------------
@@ -716,7 +722,7 @@ def shim_and_facade(unit, definition, result, element):
         expression = facade_body[0][len("return "):] if facade_body[0].startswith("return ") else facade_body[0]
         facade = [f"function {definition.pattern}:", f"    replacement: {expression}"]
     else:
-        facade = [f"function {definition.pattern}:", "    execute:"] + ["        " + line for line in facade_body]
+        facade = execute_definition(definition.pattern, facade_body, shape != "nothing")
     return shim, facade
 
 
@@ -1030,9 +1036,9 @@ def matched_patterns(rows, patterns):
 
 
 def code_rows(path, lines):
-    return [(path, line) for line in lines
-            if line.strip() and not line.strip().startswith("#")
-            and not import_closure.IMPORT.match(line) and not FUNCTION.match(line)]
+    return [(path, code) for line in lines
+            if line.strip() and not line.lstrip().startswith("#") and not import_closure.IMPORT.match(line)
+            if (code := executable_text(line))]
 
 
 def write_below(repo, unit, lower):
@@ -1096,7 +1102,7 @@ def write_below(repo, unit, lower):
             continue
         # A copy (a constant, a small generic function): what its body calls.
         mine = {p: v for p, v in offered.items() if holder[v[0]] is holder[path] and p != pattern}
-        queue += [inner for inner in matched_patterns(code_rows(path, definition.lines[1:]), mine) if inner not in taken]
+        queue += [inner for inner in matched_patterns(code_rows(path, definition.lines), mine) if inner not in taken]
     changed = False
     written = set()
     def write(out, lines):
@@ -1249,18 +1255,20 @@ def command_refresh(repo, args):
     lists), and write the unit. Run it under the compiler lock."""
     import subprocess
     root = import_closure.compiler_root(repo)
-    compiler = root / "build" / "dynlex"
+    configured = os.environ.get("BIM_DYNLEX_COMPILER")
+    compiler = pathlib.Path(configured) if configured else root / "build" / "dynlex"
     probe = repo / "build" / "units" / f"{args.name}-probe.dl"
     report = repo / "build" / "units" / f"{args.name}-probe.report"
     for round_number in range(3):
         command_seam(repo, argparse.Namespace(name=args.name, elements=round_number > 0))
         with open(report, "w", encoding="utf-8") as out:
-            subprocess.run([str(compiler), str(probe.relative_to(repo)), "--dump-purity", "--emit-object",
-                            "-O0", "-o", str(probe.with_suffix(".o").relative_to(repo))],
-                           cwd=repo, stdout=out, stderr=subprocess.STDOUT, check=False)
+            result = subprocess.run([str(compiler), str(probe.relative_to(repo)), "--dump-purity", "--emit-object",
+                                     "-O0", "-o", str(probe.with_suffix(".o").relative_to(repo))],
+                                    cwd=repo, stdout=out, stderr=subprocess.STDOUT, check=False)
         errors = [line for line in report.read_text(encoding="utf-8", errors="replace").splitlines() if "Error" in line]
-        if errors:
-            raise SeamError("the probe does not compile:\n" + "\n".join(errors[:5]))
+        if result.returncode or errors:
+            raise SeamError(f"the {args.name} probe exited with status {result.returncode} ({report}):\n"
+                            + "\n".join(errors[:5]))
         command_types(repo, argparse.Namespace(name=args.name, report=str(report)))
     command_generate(repo, argparse.Namespace(name=args.name))
 

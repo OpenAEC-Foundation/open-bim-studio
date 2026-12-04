@@ -36,19 +36,24 @@ call that spans lines is missed.
 import argparse
 import collections
 import hashlib
+import os
 import pathlib
 import re
 import sys
 
+from dynlex_source import declaration, executable_text
+
 PARTS_TWO_DEEP = {"ui"}
 SKIPPED_DIRS = {".git", "build", "generated", "tests", "reference", "spikes", "docs", "tools", "node_modules", "__pycache__"}
 IMPORT = re.compile(r"^import\s+(\S+)")
-FUNCTION = re.compile(r"^(\s*)(local |exposed |flex )?function (.+):\s*$")
 STOPWORDS = {"the", "a", "an", "of", "in", "to", "at", "by", "with", "for", "from", "and", "or", "on",
              "is", "as", "into", "bim", "its", "it", "be", "this", "that", "has", "are", "not", "set"}
 
 
 def compiler_root(repo):
+    configured = os.environ.get("DYNLEX_ROOT")
+    if configured:
+        return pathlib.Path(configured).expanduser().resolve()
     marker = repo / ".dynlex-root.local"
     if marker.exists():
         return pathlib.Path(marker.read_text().strip()).expanduser()
@@ -329,9 +334,9 @@ class Definitions:
             text = tree.read(path)
             in_patterns = False
             for number, line in enumerate(text, 1):
-                match = FUNCTION.match(line)
-                if match and not match.group(1):
-                    self.patterns.append((tree.part(path), path, number, match.group(3), match.group(2) == "local "))
+                header = declaration(line) if not line[:1].isspace() else None
+                if header:
+                    self.patterns.append((tree.part(path), path, number, header.pattern, header.local))
                 stripped = line.strip()
                 if stripped == "patterns:":
                     in_patterns = True
@@ -352,9 +357,11 @@ def code_lines(tree, files):
         part = tree.part(path)
         for number, line in enumerate(tree.read(path), 1):
             stripped = line.strip()
-            if not stripped or stripped.startswith("#") or IMPORT.match(line) or FUNCTION.match(line):
+            if not stripped or stripped.startswith("#") or IMPORT.match(line):
                 continue
-            rows.append((part, path, number, line))
+            code = executable_text(line)
+            if code:
+                rows.append((part, path, number, code))
     return rows
 
 

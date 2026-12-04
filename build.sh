@@ -38,7 +38,8 @@ if [[ ${1:-app} == toolchain-info ]]; then
     exit 0
 fi
 out=${BIM_BUILD_DIR:-$here/build}
-dynlex="$root/build/dynlex"
+dynlex="$bim_compiler"
+export DYNLEX_ROOT="$root" BIM_DYNLEX_COMPILER="$dynlex"
 cd "$here"
 
 # The generated imports of ui/shell/main.dl: the OS's window style, and the
@@ -52,9 +53,7 @@ write_self_test_stub() {
     cat > generated/self_test.dl <<'STUB'
 # Written by build.sh generate: the self-test entry of ui/shell/main.dl. The default does
 # nothing; dev-test replaces it with the bundled headless checks.
-function run bim app checks:
-    execute:
-        ignore 0
+to run bim app checks: ignore 0
 STUB
 }
 # The version the application shows (issues #3 and #29).
@@ -66,12 +65,11 @@ write_self_test_bundle() {
     mkdir -p generated
     python3 tools/bundle_tests.py make . generated/app_checks "$@"
     awk '
-        /^print \(the string form of "=== / && !footer {
-            print "function run bim app checks:"
-            print "    execute:"
+        /^print line "=== / && !footer {
+            print "to run bim app checks:"
             footer = 1
         }
-        { if (footer) print "        " $0; else print }
+        { if (footer) print "    " $0; else print }
     ' generated/app_checks.dl > generated/self_test.dl
 }
 write_composition() {
