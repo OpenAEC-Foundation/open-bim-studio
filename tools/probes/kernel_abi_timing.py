@@ -77,7 +77,7 @@ def main():
         'mesh':symbol('initialize_obskernel_mesh_of_'),
     }
     types=(root/'kernel/api/types.dl').read_text()
-    operation=re.search(r'function cad difference operation:\s+replacement:\s+(\d+)',types)
+    operation=re.search(r'^cad difference operation means: (\d+)$',types,re.M)
     if not operation:raise RuntimeError('kernel difference operation not found')
     aliases='\n'.join([
         f'extern void *make(const Vec3 *,int32_t,const int32_t *,int32_t,double) __asm__("{symbols["make"]}");',
@@ -197,7 +197,7 @@ int main(void) {
         boxes,volume=box_component_fixture(args.box_component_model,args.component_id)
         fixture={'model':str(args.box_component_model.resolve()),'model_sha256':hashlib.sha256(args.box_component_model.read_bytes()).hexdigest(),
                  'component_id':args.component_id,'additive_boxes':len(boxes),'analytic_union_volume_m3':volume,'boolean_tolerance_m':1e-9}
-        union=re.search(r'function cad union operation:\s+replacement:\s+(\d+)',types)
+        union=re.search(r'^cad union operation means: (\d+)$',types,re.M)
         if not union:raise RuntimeError('kernel union operation not found')
         rows=',\n'.join('{'+','.join(format(value,'.17g') for value in box)+'}' for box in boxes)
         body=r'''int main(void) {

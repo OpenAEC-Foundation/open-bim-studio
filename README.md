@@ -135,7 +135,7 @@ Keep private project drawings, customer models, credentials and local toolchain 
 ```sh
 git clone https://github.com/OpenAEC-Foundation/open-bim-studio.git
 cd open-bim-studio
-export DYNLEX_ROOT="/absolute/path/to/dynlex-cadkernel"   # a built, compatible DynLex checkout
+export DYNLEX_ROOT="/absolute/path/to/dynlex"   # the built, pinned DynLex checkout
 export BIM_BUILD_DIR="$PWD/build/local-dev"
 bash ./build.sh toolchain-info                             # paths and compiler hash; compiles nothing
 BIM_DEBUG=0 bash ./build.sh dev
@@ -144,7 +144,7 @@ bash ./build.sh run-dev --example
 
 Requires:
 
-- A **DynLex fork checkout** at the pinned commit (`codex/cadkernel-port` at `c2d32bea` with the patches of `patches/`), built in place at `build/dynlex`. An arbitrary upstream compiler is not a supported substitute. See the [toolchain notes](docs/notes/application-and-toolchain.md).
+- A [DynLex checkout](https://github.com/OpenAEC-Foundation/dynlex) at the release in [`DYNLEX_VERSION`](DYNLEX_VERSION), built in place at `build/dynlex`. The release supplies the declaration, collection and formatting syntax used by the app.
 - Bash, a C compiler and `ar` for the native platform bridge; Python 3 for test bundling and drawing-import helpers.
 - Vulkan/GLFW runtime support and fonts (the installer expects Noto Sans).
 - Enough RAM. Run **one DynLex compiler per physical computer** and use separate build directories.
@@ -154,6 +154,8 @@ Open BIM Studio is part of the [OpenAEC Foundation](https://github.com/OpenAEC-F
 ### Building and running
 
 To open a project, replace `--example` with its path: `bash ./build.sh run-dev /absolute/path/to/project.ifcxb`. The development executable is `$BIM_BUILD_DIR/open-bim-studio-dev`; `bash ./build.sh app` and `bash ./build.sh run --example` build and run the optimised application. `OBS_CSG_DETAIL=1` opens the experimental fastener CSG detail panel at startup; see [the fastener guide](docs/notes/fastener-components.md#csg-detail-in-obs).
+
+Before building DynLex, apply the [managed argument lifetime fix](patches/dynlex-nested-flex-temporaries.patch) from the Studio checkout with `git -C "$DYNLEX_ROOT" apply "$PWD/patches/dynlex-nested-flex-temporaries.patch"`.
 
 Instead of `DYNLEX_ROOT` you can save the compiler-checkout path on one line in `.dynlex-root.local` (ignored by Git; `DYNLEX_ROOT` wins). Record both the source commit and the compiler-binary hash when you report a build.
 
@@ -196,7 +198,7 @@ generated/     The model record and dispatchers composed from the MODULE manifes
 tests/         Example and review models (tests/models/)
 tools/         Module composer, test bundler, probes, icon maker, README images, GPU example
 installer/     Linux installer and Windows package scripts and licences
-patches/       Compiler patches until they are upstream
+patches/       Patches for the pinned and earlier toolchains
 lib/           Overrides of the compiler checkout's library (lib/README.md)
 scripts/       The Windows build script and the layer check
 build.sh       Local build, run, test and installer entry point

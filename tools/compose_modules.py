@@ -28,22 +28,22 @@ SKIPPED_DIRS = {".git", "build", "generated", "tests", "node_modules", "__pycach
 # Each point: the dispatcher's header line and how one module's call reads.
 POINTS = {
     "scene": {
-        "header": "function append bim module scene meshes of {bim model record:modelValue} within {a 64 bit floating-point number:tolerance} reusing {a pointer to a list:previous} keyed {a pointer to a list:keys} refreshing {a pointer to a list:remadeIds} with reinforcement detail {boolean:rebarDetail} into {a pointer to a list:result}:",
+        "header": "to append bim module scene meshes of {bim model record:modelValue} within {a 64 bit floating-point number:tolerance} reusing {a pointer to a list:previous} keyed {a pointer to a list:keys} refreshing {a pointer to a list:remadeIds} with reinforcement detail {boolean:rebarDetail} into {a pointer to a list:result}:",
         "call": "append bim scene meshes of modelValue within tolerance reusing previous keyed keys refreshing remadeIds with reinforcement detail rebarDetail into result with {module} elements",
         "style": "each",
     },
     "candidates": {
-        "header": "function collect bim module candidates of {bim model record:modelValue} into {a pointer to a list:candidates}:",
+        "header": "to collect bim module candidates of {bim model record:modelValue} into {a pointer to a list:candidates}:",
         "call": "collect bim candidates of modelValue with {module} elements into candidates",
         "style": "each",
     },
     "build": {
-        "header": "function build bim module element {a 64 bit integer:elementId} of {bim model record:modelValue} into {a pointer to a bim evaluation record:target} through {bim hosted index record:hostedIndex}:",
+        "header": "to get build bim module element {a 64 bit integer:elementId} of {bim model record:modelValue} into {a pointer to a bim evaluation record:target} through {bim hosted index record:hostedIndex}:",
         "call": "build bim element elementId of modelValue into target through hostedIndex with {module} elements",
         "style": "first-true",
     },
     "feature": {
-        "header": "function resolve bim module feature of {bim reference record:target} in {bim model record:modelValue} using {bim join index record:index} into {a pointer to a bim anchor record:anchor}:",
+        "header": "to get resolve bim module feature of {bim reference record:target} in {bim model record:modelValue} using {bim join index record:index} into {a pointer to a bim anchor record:anchor}:",
         "call": "resolve bim feature of target in modelValue using index into anchor with {module} elements",
         "style": "first-true",
     },
@@ -142,13 +142,13 @@ def model_text(modules):
     lines += [f"import {module['records']}" for module in modules if module["records"]]
     lines += ["", "class:", "    patterns:", "        [a|] bim model record", "    members:"]
     lines += [f"        {member_line(m)}" for m in members]
-    lines += ["", "function an empty bim model:", "    execute:",
-              "        return @intrinsic(\"construct\", a bim model record, "
+    lines += ["", "to get an empty bim model:",
+              "    return @intrinsic(\"construct\", a bim model record, "
               + ", ".join(empty_expression(m) for m in members) + ")"]
     lines += ["", "# A snapshot shares no store with the original: stores are cloned, values",
               "# copied and shared members shared.",
-              "function the bim snapshot of {bim model record:modelValue}:", "    execute:",
-              "        return @intrinsic(\"construct\", a bim model record, "
+              "to get the bim snapshot of {bim model record:modelValue}:",
+              "    return @intrinsic(\"construct\", a bim model record, "
               + ", ".join(snapshot_expression(m) for m in members) + ")"]
     return "\n".join(lines) + "\n"
 
@@ -185,13 +185,13 @@ def compose_text(modules, facades=None):
     lines = [HEADER.rstrip("\n")] + [f"import {file}" for file in files]
     for name, spec in POINTS.items():
         implementers = [m["name"] for m in modules if any(p["point"] == name for p in m["points"])]
-        lines += ["", spec["header"], "    execute:"]
+        lines += ["", spec["header"]]
         if spec["style"] == "each":
-            lines += [f"        {spec['call'].format(module=m)}" for m in implementers] or ["        ignore 0"]
+            lines += [f"    {spec['call'].format(module=m)}" for m in implementers] or ["    ignore 0"]
         else:
             for m in implementers:
-                lines += [f"        if {spec['call'].format(module=m)}:", "            return true"]
-            lines += ["        return false"]
+                lines += [f"    if {spec['call'].format(module=m)}:", "        return true"]
+            lines += ["    return false"]
     return "\n".join(lines) + "\n"
 
 

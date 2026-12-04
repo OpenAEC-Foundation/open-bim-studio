@@ -1,6 +1,6 @@
 # DynLex in this repository: a working guide
 
-DynLex is this project's own language, compiled by the fork named in
+DynLex is this project's own language, compiled by the checkout named in
 `.dynlex-root.local` or `DYNLEX_ROOT`. No assistant and few people know it from
 elsewhere; what anyone can do with it comes from the compiler's documentation,
 the standard library and the code in this tree. This note collects the parts
@@ -27,7 +27,7 @@ imported, matched, typed and generated), `docs/subject_and_chaining.md`,
   import defines, as long as some file in the program imports the definition
   (measured 2026-10-28). Import cycles compile. Still import what you use, for
   readers and for `scripts/check-layers.sh`.
-- `return`, `set`, `ignore`, `print … as a line` and the list patterns come from
+- `return`, `set`, `ignore`, `print line …` and the list patterns come from
   `lib/std.dl`; a file that uses them imports it (a definition-only library
   file compiled on its own found this out: without the import, `return 1` is
   "This pattern couldn't be resolved"). `the string form of "text"` and the
@@ -49,19 +49,17 @@ imported, matched, typed and generated), `docs/subject_and_chaining.md`,
 A function is a sentence pattern with a body:
 
 ```dynlex
-function the bim wall thickness of {bim wall record:wallValue} in {bim model record:modelValue}:
-    execute:
-        set found to the bim wall type index of wallValue's typeId in modelValue
-        if found's valid = false:
-            return 0.0
-        return (the item at found's position in (modelValue's wallTypes's values))'s thickness
+to get the bim wall thickness of {bim wall record:wallValue} in {bim model record:modelValue}:
+    set found to the bim wall type index of wallValue's typeId in modelValue
+    if not found's valid:
+        return 0.0
+    return (the item at found's position in (modelValue's wallTypes's values))'s thickness
 ```
 
-- `execute:` holds statements; `return value` leaves with a value, `return
-  nothing` without one. `replacement:` holds one expression that replaces the
-  call. A zero-argument `replacement` of a constant is the language's enum:
-  `function bim wall tool:` with `replacement: 1`. Name such values; never
-  repeat the number at call sites.
+- Use `to` for actions and `to get` for functions that return a value. A single
+  expression can define a named value with `means:`, as in `bim wall tool means: 1`.
+  Use explicit `function`, `execute:` and `replacement:` for definitions that
+  need visibility, ABI or precedence metadata.
 - Parameters are `{type:name}` or `{name}`. The type is a constraint:
   `integer` accepts every integer width, `a 64 bit integer` exactly one,
   `a 64 bit floating-point number`, `a number`, `boolean`, `a string`,

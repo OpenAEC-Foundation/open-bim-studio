@@ -38,7 +38,8 @@ if [[ ${1:-app} == toolchain-info ]]; then
     exit 0
 fi
 out=${BIM_BUILD_DIR:-$here/build}
-dynlex="$root/build/dynlex"
+dynlex="$bim_compiler"
+export DYNLEX_ROOT="$root" BIM_DYNLEX_COMPILER="$dynlex"
 cd "$here"
 
 # The generated imports of ui/shell/main.dl: the OS's window style, and the
@@ -52,9 +53,7 @@ write_self_test_stub() {
     cat > generated/self_test.dl <<'STUB'
 # Written by build.sh generate: the self-test entry of ui/shell/main.dl. The default does
 # nothing; dev-test replaces it with the bundled headless checks.
-function run bim app checks:
-    execute:
-        ignore 0
+to run bim app checks: ignore 0
 STUB
 }
 # The version the application shows (issues #3 and #29).
@@ -66,12 +65,11 @@ write_self_test_bundle() {
     mkdir -p generated
     python3 tools/bundle_tests.py make . generated/app_checks "$@"
     awk '
-        /^print \(the string form of "=== / && !footer {
-            print "function run bim app checks:"
-            print "    execute:"
+        /^print line "=== / && !footer {
+            print "to run bim app checks:"
             footer = 1
         }
-        { if (footer) print "        " $0; else print }
+        { if (footer) print "    " $0; else print }
     ' generated/app_checks.dl > generated/self_test.dl
 }
 write_composition() {
@@ -108,6 +106,8 @@ generate() {
     if [ "$out/shaders" != "$here/build/shaders" ]; then cp viewer/shaders/*.spv "$out/shaders/"; fi
 }
 generate
+compiler_hash=$(sha256sum "$dynlex" | cut -d' ' -f1)
+unit_symbol_filter_hash=$(sha256sum tools/isolate_unit_symbols.py | cut -d' ' -f1)
 command=${1:-app}
 shift || true
 if [ "$command" = generate ]; then
@@ -139,11 +139,14 @@ export LIBRARY_PATH="$out/platform${LIBRARY_PATH:+:$LIBRARY_PATH}"
 build_kernel_library() {
     mkdir -p "$out/kernel"
     archive="$out/kernel/libobskernel.a"
-    if [ ! -f "$archive" ] || [ -n "$(find kernel -name '*.dl' -newer "$archive" -print -quit)" ]; then
+    digest_file="$out/kernel/obskernel.digest"
+    digest=$(python3 -B tools/import_closure.py digest kernel/api/exposed.dl --extra "compiler:$compiler_hash" "flags:-O2")
+    if [ ! -f "$archive" ] || [ ! -f "$digest_file" ] || [ "$(cat "$digest_file")" != "$digest" ]; then
         if ! "$dynlex" kernel/api/exposed.dl --emit-object --no-main -O2 -o "$out/kernel/obskernel.o" > "$out/kernel/obskernel.diag" 2>&1 || [ -s "$out/kernel/obskernel.diag" ]; then
             echo 'kernel library DIAG'; head -20 "$out/kernel/obskernel.diag"; exit 1
         fi
         ar rcs "$archive" "$out/kernel/obskernel.o"
+        echo "$digest" > "$digest_file"
         echo "kernel library: $archive"
     fi
     export LIBRARY_PATH="$out/kernel${LIBRARY_PATH:+:$LIBRARY_PATH}"
@@ -166,16 +169,14 @@ build_unit_libraries() {
     python3 -B tools/unit_seam.py check $seam_units || exit 1
     for unit in $library_units; do
         archive="$out/units/libobs$unit.a"
-        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$(stat -c '%s:%Y' "$dynlex")" "flags:-O2" "globals:obs-only")
+        digest=$(python3 -B tools/import_closure.py digest "units/$unit/exposed.dl" --extra "compiler:$compiler_hash" "flags:-O2" "symbol-filter:$unit_symbol_filter_hash")
         if [ ! -f "$out/units/obs$unit.o" ] || [ "$(cat "$out/units/obs$unit.digest" 2>/dev/null)" != "$digest" ]; then
             if ! "$dynlex" "units/$unit/exposed.dl" --emit-object --no-main -O2 -o "$out/units/obs$unit.o" > "$out/units/obs$unit.diag" 2>&1 || [ -s "$out/units/obs$unit.diag" ]; then
                 echo "$unit library DIAG"; head -20 "$out/units/obs$unit.diag"; exit 1
             fi
-            # Only the unit's own exposed functions stay global: an exposed function
-            # of shared source (the GLFW callbacks of viewer/vulkan/graphics.dl,
-            # which the canvas imports) would otherwise be defined twice at link.
-            nm --defined-only -g "$out/units/obs$unit.o" | awk '{print $3}' | grep "obs$unit" > "$out/units/obs$unit.symbols" || true
-            objcopy --keep-global-symbols="$out/units/obs$unit.symbols" "$out/units/obs$unit.o"
+            # Shared callbacks are defined in more than one unit. Constants
+            # retain the linker visibility assigned by the compiler.
+            python3 -B tools/isolate_unit_symbols.py "obs$unit" "$out/units/obs$unit.o"
             echo "$digest" > "$out/units/obs$unit.digest"
             echo "$unit library: $out/units/obs$unit.o"
         fi
@@ -194,7 +195,7 @@ build_unit_libraries() {
     ar rcs "$out/units/libobs-units-objects.a" $unit_objects "$out/kernel/obskernel.o" "$out/platform/obs_platform.o"
     natives=$(for unit in $library_units; do python3 -B tools/import_closure.py files "units/$unit/exposed.dl"; done \
         | grep -v '^<' | sort -u | xargs grep -hoE '@intrinsic\("(variadic )?call", "[^"]+"' 2>/dev/null \
-        | sed 's/.*, "//; s/"$//' | grep -vE '^(libc|obs.*|dwmapi|user32|dynlex_graphics)$' | sort -u \
+        | sed 's/.*, "//; s/"$//' | grep -vE '^(libc|obs.*|dwmapi|user32)$' | sort -u \
         | sed 's/^:/-l:/; t; s/^/-l/' | tr '\n' ' ')
     for unit in $library_units; do
         printf 'GROUP ( %s AS_NEEDED ( %s) )\n' "$out/units/libobs-units-objects.a" "$natives" > "$out/units/libobs$unit.a"

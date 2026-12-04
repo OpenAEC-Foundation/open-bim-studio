@@ -40,7 +40,7 @@ for text in (version, commit):
 os.makedirs(os.path.dirname(arguments.out) or ".", exist_ok=True)
 with open(arguments.out, "w", encoding="utf-8", newline="\n") as written:
     written.write("# Written by tools/write_version.py: the version the application shows.\n"
-                  "function the bim app version:\n    execute:\n"
-                  f"        return the string form of \"{version}\"\n"
-                  "function the bim app commit:\n    execute:\n"
-                  f"        return the string form of \"{commit}\"\n")
+                  "to get the bim app version:\n"
+                  f"    return the string form of \"{version}\"\n"
+                  "to get the bim app commit:\n"
+                  f"    return the string form of \"{commit}\"\n")

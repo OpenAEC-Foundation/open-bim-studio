@@ -50,6 +50,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import import_closure  # noqa: E402
 import unit_seam  # noqa: E402  (the compiler's spelling of types)
+from dynlex_source import declaration  # noqa: E402
 
 LOOP_HEAD = "loop while window remains open:"
 STATE = "studio"
@@ -111,11 +112,11 @@ def pattern_neighbours(repo, program):
         if name.startswith("<") or not path.is_file():
             continue
         for line in path.read_text(encoding="utf-8").splitlines():
-            match = re.match(r"^(?:local |exposed |flex )?function (.*):\s*$", line)
-            if not match:
+            header = declaration(line) if not line[:1].isspace() else None
+            if not header:
                 continue
             words = []
-            for token in re.finditer(r"\{[^}]*\}|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*|\S", match.group(1)):
+            for token in re.finditer(r"\{[^}]*\}|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*|\S", header.pattern):
                 text = token.group(0)
                 if text.startswith("{"):
                     words.append(None)
@@ -284,7 +285,7 @@ def convert(repo, compiler, plain, cache):
     out += ["", "# The start: the window, the fonts, the editor and the model named on the",
             "# command line, and everything the frame loop keeps, as it stands before the",
             "# first frame.",
-            f"function {START}:", "    execute:"]
+            f"to get {START}:"]
     for line in setup:
         if not line.strip():
             out.append("")
@@ -293,8 +294,8 @@ def convert(repo, compiler, plain, cache):
         if match:
             # Top-level `return N` ended the program with that status.
             line = f'{match.group(1)}@intrinsic("call", "libc", "exit", nothing, {match.group(2)})'
-        out.append("        " + line)
-    out.append(f'        return @intrinsic("construct", a {RECORD}, ' + ", ".join(members) + ")")
+        out.append("    " + line)
+    out.append(f'    return @intrinsic("construct", a {RECORD}, ' + ", ".join(members) + ")")
     out += ["", f"set {STATE} to {START}"]
     member_set = set(members)
     out += [renamed(line, member_set, neighbours, variables) for line in rest]
