@@ -74,7 +74,7 @@ reserved number for another function. Record new public command codes in advance
 | **12600–12604** | properties | Opening detail | PC1, `feature/steel-baseplates` (24 October) |
 | **12610** | property | Toggles the technical plan palette | PC1, plan presentation (24 October) |
 | **12611** | property | Grid head | PC1, sheet paper units (24 October) |
-| **12670–12671** | properties | A wall's Top constraint (menu) and Top offset (issue #107) | Computer 1, `mod/elements/wall-top-constraint` (31 October) |
+| **12670–12672** | properties | A wall's Top constraint (menu) and Top offset (issue #107); 12672 its Base constraint (menu of the levels) | Computer 1, `mod/elements/wall-top-constraint` (31 October) |
 | **60000-62047** | properties | Connection additions, sixteen slots per connection addition | `stagiairopenaec1`, fastener components (29 October) |
 | **62048-62079** | properties | Reusable connection types (recorded in [notes/fastener-components.md](notes/fastener-components.md), not originally on this board) | `stagiairopenaec1`, fastener components |
 
