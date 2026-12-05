@@ -150,7 +150,39 @@ def self_test(port: Port, out: Path):
     assert other.result("close", handle=handle) == {"closed": handle}
     expect_refusal(port, "closed handle", "summary", handle=handle)
     assert sorted(p.name for p in out.iterdir()) == before
+    convert_test(sample, not_revit, out)
     print("self-test passed")
+
+
+def convert_test(sample: Path, not_revit: Path, out: Path):
+    """The one-shot mode: `rvt-port convert IN OUT` on the empty container and its refusals."""
+    target = out / "self-test-convert.json"
+    target.unlink(missing_ok=True)
+    done = subprocess.run([str(SERVER), "convert", str(sample), str(target)], capture_output=True, text=True)
+    assert done.returncode == 0 and done.stderr == "", done
+    model = json.loads(target.read_text(encoding="utf-8"))
+    assert model["format"] == "rvt-convert" and model["version"] == 1, model
+    assert model["units"] == {"length": "ft", "angle": "rad"}, model
+    assert model["source"]["element_count"] == 0 and model["source"]["file"] == sample.name, model
+    lists = ("levels", "grids", "materials", "compound_types", "walls", "floors", "ceilings", "roofs", "columns",
+             "instances", "hosted", "stairs", "stairs_runs", "railings", "segments", "systems", "beams", "rooms",
+             "elements", "loose_meshes", "undrawn")
+    for name in lists:
+        assert model[name] == [], (name, model[name])
+    assert not (out / "self-test-convert.json.part").exists()
+    print(f"convert: {target.stat().st_size} bytes, {len(lists)} empty lists")
+    for why, arguments, code in (
+        ("missing input", [str(out / "no-such-file.rvt"), str(target)], 1),
+        ("not a compound file", [str(not_revit), str(target)], 1),
+        ("output is a folder", [str(sample), str(out)], 1),
+        ("one argument", [str(sample)], 2),
+    ):
+        refused = subprocess.run([str(SERVER), "convert", *arguments], capture_output=True, text=True)
+        assert refused.returncode == code and refused.stderr.startswith("rvt-port: "), (why, refused)
+        assert refused.stderr.count("\n") == 1, (why, refused)
+        print(f"  convert refused ({why}): {refused.stderr.strip()}")
+    version = subprocess.run([str(SERVER), "--version"], capture_output=True, text=True)
+    assert version.returncode == 0 and " convert-format 1 " in version.stdout, version
 
 
 def show(port: Port, path: Path, out: Path):
