@@ -3,17 +3,18 @@
 # item 10), recorded on a canvas the screen, the PDF and the SVG share:
 # - the drawing frame of NEN-EN-ISO 5457, 20 mm from the left edge and 10
 #   mm from the others, 0.7 mm wide, with a centring mark on each side;
-# - the stamp of NEN-EN-ISO 7200 in its lower right corner, 180 mm by 48
-#   mm in five rows: the project and its number; the client, the architect
-#   and the phase; the drawing's title; its date, who drew and checked it,
-#   its scale; its number, current revision and paper;
-# - the revision table over the stamp: a heading and the latest revisions,
-#   the newest on top.
+# - the title block in its lower right corner, drawn from the definition
+#   the sheet uses (`bim_title_block_types.dl`): its lines, its cells with
+#   their captions and texts, its logo, its border and its revision table
+#   (a heading and the latest revisions, the newest on top). Without a
+#   stored type that is the stamp of NEN-EN-ISO 7200, 180 mm by 48 mm in
+#   five rows under the revision table.
 # Every label has its height in millimetres (ISO 3098): captions 1.8,
 # values 2.5, the project and the title 3.5, the drawing number 7. The
 # captions come from the message catalogue, so a Dutch interface writes a
 # Dutch title block. Needs no editor, font or geometry evaluation.
 import views/sheets/bim_sheet.dl
+import views/sheets/bim_title_block_types.dl
 import views/sheets/bim_sheet_paper.dl
 import units/views/below/viewer/bim_canvas.dl
 import localisation/bim_catalogue.dl
@@ -45,16 +46,86 @@ function the bim centring mark reach:
     replacement:
         5.0
 
-# `cellText` cut to what fits `cellWidth` millimetres at `textHeight` (at
-# 0.6 of the height per character, the average of a sans serif face), never
-# inside a UTF-8 character.
-function the bim stamp text {a string:cellText} fitted to {a 64 bit floating-point number:cellWidth} at {a 64 bit floating-point number:textHeight}:
+# How wide `shownText` is `textHeight` millimetres high: 0.6 of the height
+# per character, the average of a sans serif face.
+function the bim stamp width of {a string:shownText} at {a 64 bit floating-point number:textHeight}:
     execute:
-        set fitting to ((cellWidth - 3.0) / (textHeight * 0.6)) as an integer
-        if (the length of cellText) <= fitting:
-            return cellText
-        set kept to the bim utf8 prefix limit of cellText at fitting
-        return the substring of cellText from 0 spanning kept bytes
+        set counted to 0
+        loop cursor from 0 to the length of shownText:
+            set octet to ((the character at cursor in shownText) as an integer) bitwise and 255
+            if (octet < 128) or (octet >= 192):
+                set counted to counted + 1
+        return ((counted as a 64 bit floating-point number) * textHeight) * 0.6
+
+# How many bytes the first `letterLimit` characters of `shownText` take
+# (UTF-8: never inside a character).
+function the bim stamp bytes of {a string:shownText} holding {integer:letterLimit} letters:
+    execute:
+        set counted to 0
+        loop cursor from 0 to the length of shownText:
+            set octet to ((the character at cursor in shownText) as an integer) bitwise and 255
+            if (octet < 128) or (octet >= 192):
+                if counted >= letterLimit:
+                    return cursor
+                set counted to counted + 1
+        return the length of shownText
+
+# A text as a cell shows it: its lines, the first on top, and the height
+# they are lettered at.
+class:
+    patterns:
+        [a|] bim fitted text record
+    members:
+        texts as the type of (a cad topology list of a string)
+        height as a 64 bit floating-point number
+
+# `cellText` made to fit a cell `cellWidth` millimetres wide (1.5 mm kept
+# free either side) in at most `lineLimit` lines, never cut while it can
+# be shown whole: at `textHeight` when it fits; else smaller, down to the
+# caption height (1.8 mm, the smallest of ISO 3098); else at that height
+# on as many lines as it needs, broken at spaces. Only what is left after
+# the last line allowed is cut, and ends in three dots.
+function the bim stamp lines of {a string:cellText} fitted to {a 64 bit floating-point number:cellWidth} in {integer:lineLimit} lines at {a 64 bit floating-point number:textHeight}:
+    execute:
+        set shownFit to @intrinsic("construct", a bim fitted text record, a cad topology list of a string, textHeight)
+        set room to the maximum of 1.0 and (cellWidth - 3.0)
+        set fullWidth to the bim stamp width of cellText at textHeight
+        if fullWidth <= room:
+            append cellText to (shownFit's texts's values)
+            return shownFit
+        set smallest to the minimum of textHeight and (the bim caption height)
+        set shrunk to textHeight * (room / fullWidth)
+        if shrunk >= smallest:
+            set shownFit's height to shrunk
+            append cellText to (shownFit's texts's values)
+            return shownFit
+        set shownFit's height to smallest
+        set perLine to the maximum of 4 and ((room / (smallest * 0.6)) as an integer)
+        set remaining to cellText
+        set going to true
+        loop while going:
+            set fullBytes to the bim stamp bytes of remaining holding perLine letters
+            if ((the bim stamp width of remaining at smallest) <= room) or (fullBytes >= (the length of remaining)):
+                append remaining to (shownFit's texts's values)
+                set going to false
+            else if ((the length of (shownFit's texts's values)) + 1) >= lineLimit:
+                set keptBytes to the bim stamp bytes of remaining holding (perLine - 3) letters
+                append ((the substring of remaining from 0 spanning keptBytes bytes) + (the string form of "...")) to (shownFit's texts's values)
+                set going to false
+            else:
+                # Broken at the last space that fits, else where the line
+                # is full.
+                set breakAt to fullBytes
+                set skipped to 0
+                set scan to fullBytes
+                loop while scan > 0:
+                    if (skipped = 0) and ((the character at scan in remaining) = 32):
+                        set breakAt to scan
+                        set skipped to 1
+                    set scan to scan - 1
+                append (the substring of remaining from 0 spanning breakAt bytes) to (shownFit's texts's values)
+                set remaining to the substring of remaining from (breakAt + skipped) spanning (((the length of remaining) - breakAt) - skipped) bytes
+        return shownFit
 
 # Column `columnIndex` of the revision table for `shownRevision`: its
 # code, date, description, drawn and checked by.
@@ -72,19 +143,41 @@ local function the bim revision column {integer:columnIndex} of {bim sheet revis
 
 # A cell of the title block between `cellLow` and `cellHigh` (sheet
 # millimetres): its caption in the upper left corner, its text on the
-# baseline 1.8 mm above its bottom (2 mm for the drawing number).
-local function record bim stamp cell {a string:captionText} saying {a string:cellText} sized {a 64 bit floating-point number:textHeight} between {cad vector2:cellLow} and {cad vector2:cellHigh} on paper at {cad vector2:corner} scaled {a 64 bit floating-point number:perMillimetre} onto {a pointer to a bim canvas record:canvas}:
+# baseline 1.8 mm above its bottom (2 mm for the drawing number), from the
+# left, in the middle or to the right as `alignment` says. A text too wide
+# for the cell is lettered smaller or on more lines (`the bim stamp lines
+# of`), as many as stand under the caption, the last 1 mm above the bottom.
+local function record bim stamp cell {a string:captionText} saying {a string:cellText} sized {a 64 bit floating-point number:textHeight} aligned {integer:alignment} between {cad vector2:cellLow} and {cad vector2:cellHigh} on paper at {cad vector2:corner} scaled {a 64 bit floating-point number:perMillimetre} onto {a pointer to a bim canvas record:canvas}:
     execute:
         set cellWidth to cellHigh's x - cellLow's x
+        set captionDrop to 0.0
         if (the length of captionText) > 0:
+            set captionDrop to 2.4
             set captionAt to the bim sheet pixel of (a cad vector2 with x (cellLow's x + 1.5) and y (cellHigh's y - 2.4)) from corner at perMillimetre
-            record bim text (the bim stamp text captionText fitted to cellWidth at (the bim caption height)) at captionAt's x and captionAt's y sized (the bim caption height) coloured 0, 0 and 0 on canvas
+            set captionFit to the bim stamp lines of captionText fitted to cellWidth in 1 lines at (the bim caption height)
+            record bim text (the item at 0 in (captionFit's texts's values)) at captionAt's x and captionAt's y sized (the bim caption height) coloured 0, 0 and 0 on canvas
         if (the length of cellText) > 0:
+            set smallest to the minimum of textHeight and (the bim caption height)
+            set lineLimit to 1 + ((((((cellHigh's y - cellLow's y) - captionDrop) - 1.5) - smallest) / (smallest * 1.5)) as an integer)
+            set cellFit to the bim stamp lines of cellText fitted to cellWidth in (the maximum of 1 and lineLimit) lines at textHeight
+            set lineTotal to the length of (cellFit's texts's values)
             set lift to 1.8
             if textHeight > 5.0:
                 set lift to 2.0
-            set textAt to the bim sheet pixel of (a cad vector2 with x (cellLow's x + 1.5) and y (cellLow's y + lift)) from corner at perMillimetre
-            record bim text (the bim stamp text cellText fitted to cellWidth at textHeight) at textAt's x and textAt's y sized textHeight coloured 0, 0 and 0 on canvas
+            if lineTotal > 1:
+                set lift to 1.0
+            loop lineCursor from 0 to lineTotal:
+                set shownLine to the item at lineCursor in (cellFit's texts's values)
+                set textX to cellLow's x + 1.5
+                if alignment = bim title block right aligned:
+                    set textX to (cellHigh's x - 1.5) - (the bim stamp width of shownLine at cellFit's height)
+                if alignment = bim title block centred:
+                    set textX to (cellLow's x + cellHigh's x) * 0.5
+                set textAt to the bim sheet pixel of (a cad vector2 with x textX and y ((cellLow's y + lift) + ((((lineTotal - 1) - lineCursor) as a 64 bit floating-point number) * (cellFit's height * 1.5)))) from corner at perMillimetre
+                if alignment = bim title block centred:
+                    record bim centred text shownLine at textAt's x and textAt's y sized cellFit's height coloured 0, 0 and 0 on canvas
+                else:
+                    record bim text shownLine at textAt's x and textAt's y sized cellFit's height coloured 0, 0 and 0 on canvas
 
 # The pixels of the line from `first` to `second` (sheet millimetres),
 # appended to `pairs`.
@@ -118,73 +211,17 @@ function record bim drawing frame of sheet {bim sheet record:sheetValue} from {c
         record bim pen (bim border pen) strokes framePixels coloured 0, 0 and 0 wide (the bim frame line width) on canvas
         free framePixels
 
-# The title block of sheet `sheetValue`: its stamp and its revision table,
-# their captions in the language of `catalogue`.
-function record bim title block of sheet {bim sheet record:sheetValue} in {bim model record:modelValue} with {bim message catalogue record:catalogue} from {cad vector2:corner} at {a 64 bit floating-point number:perMillimetre} on {a pointer to a bim canvas record:canvas}:
+# The revision table of sheet `sheetId` from `tableLow` (sheet millimetres,
+# its lower left corner) `tableWidth` wide: its heading, then the latest
+# revisions over it, the newest on top; its rules into `rules`. Standing
+# apart from the border (`detached`) it has a heavy outline of its own, into
+# `outline`.
+local function record bim revision table of sheet {a 64 bit integer:sheetId} in {bim model record:modelValue} with {bim message catalogue record:catalogue} at {cad vector2:tableLow} wide {a 64 bit floating-point number:tableWidth} standing apart {boolean:detached} ruling {a pointer to a list:rules} and {a pointer to a list:outline} on paper at {cad vector2:corner} scaled {a 64 bit floating-point number:perMillimetre} onto {a pointer to a bim canvas record:canvas}:
     execute:
-        set canvas's paperScale to perMillimetre
-        set stampFrame to the bim title block of sheet sheetValue
-        set whole to the bim title block of sheet sheetValue in modelValue
-        set left to stampFrame's low's x
-        set across to (stampFrame's high's x - left) / 180.0
-        set base to stampFrame's low's y
-        # The rows' tops: 12 mm for the drawing number, 9 mm for the others.
-        set rowTops to [base + 12.0, base + 21.0, base + 30.0, base + 39.0, base + 48.0]
-        set outline to an empty list of a cad vector2
-        set rules to an empty list of a cad vector2
-        append bim paper line from whole's low to (a cad vector2 with x whole's high's x and y whole's low's y) on paper at corner scaled perMillimetre into outline
-        append bim paper line from (a cad vector2 with x whole's high's x and y whole's low's y) to whole's high on paper at corner scaled perMillimetre into outline
-        append bim paper line from whole's high to (a cad vector2 with x whole's low's x and y whole's high's y) on paper at corner scaled perMillimetre into outline
-        append bim paper line from (a cad vector2 with x whole's low's x and y whole's high's y) to whole's low on paper at corner scaled perMillimetre into outline
-        # The stamp's top, under the revision table, is drawn as wide as the
-        # outline.
-        append bim paper line from (a cad vector2 with x left and y (base + 48.0)) to (a cad vector2 with x stampFrame's high's x and y (base + 48.0)) on paper at corner scaled perMillimetre into outline
-        loop rowCursor from 0 to 4:
-            set ruleY to the item at rowCursor in rowTops
-            append bim paper line from (a cad vector2 with x left and y ruleY) to (a cad vector2 with x stampFrame's high's x and y ruleY) on paper at corner scaled perMillimetre into rules
-        # Columns: each row's dividers in millimetres of a 180 mm stamp.
-        set dividerRows to [0, 0, 0, 1, 1, 1, 3, 3, 4]
-        set dividerAt to [80.0, 110.0, 135.0, 45.0, 90.0, 135.0, 70.0, 135.0, 135.0]
-        loop dividerCursor from 0 to 9:
-            set rowIndex to the item at dividerCursor in dividerRows
-            set dividerX to left + ((the item at dividerCursor in dividerAt) * across)
-            set rowBottom to base
-            if rowIndex > 0:
-                set rowBottom to the item at (rowIndex - 1) in rowTops
-            append bim paper line from (a cad vector2 with x dividerX and y rowBottom) to (a cad vector2 with x dividerX and y (the item at rowIndex in rowTops)) on paper at corner scaled perMillimetre into rules
-        set sheetId to sheetValue's id
+        set left to tableLow's x
+        set across to tableWidth / 180.0
+        set rightEdge to left + tableWidth
         set valueHeight to the bim paper text height
-        # Row 1: the drawing number, the current revision, the paper and
-        # the page of a sheetview's book.
-        record bim stamp cell (the bim message (the string form of "sheet.sheet") defaulting to (the string form of "Sheet") in catalogue) saying sheetValue's number sized (the bim drawing number height) between (a cad vector2 with x left and y base) and (a cad vector2 with x (left + (80.0 * across)) and y (base + 12.0)) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.revision") defaulting to (the string form of "Revision") in catalogue) saying (the bim current revision of sheet sheetId in modelValue) sized (the bim title height) between (a cad vector2 with x (left + (80.0 * across)) and y base) and (a cad vector2 with x (left + (110.0 * across)) and y (base + 12.0)) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.format") defaulting to (the string form of "Format") in catalogue) saying (the bim format name of (sheetValue's paper)) sized (the bim title height) between (a cad vector2 with x (left + (110.0 * across)) and y base) and (a cad vector2 with x (left + (135.0 * across)) and y (base + 12.0)) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the string form of "Open BIM Studio") saying (the bim page text of sheet sheetId in modelValue) sized valueHeight between (a cad vector2 with x (left + (135.0 * across)) and y base) and (a cad vector2 with x stampFrame's high's x and y (base + 12.0)) on paper at corner scaled perMillimetre onto canvas
-        # Row 2: date, drawn, checked and scale.
-        set scaleText to the bim scale text of sheet sheetValue in modelValue saying (the bim message (the string form of "sheet.as_indicated") defaulting to (the string form of "As indicated") in catalogue) when mixed
-        set rowLow to base + 12.0
-        set rowHigh to base + 21.0
-        record bim stamp cell (the bim message (the string form of "sheet.date") defaulting to (the string form of "Date") in catalogue) saying (the bim sheet field (the bim sheet date field) of sheet sheetId in modelValue) sized valueHeight between (a cad vector2 with x left and y rowLow) and (a cad vector2 with x (left + (45.0 * across)) and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.drawn") defaulting to (the string form of "Drawn") in catalogue) saying (the bim sheet field (the bim sheet drawn field) of sheet sheetId in modelValue) sized valueHeight between (a cad vector2 with x (left + (45.0 * across)) and y rowLow) and (a cad vector2 with x (left + (90.0 * across)) and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.checked") defaulting to (the string form of "Checked") in catalogue) saying (the bim sheet field (the bim sheet checked field) of sheet sheetId in modelValue) sized valueHeight between (a cad vector2 with x (left + (90.0 * across)) and y rowLow) and (a cad vector2 with x (left + (135.0 * across)) and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.scale") defaulting to (the string form of "Scale") in catalogue) saying scaleText sized valueHeight between (a cad vector2 with x (left + (135.0 * across)) and y rowLow) and (a cad vector2 with x stampFrame's high's x and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        # Row 3: the drawing's title.
-        set rowLow to base + 21.0
-        set rowHigh to base + 30.0
-        record bim stamp cell (the bim message (the string form of "sheet.title") defaulting to (the string form of "Title") in catalogue) saying sheetValue's name sized (the bim title height) between (a cad vector2 with x left and y rowLow) and (a cad vector2 with x stampFrame's high's x and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        # Row 4: client, architect and phase.
-        set rowLow to base + 30.0
-        set rowHigh to base + 39.0
-        record bim stamp cell (the bim message (the string form of "sheet.client") defaulting to (the string form of "Client") in catalogue) saying (the bim project text (bim project client field) of modelValue) sized valueHeight between (a cad vector2 with x left and y rowLow) and (a cad vector2 with x (left + (70.0 * across)) and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.architect") defaulting to (the string form of "Architect") in catalogue) saying (the bim project text (bim project architect field) of modelValue) sized valueHeight between (a cad vector2 with x (left + (70.0 * across)) and y rowLow) and (a cad vector2 with x (left + (135.0 * across)) and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.phase") defaulting to (the string form of "Phase") in catalogue) saying (the bim project text (bim project phase field) of modelValue) sized valueHeight between (a cad vector2 with x (left + (135.0 * across)) and y rowLow) and (a cad vector2 with x stampFrame's high's x and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        # Row 5: the project and its number.
-        set rowLow to base + 39.0
-        set rowHigh to base + 48.0
-        record bim stamp cell (the bim message (the string form of "sheet.project") defaulting to (the string form of "Project") in catalogue) saying (the bim project text (bim project name field) of modelValue) sized (the bim title height) between (a cad vector2 with x left and y rowLow) and (a cad vector2 with x (left + (135.0 * across)) and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        record bim stamp cell (the bim message (the string form of "sheet.project_number") defaulting to (the string form of "Project number") in catalogue) saying (the bim project text (bim project number field) of modelValue) sized valueHeight between (a cad vector2 with x (left + (135.0 * across)) and y rowLow) and (a cad vector2 with x stampFrame's high's x and y rowHigh) on paper at corner scaled perMillimetre onto canvas
-        # The revision table: its heading on the stamp, the latest
-        # revisions over it, the newest on top.
         set tableColumns to [0.0, 15.0, 45.0, 130.0, 155.0, 180.0]
         set tableKeys to [the string form of "sheet.rev", the string form of "sheet.date", the string form of "sheet.description", the string form of "sheet.drawn", the string form of "sheet.checked"]
         set tableEnglish to [the string form of "Rev.", the string form of "Date", the string form of "Description", the string form of "Drawn", the string form of "Checked"]
@@ -192,14 +229,20 @@ function record bim title block of sheet {bim sheet record:sheetValue} in {bim m
         set listed to the minimum of (the length of revisionList) and (the bim revision rows shown)
         set firstListed to (the length of revisionList) - listed
         set rowStep to the bim revision row height
-        set tableBottom to base + 48.0
+        set tableBottom to tableLow's y
+        set tableTop to tableBottom + (((listed + 1) as a 64 bit floating-point number) * rowStep)
         loop rowCursor from 0 to (listed + 1):
             set ruleY to tableBottom + (((rowCursor + 1) as a 64 bit floating-point number) * rowStep)
             if rowCursor < listed:
-                append bim paper line from (a cad vector2 with x left and y ruleY) to (a cad vector2 with x stampFrame's high's x and y ruleY) on paper at corner scaled perMillimetre into rules
+                append bim paper line from (a cad vector2 with x left and y ruleY) to (a cad vector2 with x rightEdge and y ruleY) on paper at corner scaled perMillimetre into rules
         loop columnCursor from 1 to 5:
             set columnX to left + ((the item at columnCursor in tableColumns) * across)
-            append bim paper line from (a cad vector2 with x columnX and y tableBottom) to (a cad vector2 with x columnX and y whole's high's y) on paper at corner scaled perMillimetre into rules
+            append bim paper line from (a cad vector2 with x columnX and y tableBottom) to (a cad vector2 with x columnX and y tableTop) on paper at corner scaled perMillimetre into rules
+        if detached:
+            append bim paper line from tableLow to (a cad vector2 with x rightEdge and y tableBottom) on paper at corner scaled perMillimetre into outline
+            append bim paper line from (a cad vector2 with x rightEdge and y tableBottom) to (a cad vector2 with x rightEdge and y tableTop) on paper at corner scaled perMillimetre into outline
+            append bim paper line from (a cad vector2 with x rightEdge and y tableTop) to (a cad vector2 with x left and y tableTop) on paper at corner scaled perMillimetre into outline
+            append bim paper line from (a cad vector2 with x left and y tableTop) to tableLow on paper at corner scaled perMillimetre into outline
         loop columnCursor from 0 to 5:
             set headingAt to the bim sheet pixel of (a cad vector2 with x ((left + ((the item at columnCursor in tableColumns) * across)) + 1.5) and y (tableBottom + 1.6)) from corner at perMillimetre
             record bim text (the bim message (the item at columnCursor in tableKeys) defaulting to (the item at columnCursor in tableEnglish) in catalogue) at headingAt's x and headingAt's y sized (the bim caption height) coloured 0, 0 and 0 on canvas
@@ -210,9 +253,72 @@ function record bim title block of sheet {bim sheet record:sheetValue} in {bim m
                 set columnLeft to left + ((the item at columnCursor in tableColumns) * across)
                 set columnWidth to ((the item at (columnCursor + 1) in tableColumns) - (the item at columnCursor in tableColumns)) * across
                 set entryAt to the bim sheet pixel of (a cad vector2 with x (columnLeft + 1.5) and y (rowFoot + 1.4)) from corner at perMillimetre
-                record bim text (the bim stamp text (the bim revision column columnCursor of listedRevision) fitted to columnWidth at valueHeight) at entryAt's x and entryAt's y sized valueHeight coloured 0, 0 and 0 on canvas
+                set entryFit to the bim stamp lines of (the bim revision column columnCursor of listedRevision) fitted to columnWidth in 1 lines at valueHeight
+                record bim text (the item at 0 in (entryFit's texts's values)) at entryAt's x and entryAt's y sized entryFit's height coloured 0, 0 and 0 on canvas
         free revisionList
+
+# Title block `shownBlock` drawn for sheet `sheetValue`: each item of the
+# definition in its order, the captions in the language of `catalogue`.
+# The rules are stroked before the heavy lines, so that these lie over them.
+function record bim title block definition {bim title block definition record:shownBlock} of sheet {bim sheet record:sheetValue} in {bim model record:modelValue} with {bim message catalogue record:catalogue} from {cad vector2:corner} at {a 64 bit floating-point number:perMillimetre} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set canvas's paperScale to perMillimetre
+        set stampFrame to the bim title block stamp of sheet sheetValue sized shownBlock's size
+        set left to stampFrame's low's x
+        set across to (stampFrame's high's x - left) / shownBlock's size's x
+        set base to stampFrame's low's y
+        set sheetId to sheetValue's id
+        set stacked to the bim stacked revisions of shownBlock
+        set listed to the minimum of (the bim revision count of sheet sheetId in modelValue) and (the bim revision rows shown)
+        set tableHeight to ((listed + 1) as a 64 bit floating-point number) * (the bim revision row height)
+        set outline to an empty list of a cad vector2
+        set rules to an empty list of a cad vector2
+        loop itemCursor from 0 to the length of (shownBlock's items's values):
+            set shownItem to the item at itemCursor in (shownBlock's items's values)
+            set itemLow to a cad vector2 with x (left + (shownItem's low's x * across)) and y (base + shownItem's low's y)
+            set itemHigh to a cad vector2 with x (left + ((shownItem's low's x + shownItem's span's x) * across)) and y ((base + shownItem's low's y) + shownItem's span's y)
+            if shownItem's kind = bim title block line item:
+                if shownItem's heavy:
+                    append bim paper line from itemLow to itemHigh on paper at corner scaled perMillimetre into outline
+                else:
+                    append bim paper line from itemLow to itemHigh on paper at corner scaled perMillimetre into rules
+            else if shownItem's kind = bim title block border item:
+                # The outline, raised over a revision table that stands on
+                # this border; its own top edge is then drawn as well.
+                set raised to itemHigh's y
+                if stacked >= 0:
+                    if (the absolute value of ((the item at stacked in (shownBlock's items's values))'s low's y - (shownItem's low's y + shownItem's span's y))) < 0.01:
+                        set raised to raised + tableHeight
+                append bim paper line from itemLow to (a cad vector2 with x itemHigh's x and y itemLow's y) on paper at corner scaled perMillimetre into outline
+                append bim paper line from (a cad vector2 with x itemHigh's x and y itemLow's y) to (a cad vector2 with x itemHigh's x and y raised) on paper at corner scaled perMillimetre into outline
+                append bim paper line from (a cad vector2 with x itemHigh's x and y raised) to (a cad vector2 with x itemLow's x and y raised) on paper at corner scaled perMillimetre into outline
+                append bim paper line from (a cad vector2 with x itemLow's x and y raised) to itemLow on paper at corner scaled perMillimetre into outline
+                append bim paper line from (a cad vector2 with x itemLow's x and y itemHigh's y) to itemHigh on paper at corner scaled perMillimetre into outline
+            else if shownItem's kind = bim title block cell item:
+                set shownText to the bim title block wording of shownItem's content in catalogue
+                if shownItem's parameter != bim title block fixed text:
+                    set shownText to the bim title block parameter shownItem's parameter of sheet sheetValue in modelValue with catalogue
+                record bim stamp cell (the bim title block wording of shownItem's caption in catalogue) saying shownText sized shownItem's textHeight aligned shownItem's alignment between itemLow and itemHigh on paper at corner scaled perMillimetre onto canvas
+            else if shownItem's kind = bim title block logo item:
+                # The type's picture through the item's corners: top left,
+                # top right, bottom right, bottom left.
+                if (the length of shownBlock's logo) > 0:
+                    set pictureCorners to a cad topology list of a cad vector2
+                    append (the bim sheet pixel of (a cad vector2 with x itemLow's x and y itemHigh's y) from corner at perMillimetre) to (pictureCorners's values)
+                    append (the bim sheet pixel of itemHigh from corner at perMillimetre) to (pictureCorners's values)
+                    append (the bim sheet pixel of (a cad vector2 with x itemHigh's x and y itemLow's y) from corner at perMillimetre) to (pictureCorners's values)
+                    append (the bim sheet pixel of itemLow from corner at perMillimetre) to (pictureCorners's values)
+                    append (@intrinsic("construct", a bim canvas image record, (the bim title block logo prefix) + shownBlock's logo, pictureCorners)) to (canvas's images's values)
+            else if shownItem's kind = bim title block revisions item:
+                record bim revision table of sheet sheetId in modelValue with catalogue at itemLow wide (shownItem's span's x * across) standing apart (itemCursor != stacked) ruling rules and outline on paper at corner scaled perMillimetre onto canvas
         record bim pen (bim thin pen) strokes rules coloured 0, 0 and 0 wide (the bim rule line width) on canvas
         record bim pen (bim frame pen) strokes outline coloured 0, 0 and 0 wide (the bim frame line width) on canvas
         free rules
         free outline
+
+# The title block of sheet `sheetValue`: the definition it uses (`the bim
+# title block definition of sheet`), its captions in the language of
+# `catalogue`.
+function record bim title block of sheet {bim sheet record:sheetValue} in {bim model record:modelValue} with {bim message catalogue record:catalogue} from {cad vector2:corner} at {a 64 bit floating-point number:perMillimetre} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        record bim title block definition (the bim title block definition of sheet sheetValue in modelValue) of sheet sheetValue in modelValue with catalogue from corner at perMillimetre on canvas
