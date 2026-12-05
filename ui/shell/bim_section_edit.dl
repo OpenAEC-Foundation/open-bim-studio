@@ -1,0 +1,991 @@
+# SPDX-License-Identifier: MPL-2.0
+# Working in a section: what the pointer does in the section panel beside
+# picking (`pick bim section element of` in `bim_app_parts.dl`) and the
+# shape handles: a selection box, levels and grids dragged, renamed and
+# placed there, and the double click on a view's mark in the plan that
+# opens that view. `main.dl` keeps one `bim section edit record` between
+# frames and calls these with the pointer's pixel.
+import ui/shell/bim_app_parts.dl
+
+# What a press in the section holds (`pressKind`): nothing.
+function bim section held nothing:
+    replacement:
+        0
+
+# The section's state between frames: the last press on a view's mark in
+# the plan (its time in microseconds and the view), what a press in the
+# section started (`pressKind`, of element `pressId`, at `pressPixel`, the
+# pointer now at `nowPixel`, `dragged` once it moved 4 pixels; `wasChosen`
+# when that element was selected before the press), the distance typed
+# while a level or grid is dragged, whether the Level tool waits for a
+# click in the section, and the plan direction a grid held slides along
+# (`slideUnit`: the section's line, or across an elevation).
+class:
+    patterns:
+        [a|] bim section edit record
+    members:
+        lastPlanAt as a 64 bit integer
+        lastPlanMark as a 64 bit integer
+        pressKind as an integer
+        pressId as a 64 bit integer
+        pressPixel as a cad vector2
+        nowPixel as a cad vector2
+        dragged as a boolean
+        wasChosen as a boolean
+        typed as a string
+        placingLevel as a boolean
+        slideUnit as a cad vector2
+
+function a new bim section edit:
+    execute:
+        set nowhere to a cad vector2 with x 0.0 and y 0.0
+        return @intrinsic("construct", a bim section edit record, 0 as a 64 bit integer, the bim refused id, bim section held nothing, the bim refused id, nowhere, nowhere, false, false, the string form of "", false, nowhere)
+
+# ---------------------------------------------------------------- the plan's marks
+
+# The section or elevation view whose mark in the plan holds `location`
+# (plan metres), as a click there selects it: an elevation's mark before a
+# section's line or head; the refused id when none does.
+function the bim view mark at {cad vector2:location} in {bim editor record:editor}:
+    execute:
+        set elevationId to the bim elevation mark at location in editor within editor's pickTolerance
+        if elevationId != the bim refused id:
+            return elevationId
+        return the bim section mark at location in editor within editor's pickTolerance
+
+# A press of the select tool in the plan at `location`, `pressedAt`
+# microseconds: the view to open when it is the second press on the same
+# view's mark within 400 ms (a double click, as in Revit), else the
+# refused id; `state` remembers the press.
+function the bim view opened by a plan press at {cad vector2:location} timed {a 64 bit integer:pressedAt} in {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set markId to the bim refused id
+        if editor's tool = bim select tool:
+            set markId to the bim view mark at location in editor
+        set doubled to ((markId != the bim refused id) and (markId = state's lastPlanMark)) and ((pressedAt - state's lastPlanAt) < (400000 as a 64 bit integer))
+        set state's lastPlanMark to markId
+        set state's lastPlanAt to pressedAt
+        if doubled:
+            # A third press starts afresh.
+            set state's lastPlanMark to the bim refused id
+            return markId
+        return the bim refused id
+
+# ---------------------------------------------------------------- the section's coordinates
+
+# The point of the section (metres along its line, height) under
+# `pointerPixel`.
+function the bim section spot under {cad vector2:pointerPixel} through {bim drawing transform record:transform}:
+    execute:
+        return a cad vector2 with x (transform's origin's x + ((pointerPixel's x - transform's centre's x) / transform's scale)) and y (transform's origin's y - ((pointerPixel's y - transform's centre's y) / transform's scale))
+
+# Where grid `gridValue` stands in the section: `along` its line, from
+# `foot` up to `head` (where the section draws its top); not valid when the
+# section does not cross it.
+class:
+    patterns:
+        [a|] bim section grid line record
+    members:
+        valid as a boolean
+        along as a 64 bit floating-point number
+        foot as a 64 bit floating-point number
+        head as a 64 bit floating-point number
+
+function the bim section line of grid {bim grid record:gridValue} for {bim editor record:editor}:
+    execute:
+        set gridCrossing to the bim crossing of grid gridValue for editor
+        set shownTop to the bim section top of grid gridValue under (the bim drawn heights of editor's documentValue's current)'s y in editor's documentValue's current
+        return @intrinsic("construct", a bim section grid line record, gridCrossing's valid, gridCrossing's along, gridValue's low, shownTop)
+
+# The centre of a grid's head in the section panel, above the pixel of its
+# top `topPixel`.
+function the bim section grid head above {cad vector2:topPixel}:
+    execute:
+        return a cad vector2 with x topPixel's x and y (topPixel's y - ((bim section grid head lift) * (bim grid screen head radius)))
+
+# ---------------------------------------------------------------- the selection box
+
+# The outline entry of element `elementId` in `outlines`, added (as kind
+# `kindCode`) when it has none yet; `lastSlot` is where the caller found
+# the element before, tried first.
+local function the bim section outline slot of {a 64 bit integer:elementId} picked as {integer:kindCode} from {integer:lastSlot} among {a pointer to a list:outlines}:
+    execute:
+        if (lastSlot >= 0) and (lastSlot < (the length of outlines)):
+            if (the item at lastSlot in outlines)'s id = elementId:
+                return lastSlot
+        loop slotCursor from 0 to the length of outlines:
+            if (the item at slotCursor in outlines)'s id = elementId:
+                return slotCursor
+        append (@intrinsic("construct", a bim selection outline record, kindCode, elementId, a cad topology list of a cad vector3, a cad topology list of a cad vector2)) to outlines
+        return (the length of outlines) - 1
+
+# What a selection box in the section tests, appended to `outlines`: every element the section
+# draws, with its drawn edges as pairs of points in the section's
+# coordinates (`flat`): the cut of a wall, floor or roof, an opening's
+# void, the edges seen beyond the cut (`projectedEdges`, each with its
+# element), every level's line and, where the section shows grids, every
+# grid it crosses.
+local function append bim section selection outlines of {bim editor record:editor} seeing {a pointer to a list:projectedEdges} fitted {bim section fit record:sectionFit} into {a pointer to a list:outlines}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set slotNow to -1
+        loop sourceCursor from 0 to the length of (editor's section's sources's values):
+            set cutPolygons to (the item at sourceCursor in (editor's section's sources's values))'s polygons's values
+            loop polygonCursor from 0 to the length of cutPolygons:
+                set cutPolygon to the item at polygonCursor in cutPolygons
+                set cutKind to the bim selection kind of cutPolygon's elementId in modelValue
+                set cornerCount to the length of (cutPolygon's points's values)
+                if (cutKind != bim nothing picked) and (cornerCount > 0):
+                    set slotNow to the bim section outline slot of cutPolygon's elementId picked as cutKind from slotNow among outlines
+                    set slotEdges to the item at slotNow in outlines
+                    loop corner from 0 to cornerCount:
+                        append (the item at corner in (cutPolygon's points's values)) to (slotEdges's flat's values)
+                        append (the item at (the remainder of (corner + 1) divided by cornerCount) in (cutPolygon's points's values)) to (slotEdges's flat's values)
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at openingCursor in (modelValue's openings's values)
+            set voidBox to the bim section box of opening openingValue for editor
+            if voidBox's valid:
+                set slotNow to the bim section outline slot of openingValue's id picked as (bim opening picked) from slotNow among outlines
+                set slotEdges to the item at slotNow in outlines
+                append voidBox's low to (slotEdges's flat's values)
+                append (a cad vector2 with x voidBox's high's x and y voidBox's low's y) to (slotEdges's flat's values)
+                append (a cad vector2 with x voidBox's high's x and y voidBox's low's y) to (slotEdges's flat's values)
+                append voidBox's high to (slotEdges's flat's values)
+                append voidBox's high to (slotEdges's flat's values)
+                append (a cad vector2 with x voidBox's low's x and y voidBox's high's y) to (slotEdges's flat's values)
+                append (a cad vector2 with x voidBox's low's x and y voidBox's high's y) to (slotEdges's flat's values)
+                append voidBox's low to (slotEdges's flat's values)
+        # The edges beyond the cut come grouped by element: the kind is
+        # found once for each run of one element's edges.
+        set seenId to the bim refused id
+        set seenKind to bim nothing picked
+        loop edgeCursor from 0 to the length of projectedEdges:
+            set seenEdge to the item at edgeCursor in projectedEdges
+            if seenEdge's elementId != seenId:
+                set seenId to seenEdge's elementId
+                set seenKind to the bim selection kind of seenId in modelValue
+            if seenKind != bim nothing picked:
+                set slotNow to the bim section outline slot of seenId picked as seenKind from slotNow among outlines
+                set slotEdges to the item at slotNow in outlines
+                append seenEdge's start to (slotEdges's flat's values)
+                append seenEdge's finish to (slotEdges's flat's values)
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set levelValue to the item at levelCursor in (modelValue's levels's values)
+            set levelEdges to a cad topology list of a cad vector2
+            append (a cad vector2 with x (sectionFit's low's x - 1.5) and y levelValue's elevation) to (levelEdges's values)
+            append (a cad vector2 with x (sectionFit's high's x + 1.5) and y levelValue's elevation) to (levelEdges's values)
+            append (@intrinsic("construct", a bim selection outline record, bim level picked, levelValue's id, a cad topology list of a cad vector3, levelEdges)) to outlines
+        if bim category bim grid category is visible in editor's sectionRules:
+            loop gridCursor from 0 to the length of (modelValue's grids's values):
+                set gridValue to the item at gridCursor in (modelValue's grids's values)
+                set gridLine to the bim section line of grid gridValue for editor
+                if gridLine's valid:
+                    set gridEdges to a cad topology list of a cad vector2
+                    append (a cad vector2 with x gridLine's along and y gridLine's foot) to (gridEdges's values)
+                    append (a cad vector2 with x gridLine's along and y gridLine's head) to (gridEdges's values)
+                    append (@intrinsic("construct", a bim selection outline record, bim grid picked, gridValue's id, a cad topology list of a cad vector3, gridEdges)) to outlines
+
+# Selects by a box dragged in the section panel from `cornerPixel` to
+# `oppositePixel`, as the plan's box does (`select bim editor in box`):
+# dragged to the right a window, which takes what the section draws wholly
+# inside it, to the left a crossing, which also takes what it touches;
+# levels and grids are taken as elements are. With `editor's extending`
+# the box toggles. Returns how many elements it took.
+function select bim section box from {cad vector2:cornerPixel} to {cad vector2:oppositePixel} seeing {a pointer to a list:projectedEdges} in {bim screen layout record:layout} for {bim editor record:editor}:
+    execute:
+        set sectionFit to the bim section fit of editor in layout
+        if sectionFit's valid = false:
+            return 0
+        set boxOutlines to an empty list of a bim selection outline record
+        append bim section selection outlines of editor seeing projectedEdges fitted sectionFit into boxOutlines
+        set boxCorner to the bim section spot under cornerPixel through sectionFit's transform
+        set boxOpposite to the bim section spot under oppositePixel through sectionFit's transform
+        set taken to select bim editor in box from boxCorner to boxOpposite among boxOutlines in (the address of editor)
+        free boxOutlines
+        return taken
+
+# ---------------------------------------------------------------- levels
+
+# The level next below (`upward` false) or above level `levelId` by
+# elevation: its position among the levels, or -1.
+local function the bim section neighbour of level {a 64 bit integer:levelId} going up {boolean:upward} in {bim model record:modelValue}:
+    execute:
+        set ownFound to the bim level index of levelId in modelValue
+        if ownFound's valid = false:
+            return -1
+        set ownElevation to (the item at ownFound's position in (modelValue's levels's values))'s elevation
+        set nearestPosition to -1
+        set nearestGap to 1.0 / 0.0
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set otherLevel to the item at levelCursor in (modelValue's levels's values)
+            set gap to ownElevation - otherLevel's elevation
+            if upward:
+                set gap to otherLevel's elevation - ownElevation
+            if ((otherLevel's id != levelId) and (gap > 0.0)) and (gap < nearestGap):
+                set nearestGap to gap
+                set nearestPosition to levelCursor
+        return nearestPosition
+
+# Level `levelId` moves to elevation `wantedHeight`, as one edit: it stays
+# between the level below and the level above (10 mm clear of each); where
+# the storey below reached up to it, or its own storey up to the level
+# above, that storey height follows, and so does what is held at the level
+# (`set bim level`: walls and columns whose top it holds, what stands on
+# it). True when it moved.
+function move bim section level {a 64 bit integer:levelId} to height {a 64 bit floating-point number:wantedHeight} for {bim editor record:editor}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set ownFound to the bim level index of levelId in modelValue
+        if ownFound's valid = false:
+            return false
+        set ownLevel to the item at ownFound's position in (modelValue's levels's values)
+        if (the absolute value of (wantedHeight - ownLevel's elevation)) < 1e-9:
+            return false
+        set lowerPosition to the bim section neighbour of level levelId going up false in modelValue
+        set upperPosition to the bim section neighbour of level levelId going up true in modelValue
+        set ownStorey to ownLevel's height
+        set lowerId to the bim refused id
+        set lowerElevation to 0.0
+        set lowerFollows to false
+        if lowerPosition >= 0:
+            set lowerLevel to the item at lowerPosition in (modelValue's levels's values)
+            if wantedHeight < (lowerLevel's elevation + 0.01):
+                set editor's message to ((the string form of "Level ") + ownLevel's name) + ((the string form of " stays above level ") + lowerLevel's name)
+                return false
+            set lowerId to lowerLevel's id
+            set lowerElevation to lowerLevel's elevation
+            set lowerFollows to (the absolute value of ((lowerLevel's elevation + lowerLevel's height) - ownLevel's elevation)) < 1e-6
+        if upperPosition >= 0:
+            set upperLevel to the item at upperPosition in (modelValue's levels's values)
+            if wantedHeight > (upperLevel's elevation - 0.01):
+                set editor's message to ((the string form of "Level ") + ownLevel's name) + ((the string form of " stays below level ") + upperLevel's name)
+                return false
+            if (the absolute value of ((ownLevel's elevation + ownLevel's height) - upperLevel's elevation)) < 1e-6:
+                set ownStorey to upperLevel's elevation - wantedHeight
+        set target to the address of (editor's documentValue's current)
+        begin bim transaction in (the address of (editor's documentValue))
+        set levelMoved to set bim level levelId at wantedHeight with height ownStorey in target
+        if levelMoved and lowerFollows:
+            ignore (set bim level lowerId at lowerElevation with height (wantedHeight - lowerElevation) in target)
+        if levelMoved:
+            refresh bim shared grid heights in target
+            commit bim transaction in (the address of (editor's documentValue))
+            set editor's message to ((the string form of "Level ") + ownLevel's name) + ((the string form of " moved to ") + (the bim length wantedHeight in units editor's lengthUnit))
+        else:
+            roll back bim transaction in (the address of (editor's documentValue))
+        return levelMoved
+
+# The Level tool's click in the section: a new level at `wantedHeight`,
+# named "Level N", with its plan view, as one edit. Its storey reaches up
+# to the level above (else it is as high as the storey below, or 3 m), and
+# the storey below, where it reached up to the level above or was the top
+# one, now reaches up to it. The level is selected; the storey shown in
+# the plan stays. The new level's id, or the refused id when a level lies
+# within 10 mm of that height.
+function place bim section level at height {a 64 bit floating-point number:wantedHeight} for {bim editor record:editor}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set lowerId to the bim refused id
+        set lowerElevation to 0.0
+        set lowerStorey to 0.0
+        set lowerGap to 1.0 / 0.0
+        set upperFound to false
+        set upperElevation to 0.0
+        set upperGap to 1.0 / 0.0
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set otherLevel to the item at levelCursor in (modelValue's levels's values)
+            set gap to wantedHeight - otherLevel's elevation
+            if (the absolute value of gap) < 0.01:
+                set editor's message to ((the string form of "Level: level ") + otherLevel's name) + (the string form of " lies at that height")
+                return the bim refused id
+            if (gap > 0.0) and (gap < lowerGap):
+                set lowerGap to gap
+                set lowerId to otherLevel's id
+                set lowerElevation to otherLevel's elevation
+                set lowerStorey to otherLevel's height
+            if (gap < 0.0) and ((0.0 - gap) < upperGap):
+                set upperGap to 0.0 - gap
+                set upperFound to true
+                set upperElevation to otherLevel's elevation
+        set freshStorey to 3.0
+        if upperFound:
+            set freshStorey to upperElevation - wantedHeight
+        else if lowerId != the bim refused id:
+            set freshStorey to lowerStorey
+        set lowerFollows to false
+        if lowerId != the bim refused id:
+            set lowerFollows to upperFound = false
+            if upperFound:
+                set lowerFollows to (the absolute value of ((lowerElevation + lowerStorey) - upperElevation)) < 1e-6
+        set freshNumber to (the length of (modelValue's levels's values)) + 1
+        set freshName to (the string form of "Level ") + (the string form of freshNumber)
+        set nameTaken to true
+        loop while nameTaken:
+            set nameTaken to false
+            loop levelCursor from 0 to the length of (modelValue's levels's values):
+                if (the item at levelCursor in (modelValue's levels's values))'s name = freshName:
+                    set nameTaken to true
+            if nameTaken:
+                set freshNumber to freshNumber + 1
+                set freshName to (the string form of "Level ") + (the string form of freshNumber)
+        set target to the address of (editor's documentValue's current)
+        begin bim transaction in (the address of (editor's documentValue))
+        set freshId to add bim level named freshName at wantedHeight with height freshStorey to target
+        if freshId = the bim refused id:
+            roll back bim transaction in (the address of (editor's documentValue))
+            set editor's message to the string form of "Level could not be added"
+            return the bim refused id
+        if lowerFollows:
+            ignore (set bim level lowerId at lowerElevation with height (wantedHeight - lowerElevation) in target)
+        ignore (add bim view of kind bim plan view named freshName on freshId to target)
+        refresh bim shared grid heights in target
+        commit bim transaction in (the address of (editor's documentValue))
+        select bim editor bim level picked numbered freshId in (the address of editor)
+        set editor's viewsDirty to true
+        set editor's message to (freshName + (the string form of " added at ")) + ((the bim length wantedHeight in units editor's lengthUnit) + (the string form of ": click its name to rename it"))
+        return freshId
+
+# ---------------------------------------------------------------- grids
+
+# Grid `gridId` slides `shiftLength` metres along the plan direction
+# `slideUnit` (the section's line, to the right in the section when
+# positive), as one edit: its line moves sideways in the plan, keeping its
+# direction and length. True when it moved.
+function slide bim section grid {a 64 bit integer:gridId} along {cad vector2:slideUnit} by {a 64 bit floating-point number:shiftLength} for {bim editor record:editor}:
+    execute:
+        set gridFound to the bim grid index of gridId in editor's documentValue's current
+        if (gridFound's valid = false) or ((the absolute value of shiftLength) < 1e-9):
+            return false
+        set gridValue to the item at gridFound's position in (editor's documentValue's current's grids's values)
+        set stepX to slideUnit's x * shiftLength
+        set stepY to slideUnit's y * shiftLength
+        set target to the address of (editor's documentValue's current)
+        begin bim transaction in (the address of (editor's documentValue))
+        set gridMoved to move bim grid gridId to (a cad vector2 with x (gridValue's start's x + stepX) and y (gridValue's start's y + stepY)) and (a cad vector2 with x (gridValue's finish's x + stepX) and y (gridValue's finish's y + stepY)) in target
+        if gridMoved:
+            commit bim transaction in (the address of (editor's documentValue))
+            set editor's message to ((the string form of "Grid ") + gridValue's name) + ((the string form of " moved ") + (the bim length (the absolute value of shiftLength) in units editor's lengthUnit))
+        else:
+            roll back bim transaction in (the address of (editor's documentValue))
+        return gridMoved
+
+# Grid `gridId` reaches up to `wantedHeight` (`atTop`) or down to it, as
+# one edit; its height is then its own, no longer the common one. True
+# when it changed.
+function stretch bim section grid {a 64 bit integer:gridId} at top {boolean:atTop} to height {a 64 bit floating-point number:wantedHeight} for {bim editor record:editor}:
+    execute:
+        set gridFound to the bim grid index of gridId in editor's documentValue's current
+        if gridFound's valid = false:
+            return false
+        set gridValue to the item at gridFound's position in (editor's documentValue's current's grids's values)
+        set freshLow to gridValue's low
+        set freshHigh to gridValue's high
+        if atTop:
+            set freshHigh to wantedHeight
+        else:
+            set freshLow to wantedHeight
+        set target to the address of (editor's documentValue's current)
+        begin bim transaction in (the address of (editor's documentValue))
+        set changed to set bim grid gridId height from freshLow to freshHigh sharing common false in target
+        if changed:
+            commit bim transaction in (the address of (editor's documentValue))
+            set editor's message to ((the string form of "Grid ") + gridValue's name) + ((the string form of ": from ") + ((the bim length freshLow in units editor's lengthUnit) + ((the string form of " to ") + (the bim length freshHigh in units editor's lengthUnit))))
+        else:
+            roll back bim transaction in (the address of (editor's documentValue))
+            set editor's message to ((the string form of "Grid ") + gridValue's name) + (the string form of ": its top stays above its foot")
+        return changed
+
+# ---------------------------------------------------------------- the pointer
+
+# What a press in the section started.
+function bim section held box:
+    replacement:
+        1
+function bim section held level:
+    replacement:
+        2
+function bim section held grid line:
+    replacement:
+        3
+function bim section held grid head:
+    replacement:
+        4
+function bim section held grid foot:
+    replacement:
+        5
+
+# The Level command of the ribbon.
+function bim section level command:
+    replacement:
+        2194
+
+# The distance typed while a level or grid is dragged, in metres; 0.0 when
+# none is typed.
+local function the bim section typed length of {bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if (the length of state's typed) = 0:
+            return 0.0
+        return (the bim numeric value of state's typed) * (the bim metres per editor's lengthUnit)
+
+# Where the level being dragged lands: the typed distance above or below
+# where it lay (the way it is dragged), else the height under the pointer:
+# on the top or underside of an element the section cuts within 8 pixels,
+# else to 10 mm.
+function the bim section level height dragged in {bim section edit record:state} through {bim drawing transform record:transform} for {bim editor record:editor}:
+    execute:
+        set draggedFound to the bim level index of state's pressId in editor's documentValue's current
+        if draggedFound's valid = false:
+            return 0.0
+        set restHeight to (the item at draggedFound's position in (editor's documentValue's current's levels's values))'s elevation
+        set typedLength to the bim section typed length of state for editor
+        if (the length of state's typed) > 0:
+            if state's nowPixel's y > state's pressPixel's y:
+                return restHeight - typedLength
+            return restHeight + typedLength
+        # The line follows the pointer by as much as it moved since the
+        # press, wherever within its reach the line was pressed.
+        set lineRow to ((the bim pixel of (a cad vector2 with x 0.0 and y restHeight) through transform)'s y + state's nowPixel's y) - state's pressPixel's y
+        set landing to the bim section snap at lineRow through transform for editor leaving out state's pressId
+        if landing's levelId != the bim refused id:
+            set exactSpot to the bim section spot under (a cad vector2 with x 0.0 and y lineRow) through transform
+            return (the floor of ((exactSpot's y * 100.0) + 0.5)) / 100.0
+        return landing's height
+
+# How far the grid being dragged slides along the section: the typed
+# distance (to the left when dragged left), else the pointer's way to 10 mm.
+function the bim section grid shift dragged in {bim section edit record:state} through {bim drawing transform record:transform} for {bim editor record:editor}:
+    execute:
+        set typedLength to the bim section typed length of state for editor
+        if (the length of state's typed) > 0:
+            if state's nowPixel's x < state's pressPixel's x:
+                return 0.0 - typedLength
+            return typedLength
+        set exactShift to (state's nowPixel's x - state's pressPixel's x) / transform's scale
+        return (the floor of ((exactShift * 100.0) + 0.5)) / 100.0
+
+# A press in the section panel at `pointerPixel`. With the Level tool
+# waiting it places a level at the height there. Else it picks what lies
+# there (`pick bim section element of`; with `toggleHeld`, Shift or Ctrl,
+# it toggles it in the selection), and remembers in `state` what a drag
+# from here does: a level's line moves the level, a grid's line slides the
+# grid, its head slides it or raises its top, its foot moves its lower
+# end, and where nothing lies the select tool drags a selection box.
+function press bim section pointer at {cad vector2:pointerPixel} in {bim screen layout record:layout} toggling {boolean:toggleHeld} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set state's pressKind to bim section held nothing
+        set state's pressId to the bim refused id
+        set state's pressPixel to pointerPixel
+        set state's nowPixel to pointerPixel
+        set state's dragged to false
+        set state's wasChosen to false
+        set state's typed to the string form of ""
+        set sectionFit to the bim section fit of editor in layout
+        set lineRun to the cad distance from editor's sectionFirst to editor's sectionSecond
+        if (sectionFit's valid = false) or (lineRun <= 1e-9):
+            return nothing
+        set state's slideUnit to a cad vector2 with x ((editor's sectionSecond's x - editor's sectionFirst's x) / lineRun) and y ((editor's sectionSecond's y - editor's sectionFirst's y) / lineRun)
+        if state's placingLevel:
+            set state's placingLevel to false
+            set placedSnap to the bim section snap at pointerPixel's y through sectionFit's transform for editor leaving out (the bim refused id)
+            ignore (place bim section level at height placedSnap's height for editor)
+            return nothing
+        # The ends of the grid selected already come before what lies
+        # there: its foot stands on a level's line.
+        if (editor's selectionKind = bim grid picked) and (toggleHeld = false):
+            set heldFound to the bim grid index of editor's selectionId in editor's documentValue's current
+            if heldFound's valid:
+                set heldLine to the bim section line of grid (the item at heldFound's position in (editor's documentValue's current's grids's values)) for editor
+                set heldTop to the bim pixel of (a cad vector2 with x heldLine's along and y heldLine's head) through sectionFit's transform
+                set heldFoot to the bim pixel of (a cad vector2 with x heldLine's along and y heldLine's foot) through sectionFit's transform
+                set onHead to (the cad distance from pointerPixel to (the bim section grid head above heldTop)) <= 12.0
+                set onFoot to (the cad distance from pointerPixel to heldFoot) <= 8.0
+                if heldLine's valid and (onHead or onFoot):
+                    set state's pressKind to bim section held grid foot
+                    if onHead:
+                        set state's pressKind to bim section held grid head
+                    set state's pressId to editor's selectionId
+                    set state's wasChosen to true
+                    return nothing
+        set kindBefore to editor's selectionKind
+        set chosenBefore to editor's selectionId
+        set editor's extending to toggleHeld
+        pick bim section element of editor at pointerPixel in layout
+        set editor's extending to false
+        # A label clicked: its text is being typed.
+        if editor's propertyCode >= 0:
+            return nothing
+        if toggleHeld:
+            if editor's tool = bim select tool:
+                set state's pressKind to bim section held box
+            return nothing
+        if editor's selectionKind = bim level picked:
+            set state's pressKind to bim section held level
+            set state's pressId to editor's selectionId
+            set state's wasChosen to (kindBefore = bim level picked) and (chosenBefore = editor's selectionId)
+        else if editor's selectionKind = bim grid picked:
+            set state's pressKind to bim section held grid line
+            set state's pressId to editor's selectionId
+            set state's wasChosen to (kindBefore = bim grid picked) and (chosenBefore = editor's selectionId)
+            set gridFound to the bim grid index of editor's selectionId in editor's documentValue's current
+            if gridFound's valid:
+                set gridLine to the bim section line of grid (the item at gridFound's position in (editor's documentValue's current's grids's values)) for editor
+                set topPixel to the bim pixel of (a cad vector2 with x gridLine's along and y gridLine's head) through sectionFit's transform
+                set footPixel to the bim pixel of (a cad vector2 with x gridLine's along and y gridLine's foot) through sectionFit's transform
+                if (the cad distance from pointerPixel to (the bim section grid head above topPixel)) <= 12.0:
+                    set state's pressKind to bim section held grid head
+                else if (the cad distance from pointerPixel to footPixel) <= 8.0:
+                    set state's pressKind to bim section held grid foot
+        else if (editor's selectionKind = bim nothing picked) and (editor's tool = bim select tool):
+            set state's pressKind to bim section held box
+
+# The pointer moved to `pointerPixel` with the button held: past 4 pixels
+# from the press it is a drag.
+function drag bim section pointer to {cad vector2:pointerPixel} with {a pointer to a bim section edit record:state}:
+    execute:
+        set state's nowPixel to pointerPixel
+        if (the cad distance from pointerPixel to state's pressPixel) > 4.0:
+            set state's dragged to true
+
+# Ends what the press in the section started, the pointer at `state's
+# nowPixel`: the level or grid dragged (or with a distance typed) moves,
+# the box selects (toggling with `toggleHeld`), and a click on the head of
+# a grid that was selected already opens its name to type, as in the plan.
+function release bim section pointer in {bim screen layout record:layout} toggling {boolean:toggleHeld} seeing {a pointer to a list:projectedEdges} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set endedKind to state's pressKind
+        # What a press in an elevation holds ends there.
+        if endedKind > bim section held grid foot:
+            return nothing
+        set state's pressKind to bim section held nothing
+        set sectionFit to the bim section fit of editor in layout
+        if (endedKind = bim section held nothing) or (sectionFit's valid = false):
+            return nothing
+        set underWay to (state's dragged) or ((the length of state's typed) > 0)
+        if endedKind = bim section held box:
+            if state's dragged:
+                set editor's extending to toggleHeld
+                ignore (select bim section box from state's pressPixel to state's nowPixel seeing projectedEdges in layout for editor)
+                set editor's extending to false
+        if (endedKind = bim section held level) and underWay:
+            ignore (move bim section level state's pressId to height (the bim section level height dragged in (@intrinsic("dereference", state)) through sectionFit's transform for editor) for editor)
+        if (endedKind = bim section held grid line) and underWay:
+            ignore (slide bim section grid state's pressId along state's slideUnit by (the bim section grid shift dragged in (@intrinsic("dereference", state)) through sectionFit's transform for editor) for editor)
+        if endedKind = bim section held grid head:
+            set acrossWay to the absolute value of (state's nowPixel's x - state's pressPixel's x)
+            set upWay to the absolute value of (state's nowPixel's y - state's pressPixel's y)
+            if state's dragged = false:
+                if state's wasChosen:
+                    start bim editor grid head edit of state's pressId at finish false in (the address of editor)
+            else if upWay >= acrossWay:
+                # The head stands above the top: the top follows it.
+                set headLanding to the bim section snap at (state's nowPixel's y + ((bim section grid head lift) * (bim grid screen head radius))) through sectionFit's transform for editor leaving out (the bim refused id)
+                ignore (stretch bim section grid state's pressId at top true to height headLanding's height for editor)
+            else:
+                ignore (slide bim section grid state's pressId along state's slideUnit by (the bim section grid shift dragged in (@intrinsic("dereference", state)) through sectionFit's transform for editor) for editor)
+        if (endedKind = bim section held grid foot) and state's dragged:
+            set footLanding to the bim section snap at state's nowPixel's y through sectionFit's transform for editor leaving out (the bim refused id)
+            ignore (stretch bim section grid state's pressId at top false to height footLanding's height for editor)
+        set state's typed to the string form of ""
+
+# A key or command `code` while the section shows (`sectionShown`): true
+# when the section took it. The Level command waits for a click in the
+# section (pressed again, or with no section shown, it adds a level above
+# the highest as before; Esc cancels). While a level or grid is dragged,
+# figures and the point type the distance it moves, Backspace takes one
+# back, Enter moves it by that distance at once and Esc lets it lie.
+function take bim section key {integer:code} shown {boolean:sectionShown} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if code = bim section level command:
+            if sectionShown and (state's placingLevel = false):
+                set state's placingLevel to true
+                set editor's tool to bim select tool
+                set editor's message to the string form of "Level: click its height in the section (Level again adds one above the highest; Esc cancels)"
+                return true
+            set state's placingLevel to false
+            return false
+        if state's placingLevel and (code = 256):
+            set state's placingLevel to false
+            set editor's message to the string form of "Level: cancelled"
+            return true
+        set dragsDatum to ((state's pressKind = bim section held level) or (state's pressKind = bim section held grid line)) or (state's pressKind > bim section held grid foot)
+        if dragsDatum = false:
+            return false
+        if code = 256:
+            set state's pressKind to bim section held nothing
+            set state's typed to the string form of ""
+            set editor's message to the string form of "Cancelled"
+            return true
+        set typedFigure to -1
+        if (code >= 48) and (code <= 57):
+            set typedFigure to code - 48
+        if (code >= 320) and (code <= 329):
+            set typedFigure to code - 320
+        set typedBefore to the length of state's typed
+        if typedFigure >= 0:
+            set state's typed to state's typed + (the string form of typedFigure)
+        else if (code = 46) or (code = 330):
+            set state's typed to state's typed + (the string form of ".")
+        else if code = 259:
+            if typedBefore > 0:
+                set state's typed to the substring of state's typed from 0 spanning (typedBefore - 1) bytes
+        else if (code = 257) or (code = 335):
+            if typedBefore > 0:
+                set unitTransform to @intrinsic("construct", a bim drawing transform record, (a cad vector2 with x 0.0 and y 0.0), (a cad vector2 with x 0.0 and y 0.0), 1.0)
+                if (state's pressKind = bim section held level) or (state's pressKind = bim section held elevation level):
+                    ignore (move bim section level state's pressId to height (the bim section level height dragged in (@intrinsic("dereference", state)) through unitTransform for editor) for editor)
+                else:
+                    ignore (slide bim section grid state's pressId along state's slideUnit by (the bim section grid shift dragged in (@intrinsic("dereference", state)) through unitTransform for editor) for editor)
+                set state's pressKind to bim section held nothing
+                set state's typed to the string form of ""
+            return true
+        else:
+            return false
+        set editor's message to ((the string form of "Move by ") + state's typed) + (((the string form of " ") + (the bim name of unit editor's lengthUnit)) + (the string form of " (Enter or release applies, Esc cancels)"))
+        return true
+
+# ---------------------------------------------------------------- drawing
+
+# A dashed line in the selection colour across the section panel at pixel
+# row `rowY`, or upright at pixel column `columnX` when `upright`.
+local function add bim section guide at {a 64 bit floating-point number:guideAt} upright {boolean:standing} in {bim screen layout record:layout} in {graphics frame:frame}:
+    execute:
+        if standing:
+            set dashAt to layout's top + 4.0
+            loop while dashAt < (layout's bottom - 4.0):
+                add bim stroke from (a cad vector2 with x guideAt and y dashAt) to (a cad vector2 with x guideAt and y (dashAt + 8.0)) wide 1.0 in frame
+                set dashAt to dashAt + 13.0
+        else:
+            set dashAt to layout's planRight + 4.0
+            loop while dashAt < (layout's width - 4.0):
+                add bim stroke from (a cad vector2 with x dashAt and y guideAt) to (a cad vector2 with x (dashAt + 8.0) and y guideAt) wide 1.0 in frame
+                set dashAt to dashAt + 13.0
+
+# The field a level's name or elevation, or a grid's name, is typed in on
+# the section: white in a blue frame, its left edge at `fieldLeft` (or,
+# `centred`, its middle), its middle row at `fieldMiddle`.
+local function draw bim section field of {bim editor record:editor} at {a 64 bit floating-point number:fieldLeft} and {a 64 bit floating-point number:fieldMiddle} centred {boolean:middled} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        set typedWidth to the bim text width of editor's propertyText in typeface
+        set fieldWidth to the maximum of (typedWidth + 12.0) and 28.0
+        if middled = false:
+            # Wide enough to cover the label it stands on.
+            set fieldWidth to the maximum of fieldWidth and 120.0
+        set leftEdge to fieldLeft
+        if middled:
+            set leftEdge to fieldLeft - (fieldWidth * 0.5)
+        set topEdge to fieldMiddle - 10.0
+        draw a rectangle at x (leftEdge - 1.0) and y (topEdge - 1.0) with width (fieldWidth + 2.0) and height 22.0 in color red 6, green 150 and blue 215 in frame
+        draw a rectangle at x leftEdge and y topEdge with width fieldWidth and height 20.0 in color red 255, green 255 and blue 255 in frame
+        draw bim text editor's propertyText at (leftEdge + 6.0) and (fieldMiddle + 5.0) with typeface coloured 20, 24 and 34 in frame
+        set caretWidth to the bim text width of (the substring of editor's propertyText from 0 spanning (the bim property caret of editor) bytes) in typeface
+        draw a rectangle at x ((leftEdge + 6.0) + caretWidth) and y (topEdge + 3.0) with width 2.0 and height 14.0 in color red 6, green 150 and blue 215 in frame
+
+# What working in the section shows over it (`draw bim section of` drew
+# the section): every element of a selection of several in the selection
+# colour (its cut filled, its edges beyond the cut, a level's or grid's
+# line), the handles at the top and foot of the selected grid, the box
+# being dragged, a dashed line where the level or grid dragged lands with
+# its height or its way, the level the Level tool would place under the
+# pointer `pointerPixel`, and the field over a label being typed.
+function draw bim section edit of {bim editor record:editor} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} with {bim section edit record:state} at {cad vector2:pointerPixel} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        set sectionFit to the bim section fit of editor in layout
+        if sectionFit's valid = false:
+            return nothing
+        set transform to sectionFit's transform
+        set modelValue to editor's documentValue's current
+        set memberIds to the bim selection members of editor
+        if (the length of memberIds) > 1:
+            set filledPixels to an empty list of a cad vector2
+            start triangles in frame
+            use vertex color red 0, green 120 and blue 215 in frame
+            loop memberCursor from 0 to the length of memberIds:
+                set memberId to the item at memberCursor in memberIds
+                loop sourceCursor from 0 to the length of (editor's section's sources's values):
+                    set cutSource to the item at sourceCursor in (editor's section's sources's values)
+                    if cutSource's id = memberId:
+                        set rings to an empty list of the type of (an empty list of a cad vector2)
+                        loop polygonCursor from 0 to the length of (cutSource's polygons's values):
+                            append ((the item at polygonCursor in (cutSource's polygons's values))'s points's values) to rings
+                        append bim fill of rings through transform to filledPixels
+                        free rings
+                set memberLevel to the bim level index of memberId in modelValue
+                if memberLevel's valid:
+                    set memberElevation to (the item at memberLevel's position in (modelValue's levels's values))'s elevation
+                    add bim stroke from (the bim pixel of (a cad vector2 with x (sectionFit's low's x - 1.5) and y memberElevation) through transform) to (the bim pixel of (a cad vector2 with x (sectionFit's high's x + 1.5) and y memberElevation) through transform) wide 2.5 in frame
+                set memberGrid to the bim grid index of memberId in modelValue
+                if memberGrid's valid:
+                    set memberLine to the bim section line of grid (the item at memberGrid's position in (modelValue's grids's values)) for editor
+                    if memberLine's valid:
+                        add bim stroke from (the bim pixel of (a cad vector2 with x memberLine's along and y memberLine's head) through transform) to (the bim pixel of (a cad vector2 with x memberLine's along and y memberLine's foot) through transform) wide 2.5 in frame
+            loop edgeCursor from 0 to the length of projectedEdges:
+                set seenEdge to the item at edgeCursor in projectedEdges
+                set seenChosen to false
+                loop memberCursor from 0 to the length of memberIds:
+                    if (the item at memberCursor in memberIds) = seenEdge's elementId:
+                        set seenChosen to true
+                if seenChosen:
+                    add bim stroke from (the bim pixel of seenEdge's start through transform) to (the bim pixel of seenEdge's finish through transform) wide 2.0 in frame
+            finish triangles in frame
+            draw bim triangles filledPixels coloured 70, 130 and 220 in frame
+            free filledPixels
+        free memberIds
+        # The selected grid's ends: a handle at its top and at its foot.
+        start triangles in frame
+        if editor's selectionKind = bim grid picked:
+            set chosenGrid to the bim grid index of editor's selectionId in modelValue
+            if chosenGrid's valid:
+                set chosenLine to the bim section line of grid (the item at chosenGrid's position in (modelValue's grids's values)) for editor
+                if chosenLine's valid:
+                    loop endCursor from 0 to 2:
+                        set endHeight to chosenLine's foot
+                        if endCursor = 1:
+                            set endHeight to chosenLine's head
+                        set endPixel to the bim pixel of (a cad vector2 with x chosenLine's along and y endHeight) through transform
+                        use vertex color red 255, green 255 and blue 255 in frame
+                        add bim square at endPixel sized 10.0 in frame
+                        use vertex color red 0, green 120 and blue 215 in frame
+                        add bim square at endPixel sized 7.0 in frame
+        use vertex color red 0, green 120 and blue 215 in frame
+        set guideText to the string form of ""
+        set guideRow to 0.0
+        set acrossWay to the absolute value of (state's nowPixel's x - state's pressPixel's x)
+        set upWay to the absolute value of (state's nowPixel's y - state's pressPixel's y)
+        set underWay to (state's dragged) or ((the length of state's typed) > 0)
+        set slidingGrid to (state's pressKind = bim section held grid line) or ((state's pressKind = bim section held grid head) and (acrossWay > upWay))
+        if (state's pressKind = bim section held level) and underWay:
+            set landingHeight to the bim section level height dragged in state through transform for editor
+            set guideRow to (the bim pixel of (a cad vector2 with x 0.0 and y landingHeight) through transform)'s y
+            add bim section guide at guideRow upright false in layout in frame
+            set guideText to the bim length landingHeight in units editor's lengthUnit
+        else if slidingGrid and underWay:
+            set shiftLength to the bim section grid shift dragged in state through transform for editor
+            add bim section guide at (state's pressPixel's x + (shiftLength * transform's scale)) upright true in layout in frame
+            set guideRow to state's nowPixel's y
+            set guideText to the bim length shiftLength in units editor's lengthUnit
+        else if ((state's pressKind = bim section held grid head) or (state's pressKind = bim section held grid foot)) and state's dragged:
+            set endRow to state's nowPixel's y
+            if state's pressKind = bim section held grid head:
+                set endRow to endRow + ((bim section grid head lift) * (bim grid screen head radius))
+            set endLanding to the bim section snap at endRow through transform for editor leaving out (the bim refused id)
+            set guideRow to (the bim pixel of (a cad vector2 with x 0.0 and y endLanding's height) through transform)'s y
+            add bim section guide at guideRow upright false in layout in frame
+            set guideText to the bim length endLanding's height in units editor's lengthUnit
+        else if state's placingLevel:
+            set placedLanding to the bim section snap at pointerPixel's y through transform for editor leaving out (the bim refused id)
+            set guideRow to (the bim pixel of (a cad vector2 with x 0.0 and y placedLanding's height) through transform)'s y
+            add bim section guide at guideRow upright false in layout in frame
+            set guideText to (the string form of "New level at ") + (the bim length placedLanding's height in units editor's lengthUnit)
+        finish triangles in frame
+        if (the length of guideText) > 0:
+            draw bim label guideText ending at (layout's width - 16.0) and (guideRow - 6.0) using typeface in frame
+        if (state's pressKind = bim section held box) and state's dragged:
+            draw bim selection box from state's pressPixel to state's nowPixel in frame
+        # The label being typed: a level's name or elevation beside its
+        # head, a grid's name on its head.
+        if editor's selectionKind = bim level picked:
+            set typedLevel to the bim level index of editor's selectionId in modelValue
+            if typedLevel's valid and ((editor's propertyCode = bim level name property) or (editor's propertyCode = bim level elevation property)):
+                set labelSpot to the bim pixel of (a cad vector2 with x (sectionFit's high's x + 1.5) and y (the item at typedLevel's position in (modelValue's levels's values))'s elevation) through transform
+                if editor's propertyCode = bim level name property:
+                    draw bim section field of editor at (labelSpot's x + 14.0) and (labelSpot's y - 14.0) centred false using typeface in frame
+                else:
+                    draw bim section field of editor at (labelSpot's x + 14.0) and (labelSpot's y + 8.0) centred false using typeface in frame
+        if bim editor edits a grid head editor:
+            set typedGrid to the bim grid index of editor's selectionId in modelValue
+            if typedGrid's valid:
+                set typedLine to the bim section line of grid (the item at typedGrid's position in (modelValue's grids's values)) for editor
+                if typedLine's valid:
+                    set headSpot to the bim section grid head above (the bim pixel of (a cad vector2 with x typedLine's along and y typedLine's head) through transform)
+                    draw bim section field of editor at headSpot's x and headSpot's y centred true using typeface in frame
+
+# ---------------------------------------------------------------- elevations
+
+# An elevation is the 3D view held level toward one side of the building
+# (`elevationLocked` in `main.dl`): heights run up the screen and the plan
+# runs across it, so a level's outline is a level line and a grid that
+# runs away from the viewer is a point with its head. A press there holds
+# a level or such a grid as a press in a section does.
+function bim section held elevation level:
+    replacement:
+        6
+function bim section held elevation grid:
+    replacement:
+        7
+
+# How an elevation's camera draws: `scale` pixels to the metre and
+# `rightward`, the plan's direction that runs to the right on screen;
+# scale 0.0 when the camera does not look level.
+class:
+    patterns:
+        [a|] bim elevation frame record
+    members:
+        scale as a 64 bit floating-point number
+        rightward as a cad vector2
+
+function the bim elevation frame in {bim screen layout record:layout} with {bim camera record:camera}:
+    execute:
+        set basePixel to the bim view point (0.0) (0.0) (0.0) in layout with camera
+        set eastPixel to the bim view point (1.0) (0.0) (0.0) in layout with camera
+        set northPixel to the bim view point (0.0) (1.0) (0.0) in layout with camera
+        set raisedPixel to the bim view point (0.0) (0.0) (1.0) in layout with camera
+        set pixelsPerMetre to basePixel's y - raisedPixel's y
+        set tilted to ((the absolute value of (eastPixel's y - basePixel's y)) > 0.01) or ((the absolute value of (northPixel's y - basePixel's y)) > 0.01)
+        if (pixelsPerMetre <= 1e-6) or tilted:
+            return @intrinsic("construct", a bim elevation frame record, 0.0, a cad vector2 with x 0.0 and y 0.0)
+        return @intrinsic("construct", a bim elevation frame record, pixelsPerMetre, a cad vector2 with x ((eastPixel's x - basePixel's x) / pixelsPerMetre) and y ((northPixel's x - basePixel's x) / pixelsPerMetre))
+
+# The level whose line in the elevation passes within 6 pixels of
+# `pointerPixel`, between the ends of its extent (`automatic` around the
+# model where none is set); the refused id when none does.
+function the bim elevation level under {cad vector2:pointerPixel} around {bim plan extent record:automatic} in {bim screen layout record:layout} with {bim camera record:camera} for {bim editor record:editor}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set nearestId to the bim refused id
+        set nearestGap to 6.0
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set levelValue to the item at levelCursor in (modelValue's levels's values)
+            set levelExtent to the bim level extent of levelValue's id in modelValue around automatic
+            set leftEnd to 1.0 / 0.0
+            set rightEnd to 0.0 - (1.0 / 0.0)
+            set lineRow to 0.0
+            loop corner from 0 to 4:
+                set cornerX to levelExtent's low's x
+                if (corner = 1) or (corner = 2):
+                    set cornerX to levelExtent's high's x
+                set cornerY to levelExtent's low's y
+                if corner >= 2:
+                    set cornerY to levelExtent's high's y
+                set cornerPixel to the bim view point (cornerX) (cornerY) (levelValue's elevation) in layout with camera
+                set leftEnd to the minimum of leftEnd and cornerPixel's x
+                set rightEnd to the maximum of rightEnd and cornerPixel's x
+                set lineRow to cornerPixel's y
+            set rowGap to the absolute value of (pointerPixel's y - lineRow)
+            if (levelExtent's valid and (rowGap < nearestGap)) and ((pointerPixel's x >= (leftEnd - 6.0)) and (pointerPixel's x <= (rightEnd + 6.0))):
+                set nearestGap to rowGap
+                set nearestId to levelValue's id
+        return nearestId
+
+# The grid whose head in the elevation lies within 12 pixels of
+# `pointerPixel` and which runs away from the viewer (within about 17
+# degrees), so that it can slide across the view; the refused id when none.
+function the bim elevation grid under {cad vector2:pointerPixel} in {bim screen layout record:layout} with {bim camera record:camera} for {bim editor record:editor}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set elevationFrame to the bim elevation frame in layout with camera
+        set nearestId to the bim refused id
+        if ((bim category bim grid category is visible in editor's modelRules) = false) or (elevationFrame's scale <= 0.0):
+            return nearestId
+        set nearestGap to 12.0
+        loop gridCursor from 0 to the length of (modelValue's grids's values):
+            set gridValue to the item at gridCursor in (modelValue's grids's values)
+            set gridRun to the cad distance from gridValue's start to gridValue's finish
+            if gridRun > 1e-9:
+                set acrossShare to ((((gridValue's finish's x - gridValue's start's x) * elevationFrame's rightward's x) + ((gridValue's finish's y - gridValue's start's y) * elevationFrame's rightward's y)) / gridRun)
+                if (the absolute value of acrossShare) < 0.3:
+                    loop endCursor from 0 to 2:
+                        set endPlace to gridValue's start
+                        if endCursor = 1:
+                            set endPlace to gridValue's finish
+                        set headGap to the cad distance from pointerPixel to (the bim view point (endPlace's x) (endPlace's y) (the bim grid view height of gridValue) in layout with camera)
+                        if headGap < nearestGap:
+                            set nearestGap to headGap
+                            set nearestId to gridValue's id
+        return nearestId
+
+# A press of the select tool in an elevation at `pointerPixel`: on the head
+# of a grid that runs away from the viewer it selects the grid and holds
+# it to slide across the view; on a level's line it selects the level and
+# holds it to move up or down. True when it took the press (the 3D view
+# then neither picks nor drags a box).
+function press bim elevation pointer at {cad vector2:pointerPixel} around {bim plan extent record:automatic} in {bim screen layout record:layout} with {bim camera record:camera} holding {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set elevationFrame to the bim elevation frame in layout with camera
+        if (editor's tool != bim select tool) or (elevationFrame's scale <= 0.0):
+            return false
+        set heldGrid to the bim elevation grid under pointerPixel in layout with camera for editor
+        set heldLevel to the bim refused id
+        if heldGrid = the bim refused id:
+            set heldLevel to the bim elevation level under pointerPixel around automatic in layout with camera for editor
+        if (heldGrid = the bim refused id) and (heldLevel = the bim refused id):
+            return false
+        set state's pressPixel to pointerPixel
+        set state's nowPixel to pointerPixel
+        set state's dragged to false
+        set state's wasChosen to false
+        set state's typed to the string form of ""
+        set state's slideUnit to elevationFrame's rightward
+        if heldGrid != the bim refused id:
+            select bim editor bim grid picked numbered heldGrid in (the address of editor)
+            set state's pressKind to bim section held elevation grid
+            set state's pressId to heldGrid
+        else:
+            select bim editor bim level picked numbered heldLevel in (the address of editor)
+            set state's pressKind to bim section held elevation level
+            set state's pressId to heldLevel
+        return true
+
+# Where the level held in an elevation lands: the typed distance above or
+# below where it lay, else the pointer's way up the screen, to 10 mm.
+function the bim elevation level height dragged in {bim section edit record:state} scaled {a 64 bit floating-point number:pixelsPerMetre} for {bim editor record:editor}:
+    execute:
+        set draggedFound to the bim level index of state's pressId in editor's documentValue's current
+        if draggedFound's valid = false:
+            return 0.0
+        set restHeight to (the item at draggedFound's position in (editor's documentValue's current's levels's values))'s elevation
+        if (the length of state's typed) > 0:
+            set typedLength to the bim section typed length of state for editor
+            if state's nowPixel's y > state's pressPixel's y:
+                return restHeight - typedLength
+            return restHeight + typedLength
+        set exactHeight to restHeight + ((state's pressPixel's y - state's nowPixel's y) / pixelsPerMetre)
+        return (the floor of ((exactHeight * 100.0) + 0.5)) / 100.0
+
+# Ends what the press in the elevation holds: the level dragged (or with a
+# distance typed) moves to its height, the grid slides across the view.
+function release bim elevation pointer in {bim screen layout record:layout} with {bim camera record:camera} holding {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set endedKind to state's pressKind
+        set elevationFrame to the bim elevation frame in layout with camera
+        if (endedKind != bim section held elevation level) and (endedKind != bim section held elevation grid):
+            return nothing
+        set state's pressKind to bim section held nothing
+        set underWay to (state's dragged) or ((the length of state's typed) > 0)
+        if (underWay = false) or (elevationFrame's scale <= 0.0):
+            set state's typed to the string form of ""
+            return nothing
+        if endedKind = bim section held elevation level:
+            ignore (move bim section level state's pressId to height (the bim elevation level height dragged in (@intrinsic("dereference", state)) scaled elevationFrame's scale for editor) for editor)
+        else:
+            set unitTransform to @intrinsic("construct", a bim drawing transform record, (a cad vector2 with x 0.0 and y 0.0), (a cad vector2 with x 0.0 and y 0.0), elevationFrame's scale)
+            ignore (slide bim section grid state's pressId along state's slideUnit by (the bim section grid shift dragged in (@intrinsic("dereference", state)) through unitTransform for editor) for editor)
+        set state's typed to the string form of ""
+
+# Over an elevation: a dashed line where the level or grid held there
+# lands, with its height or its way.
+function draw bim elevation edit of {bim editor record:editor} in {bim screen layout record:layout} with {bim camera record:camera} holding {bim section edit record:state} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        set elevationFrame to the bim elevation frame in layout with camera
+        set underWay to (state's dragged) or ((the length of state's typed) > 0)
+        set holdsDatum to (state's pressKind = bim section held elevation level) or (state's pressKind = bim section held elevation grid)
+        if ((holdsDatum = false) or (underWay = false)) or (elevationFrame's scale <= 0.0):
+            return nothing
+        set guideText to the string form of ""
+        set guideRow to state's nowPixel's y
+        start triangles in frame
+        use vertex color red 0, green 120 and blue 215 in frame
+        if state's pressKind = bim section held elevation level:
+            set draggedFound to the bim level index of state's pressId in editor's documentValue's current
+            if draggedFound's valid:
+                set landingHeight to the bim elevation level height dragged in state scaled elevationFrame's scale for editor
+                set guideRow to (the bim view point (0.0) (0.0) (landingHeight) in layout with camera)'s y
+                add bim section guide at guideRow upright false in layout in frame
+                set guideText to the bim length landingHeight in units editor's lengthUnit
+        else:
+            set unitTransform to @intrinsic("construct", a bim drawing transform record, (a cad vector2 with x 0.0 and y 0.0), (a cad vector2 with x 0.0 and y 0.0), elevationFrame's scale)
+            set shiftLength to the bim section grid shift dragged in state through unitTransform for editor
+            add bim section guide at (state's pressPixel's x + (shiftLength * elevationFrame's scale)) upright true in layout in frame
+            set guideText to the bim length shiftLength in units editor's lengthUnit
+        finish triangles in frame
+        if (the length of guideText) > 0:
+            draw bim label guideText ending at (layout's width - 16.0) and (guideRow - 6.0) using typeface in frame
