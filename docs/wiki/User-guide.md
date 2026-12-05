@@ -139,6 +139,16 @@ Tab on a floor, roof, ceiling, wall profile, building system or crop region open
 - **3D view**: the status button at the bottom right shows GPU/CPU and frame rate (click for details); the display mode is one drop-down; the Sun panel sets a fixed angle or a place and time.
 - **Sheets**: drag a plan, section or schedule from the project browser onto an open sheet; it snaps to other viewports and a 5 mm grid. Right-click a viewport (or use the floating toolbar) to activate it, open its view, change its title type, move, copy or delete it.
 
+## Dimensions
+
+- **Aligned dimension** (`DI`, View > Annotate > Dimension) places a dimension string in a plan. Move over the plan: the reference under the pointer is marked (a stretch of a line, a square on a point). Click it to take it, click the next one, and so on; the string is drawn through the pointer while you pick. Click where no reference is to place the line there: one line with a segment between every two references, one undo step. The tool stays active for the next string; Enter drops the string begun, Esc leaves the tool.
+- **What can be taken**: a wall's face, centre line or end; an opening's edge; a masonry line; a building system's face or end; a grid line; a floor's or roof's edge or corner; of a column, beam, stair or ramp its faces, its two centre lines, its centre and its corners; a placed component's origin. A point within reach is taken before a line. Not yet: levels in sections and elevations (the tool works in plans), a component's faces, the crossing of two grids where no column stands (take the grid lines).
+- **Direction**: between faces the string measures square to them, and every further face must be parallel to the first (another is refused with a message); points among them are measured along the same axis. Between points only it measures point to point; when the first two points lie askew, place the line above or below them for a horizontal dimension, beside them for a vertical one, between them or beyond a corner for an aligned one.
+- **Taking a reference out**: click a reference that is already in the string.
+- **Associative**: a dimension refers to the elements, so its value follows when a wall, column or grid moves. Deleting an element removes the dimensions on it.
+- **Editing**: click a dimension's line to select it. Drag the handle on the middle of its line to move the line (of a string: the whole string); drag an end handle onto another reference; Delete removes it (a string whole). With a dimension selected, `DI` edits its string's references: click to add or take out, then Enter to keep the line where it is or a click on an empty spot to place it there. The value's text cannot be dragged yet.
+- **Linear** (`DL`) and **Chain** (`DH`) keep their own click flow (first feature, second, then the line; a chain adds one dimension per further click) and take the same references.
+
 ## Properties and types
 
 - The properties panel shows **Instance** and **Type** rows apart (type rows are marked); groups fold by name and stay folded. Choices are drop-down menus. *Add property set* offers IFC common sets, manufacturer, warranty and condition sets, or an own set.
