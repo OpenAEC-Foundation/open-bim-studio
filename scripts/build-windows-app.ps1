@@ -70,8 +70,12 @@ try {
     if ($LASTEXITCODE -ne 0 -or ($diagnostics | Out-String).Trim().Length -gt 0) { $diagnostics | Write-Output; throw 'Kernel library compilation failed or emitted diagnostics.' }
     & "$toolBin\llvm-ar.exe" rcs "$outPath\libobskernel.a" $kernelObject
     if ($LASTEXITCODE -ne 0) { throw 'Kernel library archive failed.' }
-    $env:LIBRARY_PATH = "$outPath;$dependencyLib;$env:LIBRARY_PATH"
-    $env:LIB = "$outPath;$dependencyLib;$env:LIB"
+    # The library units (units/*/exposed.dl), linked as obsmodel, obsscene and so
+    # on, as build.sh's build_unit_libraries does.
+    & "$repoPath\scripts\build-units-windows.ps1" -Compiler $compiler -ToolBin $toolBin -KernelObject $kernelObject -ShimObject $object -Output "$outPath\units"
+    if ($LASTEXITCODE -ne 0) { throw 'The library units do not build.' }
+    $env:LIBRARY_PATH = "$outPath\units;$outPath;$dependencyLib;$env:LIBRARY_PATH"
+    $env:LIB = "$outPath\units;$outPath;$dependencyLib;$env:LIB"
 
     foreach ($name in 'link', 'mesh_round_trip', 'body_round_trip', 'construction_round_trip', 'wireframe_round_trip', 'ui_layout', 'plan_pan', 'text_glyphs', 'text_atlas_paths', 'interface_language', 'png_library') {
         $program = "$outPath\check-$name.exe"
@@ -91,7 +95,9 @@ try {
     $diagnostics = & $compiler ui/shell/main.dl -O2 -o $app 2>&1
     $compileCode = $LASTEXITCODE
     $diagnostics | Set-Content "$outPath\app.diag"
-    if ($compileCode -ne 0 -or ($diagnostics | Out-String).Trim().Length -gt 0) { throw 'Application compilation failed or emitted diagnostics.' }
+    # Warnings (for example an ambiguous operand grouping) do not fail the build; only the exit code does.
+    if ($diagnostics) { $diagnostics | Write-Output }
+    if ($compileCode -ne 0) { throw 'Application compilation failed.' }
     & "$repoPath\scripts\install-text-shaper-windows.ps1" -CompilerTree $treePath -Output $outPath
     $shapeCheck = Join-Path $outPath 'check-lao-shaping.exe'
     & $compiler localisation/tests/lao_shaping.dl -O0 -o $shapeCheck

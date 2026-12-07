@@ -6,6 +6,9 @@
 #   scripts/dev-windows.ps1 -Tests evaluate,wall_base      compile, run and compare named tests
 #   scripts/dev-windows.ps1 -Kernel                         the kernel library and its seam tests
 #   scripts/dev-windows.ps1 -App                            the whole application into build\windows-app
+#   scripts/dev-windows.ps1 -Dev                            the development build: compile the application at -O1 into
+#                                                           build\windows-dev and start it from the repository root
+#                                                           (no checks, no package; add -AppArguments --example if needed)
 #
 # Tests are found by name in the modules' tests\ directories and under
 # kernel\api\tests; the kernel library is built first and linked as "obskernel".
@@ -13,6 +16,9 @@ param(
     [string] $Tests = "",
     [switch] $Kernel,
     [switch] $App,
+    [switch] $Dev,
+    [string[]] $AppArguments = @(),
+    [string] $DevOptimization = "O1",
     [string] $Optimization = "O0"
 )
 # 'Continue', not 'Stop': a compiler diagnostic on stderr must not end the run;
@@ -63,7 +69,13 @@ if ($Kernel -or $kernelNewer) {
     & "$toolBin\llvm-ar.exe" rcs $archive (Join-Path $out 'kernel\obskernel.o')
     Write-Output ("kernel library: " + [int]$sw.Elapsed.TotalSeconds + " s")
 }
-$env:LIBRARY_PATH = "$out\kernel;$out;$dependencyLib"
+# The library units (units/*/exposed.dl), linked as obsmodel, obsscene and so on,
+# as build.sh's build_unit_libraries does. Rebuilt only when their sources change.
+& (Join-Path $PSScriptRoot 'build-units-windows.ps1') -Compiler $compiler -ToolBin $toolBin `
+    -KernelObject (Join-Path $out 'kernel\obskernel.o') -ShimObject (Join-Path $out 'obs_platform.o') -Output (Join-Path $out 'units')
+if ($LASTEXITCODE -ne 0) { throw 'The library units do not build.' }
+
+$env:LIBRARY_PATH = "$out\units;$out\kernel;$out;$dependencyLib"
 $env:LIB = $env:LIBRARY_PATH
 
 function Find-Test([string] $name) {
@@ -100,6 +112,32 @@ foreach ($name in $names) {
     }
 }
 
+if ($Dev) {
+    # The application, compiled like build.sh dev (-O1) and started from the
+    # repository root, where it finds build/shaders, ui/shell/fonts and exchange/import.
+    $devApp = Join-Path $out 'open-bim-studio-dev.exe'
+    if (Get-Process -Name 'open-bim-studio-dev' -ErrorAction SilentlyContinue) { throw 'Close the running open-bim-studio-dev first: Windows cannot replace a program that is running.' }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $diag = & $compiler ui/shell/main.dl "-$DevOptimization" -o $devApp 2>&1
+    $compileCode = $LASTEXITCODE
+    $diag | Set-Content (Join-Path $out 'app.diag')
+    # Warnings do not fail the build; only the exit code does.
+    if ($diag) { $diag | ForEach-Object { Write-Output $_ } }
+    if ($compileCode -ne 0) { throw 'The application does not compile.' }
+    Write-Output ("application: " + [int]$sw.Elapsed.TotalSeconds + " s")
+    # The compiler copies the DLLs it links beside the program; if it did not, take the ones of an earlier -App build.
+    if (-not (Test-Path (Join-Path $out 'glfw3.dll')) -and (Test-Path (Join-Path $repo 'build\windows-app\glfw3.dll'))) {
+        Copy-Item (Join-Path $repo 'build\windows-app\*.dll') $out -Force
+    }
+    # HarfBuzz is added by the text shaper script.
+    if (-not (Test-Path (Join-Path $out 'harfbuzz.dll'))) {
+        & (Join-Path $PSScriptRoot 'install-text-shaper-windows.ps1') -CompilerTree $compilerTree -Output $out
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'The text shaper DLLs could not be installed; Lao text may not shape.' }
+    }
+    Write-Output "starting $devApp from $repo"
+    & $devApp @AppArguments
+    Write-Output ("the application ended with exit code " + $LASTEXITCODE)
+}
 if ($App) {
     & (Join-Path $PSScriptRoot 'build-windows-app.ps1') -CompilerTree $compilerTree -Repo $repo -Output (Join-Path $repo 'build\windows-app')
 }
