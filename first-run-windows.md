@@ -111,7 +111,7 @@ cd C:\Users\<you>\source\repos\open-bim-studio
 .\scripts\dev-windows.ps1 -App
 ```
 
-The app is built into `build\windows-app`. Start the `.exe` in that folder.
+The app is built into `build\windows-app`. Start the `.exe` in that folder or use the command `.\build\windows-app\open-bim-studio.exe` after the build is complete (make sure you have the right route to the open bim studio folder the route should look like this `C:\Users\<you>\source\repos\open-bim-studio`).
 
 ## Troubleshooting
 
