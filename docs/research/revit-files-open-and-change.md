@@ -72,6 +72,8 @@ or **inferred** (reasoned from its source, not run).
 | Importer, frame of a document (`revit_import_structure`) | refuses non-JSON, another format, a newer version, an unknown unit; feet become metres (10 ft = 3.048 m), metres stay; levels sorted with storey heights; grids |
 | Importer, a small house (`revit_import_elements`, 40 elements of 14 kinds) | 22 native, 4 as mesh, 14 left out, each with a reason; the model's own reader accepts the text |
 | Opening (`revit_open`) | the message without a reader; a failing reader's own line; a stand-in reader's document opens in the editor, saves as IfcX and opens again as the same model; saving over the `.rvt` is refused |
+| The built application on a private display, stand-in reader beside it | File > Open (Ctrl+O) on a `.rvt` name and the same name on the command line both show the fixture's house in plan with the import's summary in the status line; the model is "Untitled" and unsaved; the `.rvt` file is byte for byte as before. Without the reader the status line says where to get it |
+| Full test set | 477 pass, none fail |
 
 The importer's numbers say that it does what its tests say on documents that follow the
 contract. They say nothing about Revit files.
@@ -165,6 +167,8 @@ here (**claimed** by their own documentation):
   its element (it is imported again as a mesh), up to 50 elements; a fault that names no line
   costs the import.
 - The window waits while the reader and the import run.
+- Dropping a file on the window is not handled for any file type, so not for `.rvt` either; File >
+  Open and the command line are the two ways in.
 - Users may read "open Revit files" as "save Revit files". The messages say otherwise; the
   documentation must too.
 

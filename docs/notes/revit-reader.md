@@ -68,7 +68,8 @@ Verified here, without any Revit file:
   kind, the unit conversion, the report, the refusals.
 - The application's path from a `.rvt` name to a native model through a
   stand-in reader (a script that writes a fixture): `revit_open`, and a run
-  of the built application.
+  of the built application through File > Open and through the command
+  line. Not on Windows: the command line there is written and not run.
 
 **Not verified: anything on a real Revit file.** No `.rvt` exists on the
 machines this was built on, and none may be downloaded without the
