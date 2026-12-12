@@ -1,0 +1,665 @@
+# SPDX-License-Identifier: MPL-2.0
+# Extensions: programs of a third party that the user installed and enabled,
+# each started as a process of its own when one of its ribbon buttons is
+# pressed, and driving the editor through the automation API (`bim_api.dl`)
+# only (ADR-0018, docs/wiki/Extensions.md).
+#
+# An extension is a folder in the user's extensions folder
+# (`<application folder>/extensions/<id>/`) with a `manifest.json`:
+#
+#     {
+#       "id": "tag-columns",                 the folder's name: a-z 0-9 . _ -
+#       "name": "Tag columns",
+#       "version": "0.1.0",
+#       "author": "OpenAEC Foundation",
+#       "description": "Tags every column of the active storey.",
+#       "apiVersion": 1,                     the automation API it was written for
+#       "run": ["python3", "main.py"],       the program and its arguments, started
+#                                            in the extension's folder
+#       "runWindows": ["python", "main.py"], the same on Windows, when it differs
+#       "timeout": 60,                       seconds a command may take (30; 1 to 600)
+#       "commands": [
+#         { "id": "tag-all", "label": "Tag columns", "tooltip": "...",
+#           "icon": "tag", "tab": "Extensions", "group": "Columns",
+#           "size": "large" }
+#       ]
+#     }
+#
+# The registry reads the folder, remembers which extensions the user enabled
+# (`enabled.txt` beside them, one id a line; nothing is enabled by itself)
+# and tells the ribbon (`bim_ui.dl`) what the enabled ones add: a tab named
+# as a tab of the application adds its buttons there, any other name is a
+# tab of its own. The ribbon reads that from the process's environment
+# (OBS_EXTENSION_RIBBON), as it reads its theme: a library holds no state.
+#
+# A pressed button starts the program with the command's id as its last
+# argument and, in its environment, OPEN_BIM_STUDIO_API_FOLDER (the folder
+# to send requests to, `.run` in the extensions folder),
+# OPEN_BIM_STUDIO_API_VERSION, OPEN_BIM_STUDIO_EXTENSION_ID and
+# OPEN_BIM_STUDIO_EXTENSION_COMMAND. Its output goes to `.run/<id>.log`.
+# One runs at a time. The window goes on while it runs; `supervise bim
+# extensions` ends it when it takes longer than its timeout, and takes back
+# what it changed in an edit group it left open when it failed.
+import lib/std.dl
+import lib/string.dl
+import lib/text.dl
+import lib/json.dl
+import units/automation/below/ui/panels/bim_ui.dl
+import automation/bim_api.dl
+
+# One button of an extension: the extension it belongs to (`owner`, its
+# place in the registry), the command's id, and where and how it shows.
+class:
+    patterns:
+        [a|] bim extension action record
+    members:
+        owner as an integer
+        key as a string
+        label as a string
+        tabName as a string
+        groupName as a string
+        icon as an integer
+        small as a boolean
+        tooltip as a string
+
+# One extension as its manifest states it. `problem` says why it cannot be
+# used (a manifest that does not read, another API version); `lastRun` how
+# its last command ended. `program` holds the command line, one argument a
+# line.
+class:
+    patterns:
+        [a|] bim extension entry record
+    members:
+        id as a string
+        name as a string
+        version as a string
+        author as a string
+        description as a string
+        home as a string
+        program as a string
+        timeout as an integer
+        enabled as a boolean
+        problem as a string
+        lastRun as a string
+
+# The extensions found in folder `home`, their buttons, and the command
+# that runs: its place among `actions`, the process's handle and when it
+# started (microseconds). `notice` is what the last run has to say.
+class:
+    patterns:
+        [a|] bim extension registry record
+    members:
+        home as a string
+        entries as the type of (an empty list of a bim extension entry record)
+        actions as the type of (an empty list of a bim extension action record)
+        running as a boolean
+        runAction as an integer
+        runHandle as a 64 bit integer
+        runStarted as a 64 bit integer
+        notice as a string
+
+# The API version an extension's manifest must name (`the bim api version`).
+function the bim extension api version:
+    replacement:
+        1
+
+# How a run stands (`poll bim extension run in`).
+function bim extension run idle:
+    replacement:
+        0
+function bim extension run going:
+    replacement:
+        1
+function bim extension run done:
+    replacement:
+        2
+function bim extension run failed:
+    replacement:
+        3
+function bim extension run timed out:
+    replacement:
+        4
+
+local function the bim extension clock:
+    execute:
+        return @intrinsic("call", "obs_platform", "obs_platform_monotonic_microseconds", a 64 bit integer)
+
+# The user's extensions folder: `extensions` in the application's folder
+# `appFolder` (~/.config/open-bim-studio on Linux, %APPDATA%/Open BIM
+# Studio on Windows), or the folder OPEN_BIM_STUDIO_EXTENSIONS names (for
+# developing an extension, and for tests).
+function the bim extensions folder under {a string:appFolder}:
+    execute:
+        set namedPointer to @intrinsic("call", "libc", "getenv", a pointer to a byte, "OPEN_BIM_STUDIO_EXTENSIONS")
+        if namedPointer != (0 as a pointer to a byte):
+            set namedLength to @intrinsic("call", "libc", "strlen", a word sized unsigned integer, namedPointer)
+            if (namedLength as an integer) > 0:
+                return (the string form of "") + (a new string from namedPointer containing (namedLength as an integer) bytes)
+        ignore @intrinsic("call", "obs_platform", "obs_platform_make_directory", a 64 bit integer, the data of appFolder)
+        return appFolder + (the string form of "/extensions")
+
+# A registry of the extensions folder `wantedHome`, made when it is not
+# there (its parent must exist), nothing read yet.
+function a new bim extension registry in {a string:wantedHome}:
+    execute:
+        ignore @intrinsic("call", "obs_platform", "obs_platform_make_directory", a 64 bit integer, the data of wantedHome)
+        set resolvedHome to wantedHome
+        set pathBuffer to a new string buffer containing 4096 bytes
+        set pathLength to @intrinsic("call", "obs_platform", "obs_platform_absolute_path", a 64 bit integer, the data of wantedHome, the data of pathBuffer, 4097 as a 64 bit integer)
+        if pathLength > (0 as a 64 bit integer):
+            set resolvedHome to (the string form of "") + (the substring of pathBuffer from 0 spanning (pathLength as an integer) bytes)
+        return @intrinsic("construct", a bim extension registry record, resolvedHome, an empty list of a bim extension entry record, an empty list of a bim extension action record, false, -1, 0 as a 64 bit integer, 0 as a 64 bit integer, the string form of "")
+
+# Whether `candidate` is one line of 1 to `limit` bytes without control
+# characters.
+local function bim extension wording {a string:candidate} fits within {integer:limit}:
+    execute:
+        if ((the length of candidate) = 0) or ((the length of candidate) > limit):
+            return false
+        loop cursor from 0 to the length of candidate:
+            set octet to ((the character at cursor in candidate) as an integer) bitwise and 255
+            if (octet < 32) or (octet = 127):
+                return false
+        return true
+
+# Whether `candidate` can be an extension's or a command's id: 1 to 64 of
+# a-z, 0-9, dot, underscore and dash, not starting with a dot.
+local function bim extension id {a string:candidate} is well formed:
+    execute:
+        if ((the length of candidate) = 0) or ((the length of candidate) > 64):
+            return false
+        if (the character at 0 in candidate) = 46:
+            return false
+        loop cursor from 0 to the length of candidate:
+            set octet to ((the character at cursor in candidate) as an integer) bitwise and 255
+            set lowerLetter to (octet >= 97) and (octet <= 122)
+            set digit to (octet >= 48) and (octet <= 57)
+            if ((lowerLetter or digit) or (((octet = 46) or (octet = 45)) or (octet = 95))) = false:
+                return false
+        return true
+
+# The text member `wantedKey` of JSON object `node`; empty when it is not
+# there or is no text.
+local function the bim manifest wording {a string:wantedKey} of {a pointer to a JSON value:node}:
+    execute:
+        set position to the JSON member index named wantedKey in node
+        if position < 0:
+            return the string form of ""
+        set found to (the item at position in (node's members))'s value
+        if found = (0 as a pointer to a JSON value):
+            return the string form of ""
+        if found's kind != the JSON text kind:
+            return the string form of ""
+        return (the string form of "") + found's text
+
+# The whole number member `wantedKey` of JSON object `node`, or `fallback`.
+local function the bim manifest figure {a string:wantedKey} of {a pointer to a JSON value:node} defaulting to {integer:fallback}:
+    execute:
+        set position to the JSON member index named wantedKey in node
+        if position < 0:
+            return fallback
+        set found to (the item at position in (node's members))'s value
+        if found = (0 as a pointer to a JSON value):
+            return fallback
+        if found's kind != the JSON number kind:
+            return fallback
+        if (found's number < (0.0 - 1000000.0)) or (found's number > 1000000.0):
+            return fallback
+        return (found's number) as an integer
+
+# The array member `wantedKey` of JSON object `node` as a command line, one
+# argument a line; empty when it is not an array of one to 32 plain texts.
+local function the bim manifest command line {a string:wantedKey} of {a pointer to a JSON value:node}:
+    execute:
+        set position to the JSON member index named wantedKey in node
+        if position < 0:
+            return the string form of ""
+        set found to (the item at position in (node's members))'s value
+        if found = (0 as a pointer to a JSON value):
+            return the string form of ""
+        if (found's kind != the JSON array kind) or ((found's length < 1) or (found's length > 32)):
+            return the string form of ""
+        set pieces to an empty list of a string
+        set sound to true
+        loop cursor from 0 to found's length:
+            set piece to the item at cursor in (found's items)
+            if piece = (0 as a pointer to a JSON value):
+                set sound to false
+            else if piece's kind != the JSON text kind:
+                set sound to false
+            else if (bim extension wording piece's text fits within 1024) = false:
+                set sound to false
+            else:
+                append ((the string form of "") + piece's text) to pieces
+        set wholeLine to the string form of ""
+        if sound:
+            set wholeLine to pieces joined with "\n"
+        free pieces
+        return wholeLine
+
+# The icon an extension names: one of the application's own, by the name
+# its function carries ("tag" for `bim icon tag`); the component icon for
+# a name it does not know.
+function the bim extension icon named {a string:wantedName}:
+    execute:
+        set lowered to the lowercase form of wantedName
+        if lowered = (the string form of "tag"):
+            return bim icon tag
+        if lowered = (the string form of "column"):
+            return bim icon column
+        if lowered = (the string form of "beam"):
+            return bim icon beam
+        if lowered = (the string form of "wall"):
+            return bim icon wall
+        if lowered = (the string form of "floor"):
+            return bim icon floor
+        if lowered = (the string form of "roof"):
+            return bim icon roof
+        if lowered = (the string form of "door"):
+            return bim icon door
+        if lowered = (the string form of "window"):
+            return bim icon window
+        if lowered = (the string form of "grid"):
+            return bim icon grid
+        if lowered = (the string form of "section"):
+            return bim icon section
+        if lowered = (the string form of "table"):
+            return bim icon table
+        if lowered = (the string form of "schedule"):
+            return bim icon schedule
+        if lowered = (the string form of "sheet"):
+            return bim icon sheet
+        if lowered = (the string form of "dimension"):
+            return bim icon dimension
+        if lowered = (the string form of "text"):
+            return bim icon text
+        if lowered = (the string form of "measure"):
+            return bim icon measure
+        if lowered = (the string form of "import"):
+            return bim icon import
+        if lowered = (the string form of "export"):
+            return bim icon export
+        if lowered = (the string form of "settings"):
+            return bim icon settings
+        if lowered = (the string form of "search"):
+            return bim icon search
+        if lowered = (the string form of "quantity"):
+            return bim icon quantity
+        if lowered = (the string form of "material"):
+            return bim icon material
+        if lowered = (the string form of "clash"):
+            return bim icon clash
+        if lowered = (the string form of "space"):
+            return bim icon space
+        if lowered = (the string form of "level"):
+            return bim icon level
+        if lowered = (the string form of "link"):
+            return bim icon link
+        if lowered = (the string form of "help"):
+            return bim icon help
+        return bim icon component
+
+# Adds the extension whose manifest is `content`, found in the folder named
+# `folderName` of the registry's folder, with its buttons. Returns what is
+# wrong with it; empty when nothing is. An extension with a problem is
+# listed all the same, without buttons, so that the manager can say why.
+function add bim extension manifest {a string:content} named {a string:folderName} to {a pointer to a bim extension registry record:registry}:
+    execute:
+        set ownerIndex to the length of (registry's entries)
+        set fresh to @intrinsic("construct", a bim extension entry record, folderName, folderName, the string form of "", the string form of "", the string form of "", (registry's home + (the string form of "/")) + folderName, the string form of "", 30, false, the string form of "", the string form of "")
+        if (the length of content) > 262144:
+            set fresh's problem to the string form of "manifest.json is larger than 256 kB"
+            append fresh to (registry's entries)
+            return fresh's problem
+        set jsonOutcome to the JSON document parsed from content
+        if jsonOutcome failed:
+            free jsonOutcome
+            set fresh's problem to the string form of "manifest.json is not valid JSON"
+            append fresh to (registry's entries)
+            return fresh's problem
+        set root to the value of jsonOutcome
+        set trouble to the string form of ""
+        if root's kind != the JSON object kind:
+            set trouble to the string form of "manifest.json must hold one object"
+        set freshActions to an empty list of a bim extension action record
+        if (the length of trouble) = 0:
+            set statedId to the bim manifest wording (the string form of "id") of root
+            set fresh's name to the bim manifest wording (the string form of "name") of root
+            set fresh's version to the bim manifest wording (the string form of "version") of root
+            set fresh's author to the bim manifest wording (the string form of "author") of root
+            set fresh's description to the bim manifest wording (the string form of "description") of root
+            set statedApi to the bim manifest figure (the string form of "apiVersion") of root defaulting to (0 - 1)
+            set fresh's timeout to the bim manifest figure (the string form of "timeout") of root defaulting to 30
+            set fresh's program to the bim manifest command line (the string form of "run") of root
+            if (@intrinsic("call", "obs_platform", "obs_platform_is_windows", a 64 bit integer)) = (1 as a 64 bit integer):
+                set windowsProgram to the bim manifest command line (the string form of "runWindows") of root
+                if (the length of windowsProgram) > 0:
+                    set fresh's program to windowsProgram
+            if (bim extension id statedId is well formed) = false:
+                set trouble to the string form of "\"id\" must be 1 to 64 of a-z, 0-9, dot, underscore and dash"
+            else if statedId != folderName:
+                set trouble to ((the string form of "\"id\" is ") + statedId) + (the string form of ", but its folder is named otherwise")
+            else if (bim extension wording fresh's name fits within 64) = false:
+                set fresh's name to folderName
+                set trouble to the string form of "\"name\" must be one line of at most 64 bytes"
+            else if (bim extension wording fresh's version fits within 32) = false:
+                set trouble to the string form of "\"version\" must be one line of at most 32 bytes"
+            else if ((the length of fresh's author) > 0) and ((bim extension wording fresh's author fits within 96) = false):
+                set trouble to the string form of "\"author\" must be one line of at most 96 bytes"
+            else if ((the length of fresh's description) > 0) and ((bim extension wording fresh's description fits within 400) = false):
+                set trouble to the string form of "\"description\" must be one line of at most 400 bytes"
+            else if statedApi < 0:
+                set trouble to the string form of "\"apiVersion\" must be a whole number"
+            else if statedApi != the bim extension api version:
+                set trouble to (((the string form of "written for API version ") + (the string form of statedApi)) + (the string form of "; this application offers version ")) + (the string form of (the bim extension api version))
+            else if (the length of fresh's program) = 0:
+                set trouble to the string form of "\"run\" must list the program and its arguments, 1 to 32 texts"
+            else if (fresh's timeout < 1) or (fresh's timeout > 600):
+                set trouble to the string form of "\"timeout\" must be 1 to 600 seconds"
+        if (the length of trouble) = 0:
+            set listPosition to the JSON member index named (the string form of "commands") in root
+            set listed to 0 as a pointer to a JSON value
+            if listPosition >= 0:
+                set listed to (the item at listPosition in (root's members))'s value
+            if listed = (0 as a pointer to a JSON value):
+                set trouble to the string form of "\"commands\" must list 1 to 32 commands"
+            else if (listed's kind != the JSON array kind) or ((listed's length < 1) or (listed's length > 32)):
+                set trouble to the string form of "\"commands\" must list 1 to 32 commands"
+            else:
+                loop cursor from 0 to listed's length:
+                    set stated to the item at cursor in (listed's items)
+                    if (the length of trouble) = 0:
+                        if stated = (0 as a pointer to a JSON value):
+                            set trouble to the string form of "a command must be an object"
+                        else if stated's kind != the JSON object kind:
+                            set trouble to the string form of "a command must be an object"
+                        else:
+                            set statedKey to the bim manifest wording (the string form of "id") of stated
+                            set statedLabel to the bim manifest wording (the string form of "label") of stated
+                            set statedTab to the bim manifest wording (the string form of "tab") of stated
+                            set statedGroup to the bim manifest wording (the string form of "group") of stated
+                            set statedTip to the bim manifest wording (the string form of "tooltip") of stated
+                            set statedSize to the bim manifest wording (the string form of "size") of stated
+                            if (the length of statedTab) = 0:
+                                set statedTab to the string form of "Extensions"
+                            if (the length of statedGroup) = 0:
+                                set statedGroup to fresh's name
+                            if (the length of statedSize) = 0:
+                                set statedSize to the string form of "large"
+                            if (bim extension id statedKey is well formed) = false:
+                                set trouble to the string form of "a command's \"id\" must be 1 to 64 of a-z, 0-9, dot, underscore and dash"
+                            else if (bim extension wording statedLabel fits within 40) = false:
+                                set trouble to ((the string form of "command ") + statedKey) + (the string form of ": \"label\" must be one line of at most 40 bytes")
+                            else if ((bim extension wording statedTab fits within 32) = false) or ((bim extension wording statedGroup fits within 32) = false):
+                                set trouble to ((the string form of "command ") + statedKey) + (the string form of ": \"tab\" and \"group\" must be one line of at most 32 bytes")
+                            else if ((the length of statedTip) > 0) and ((bim extension wording statedTip fits within 200) = false):
+                                set trouble to ((the string form of "command ") + statedKey) + (the string form of ": \"tooltip\" must be one line of at most 200 bytes")
+                            else if (statedSize != (the string form of "large")) and (statedSize != (the string form of "small")):
+                                set trouble to ((the string form of "command ") + statedKey) + (the string form of ": \"size\" must be large or small")
+                            else:
+                                loop earlier from 0 to the length of freshActions:
+                                    if (the item at earlier in freshActions)'s key = statedKey:
+                                        set trouble to ((the string form of "command ") + statedKey) + (the string form of " is listed twice")
+                                append (@intrinsic("construct", a bim extension action record, ownerIndex, statedKey, statedLabel, statedTab, statedGroup, the bim extension icon named (the bim manifest wording (the string form of "icon") of stated), statedSize = (the string form of "small"), statedTip)) to freshActions
+        free jsonOutcome
+        loop cursor from 0 to the length of (registry's entries):
+            if ((the item at cursor in (registry's entries))'s id = folderName) and ((the length of trouble) = 0):
+                set trouble to the string form of "an extension of this id is listed already"
+        if ((the length of trouble) = 0) and (((the length of (registry's actions)) + (the length of freshActions)) > the bim extension command limit):
+            set trouble to the string form of "too many extension commands are installed"
+        set fresh's problem to trouble
+        append fresh to (registry's entries)
+        if (the length of trouble) = 0:
+            loop cursor from 0 to the length of freshActions:
+                append (the item at cursor in freshActions) to (registry's actions)
+        free freshActions
+        return trouble
+
+# The ids the user enabled, as `enabled.txt` in the registry's folder
+# keeps them.
+local function the bim enabled extension ids of {bim extension registry record:registry}:
+    execute:
+        set reading to the bim file content at (registry's home + (the string form of "/enabled.txt"))
+        if reading's valid = false:
+            return (the string form of "") split at "\n"
+        set idLines to (reading's text with "\r" replaced by "") split at "\n"
+        return idLines
+
+local function keep bim enabled extensions of {bim extension registry record:registry}:
+    execute:
+        set written to the string form of ""
+        loop cursor from 0 to the length of (registry's entries):
+            set listedEntry to the item at cursor in (registry's entries)
+            if listedEntry's enabled:
+                set written to (written + listedEntry's id) + (the string form of "\n")
+        return write bim text written to file (registry's home + (the string form of "/enabled.txt"))
+
+# What the enabled extensions add to the ribbon, a button a line: tab,
+# group, label, icon, command code and 1 for a small button, with tabs
+# between (`the bim ribbon groups of tab` reads it).
+function the bim extension ribbon text of {bim extension registry record:registry}:
+    execute:
+        set rows to an empty list of a string
+        set tabMark to a new string buffer containing 1 bytes
+        store (9 as a byte) into the data of tabMark at 0
+        loop cursor from 0 to the length of (registry's actions):
+            set shownAction to the item at cursor in (registry's actions)
+            set shownOwner to the item at shownAction's owner in (registry's entries)
+            if shownOwner's enabled and ((the length of shownOwner's problem) = 0):
+                set sizeMark to the string form of "0"
+                if shownAction's small:
+                    set sizeMark to the string form of "1"
+                append ((((shownAction's tabName + tabMark) + (shownAction's groupName + tabMark)) + ((shownAction's label + tabMark) + ((the string form of shownAction's icon) + tabMark))) + (((the string form of ((bim extension command) + cursor)) + tabMark) + sizeMark)) to rows
+        set ribbonText to rows joined with "\n"
+        free rows
+        return ribbonText
+
+# Tells the ribbon what the enabled extensions add.
+function publish bim extension ribbon of {bim extension registry record:registry}:
+    execute:
+        set ribbonText to the bim extension ribbon text of registry
+        ignore @intrinsic("call", "obs_platform", "obs_platform_set_environment", a 64 bit integer, "OBS_EXTENSION_RIBBON", the data of ribbonText)
+
+# Reads the registry's folder again: every folder in it with a
+# `manifest.json` is an extension, enabled when `enabled.txt` names it.
+# Refused while a command runs. Returns what the status line says.
+function load bim extensions in {a pointer to a bim extension registry record:registry}:
+    execute:
+        if registry's running:
+            return the string form of "An extension is running; reload when it has finished"
+        clear (registry's entries)
+        clear (registry's actions)
+        set nameBuffer to a new string buffer containing 65536 bytes
+        set nameLength to @intrinsic("call", "obs_platform", "obs_platform_list_folders", a 64 bit integer, the data of (registry's home), the data of nameBuffer, 65537 as a 64 bit integer)
+        if nameLength > (0 as a 64 bit integer):
+            set folderNames to (the substring of nameBuffer from 0 spanning (nameLength as an integer) bytes) split at "\n"
+            loop cursor from 0 to the length of folderNames:
+                set folderName to (the string form of "") + (the item at cursor in folderNames)
+                if ((the length of folderName) > 0) and ((the length of (registry's entries)) < 64):
+                    set reading to the bim file content at ((((registry's home) + (the string form of "/")) + folderName) + (the string form of "/manifest.json"))
+                    if reading's valid:
+                        ignore (add bim extension manifest reading's text named folderName to registry)
+            free folderNames
+        set enabledIds to the bim enabled extension ids of (@intrinsic("dereference", registry))
+        set enabledCount to 0
+        set brokenCount to 0
+        loop cursor from 0 to the length of (registry's entries):
+            set listedEntry to the item at cursor in (registry's entries)
+            loop idCursor from 0 to the length of enabledIds:
+                if (the item at idCursor in enabledIds) = listedEntry's id:
+                    set listedEntry's enabled to true
+            if (the length of listedEntry's problem) > 0:
+                set brokenCount to brokenCount + 1
+            else if listedEntry's enabled:
+                set enabledCount to enabledCount + 1
+            replace item at index cursor in (registry's entries) with listedEntry
+        free enabledIds
+        publish bim extension ribbon of (@intrinsic("dereference", registry))
+        set summary to (((the string form of "Extensions: ") + (the string form of (the length of (registry's entries)))) + (the string form of " found, ")) + ((the string form of enabledCount) + (the string form of " enabled"))
+        if brokenCount > 0:
+            set summary to ((summary + (the string form of ", ")) + (the string form of brokenCount)) + (the string form of " with a problem")
+        return summary
+
+# Enables or disables the extension at `entryIndex`, kept for the next
+# start, and tells the ribbon. Refused while a command runs and for an
+# extension with a problem. Returns what the status line says.
+function switch bim extension {integer:entryIndex} to {boolean:wanted} in {a pointer to a bim extension registry record:registry}:
+    execute:
+        if (entryIndex < 0) or (entryIndex >= (the length of (registry's entries))):
+            return the string form of "No such extension"
+        if registry's running:
+            return the string form of "An extension is running; change this when it has finished"
+        set chosenEntry to the item at entryIndex in (registry's entries)
+        if wanted and ((the length of chosenEntry's problem) > 0):
+            return (chosenEntry's name + (the string form of " cannot be enabled: ")) + chosenEntry's problem
+        set chosenEntry's enabled to wanted
+        replace item at index entryIndex in (registry's entries) with chosenEntry
+        set kept to keep bim enabled extensions of (@intrinsic("dereference", registry))
+        publish bim extension ribbon of (@intrinsic("dereference", registry))
+        set outcome to chosenEntry's name + (the string form of " disabled")
+        if wanted:
+            set outcome to chosenEntry's name + (the string form of " enabled")
+        if kept = false:
+            set outcome to outcome + (the string form of " (could not be kept: the extensions folder cannot be written)")
+        return outcome
+
+# The folder an extension's requests go to while it runs.
+function the bim extension api folder of {bim extension registry record:registry}:
+    execute:
+        return registry's home + (the string form of "/.run")
+
+# Starts the command the ribbon sent as `pressedCode`: its extension's
+# program, in the extension's folder, with the command's id as its last
+# argument. Returns what the status line says; `registry's running` tells
+# whether it started.
+function start bim extension command {integer:pressedCode} in {a pointer to a bim extension registry record:registry}:
+    execute:
+        set actionIndex to pressedCode - (bim extension command)
+        if (actionIndex < 0) or (actionIndex >= (the length of (registry's actions))):
+            return the string form of "No such extension command"
+        set startedAction to the item at actionIndex in (registry's actions)
+        set startedOwner to the item at startedAction's owner in (registry's entries)
+        if (startedOwner's enabled = false) or ((the length of startedOwner's problem) > 0):
+            return startedOwner's name + (the string form of " is not enabled")
+        if registry's running:
+            return (the string form of "An extension is still running; wait for it before starting ") + startedAction's label
+        set runFolder to the bim extension api folder of (@intrinsic("dereference", registry))
+        ignore @intrinsic("call", "obs_platform", "obs_platform_make_directory", a 64 bit integer, the data of runFolder)
+        # Nothing of an earlier run is answered or read by this one.
+        set staleRequest to runFolder + (the string form of "/request")
+        set staleResponse to runFolder + (the string form of "/response")
+        ignore @intrinsic("call", "libc", "remove", integer, the data of staleRequest)
+        ignore @intrinsic("call", "libc", "remove", integer, the data of staleResponse)
+        set commandLine to (startedOwner's program + (the string form of "\n")) + startedAction's key
+        set lineEnd to the string form of "\n"
+        set surroundings to ((((the string form of "OPEN_BIM_STUDIO_API_FOLDER=") + runFolder) + lineEnd) + (((the string form of "OPEN_BIM_STUDIO_API_VERSION=") + (the string form of (the bim extension api version))) + lineEnd)) + ((((the string form of "OPEN_BIM_STUDIO_EXTENSION_ID=") + startedOwner's id) + lineEnd) + (((the string form of "OPEN_BIM_STUDIO_EXTENSION_COMMAND=") + startedAction's key) + lineEnd))
+        set logPath to ((runFolder + (the string form of "/")) + startedOwner's id) + (the string form of ".log")
+        set handle to @intrinsic("call", "obs_platform", "obs_platform_start_process", a 64 bit integer, the data of commandLine, the data of surroundings, the data of (startedOwner's home), the data of logPath)
+        if handle < (0 as a 64 bit integer):
+            set startedOwner's lastRun to the string form of "could not be started"
+            replace item at index startedAction's owner in (registry's entries) with startedOwner
+            return (startedAction's label + (the string form of ": ")) + (startedOwner's name + (the string form of " could not be started"))
+        set registry's running to true
+        set registry's runAction to actionIndex
+        set registry's runHandle to handle
+        set registry's runStarted to the bim extension clock
+        set registry's notice to the string form of ""
+        return (startedAction's label + (the string form of ": running ")) + startedOwner's name
+
+# The last line with something on it of the running extension's log, at
+# most 160 bytes, control characters left out: what it said when it failed.
+local function the bim extension last words of {a string:logPath}:
+    execute:
+        set reading to the bim file content at logPath
+        if reading's valid = false:
+            return the string form of ""
+        set logLines to (reading's text with "\r" replaced by "") split at "\n"
+        set lastLine to the string form of ""
+        loop cursor from 0 to the length of logLines:
+            set candidate to the item at cursor in logLines
+            set inked to false
+            loop letter from 0 to the length of candidate:
+                if (((the character at letter in candidate) as an integer) bitwise and 255) > 32:
+                    set inked to true
+            if inked:
+                set lastLine to candidate
+        free logLines
+        set kept to an empty list of a string
+        loop cursor from 0 to the minimum of 160 and (the length of lastLine):
+            set octet to ((the character at cursor in lastLine) as an integer) bitwise and 255
+            if octet >= 32:
+                append (the substring of lastLine from cursor spanning 1 bytes) to kept
+        set spoken to kept joined with ""
+        free kept
+        return spoken
+
+# Looks at the running command: `bim extension run idle` when none runs,
+# `going` while it does, and once, when it ended, `done`, `failed` (it
+# could not be run, or ended with an error) or `timed out` (it took longer
+# than its extension's timeout and was stopped). `registry's notice` then
+# says what happened, and the extension keeps it as its last run.
+function poll bim extension run in {a pointer to a bim extension registry record:registry}:
+    execute:
+        if registry's running = false:
+            return bim extension run idle
+        set polledAction to the item at registry's runAction in (registry's actions)
+        set polledOwner to the item at polledAction's owner in (registry's entries)
+        set status to @intrinsic("call", "obs_platform", "obs_platform_process_status", a 64 bit integer, registry's runHandle)
+        set verdict to bim extension run going
+        if status >= (0 as a 64 bit integer):
+            if status = (0 as a 64 bit integer):
+                set verdict to bim extension run done
+                set polledOwner's lastRun to polledAction's label + (the string form of ": finished")
+                set registry's notice to polledAction's label + (the string form of ": finished")
+            else:
+                set verdict to bim extension run failed
+                set reason to (the string form of "ended with error ") + (the string form of (status as an integer))
+                if status = (127 as a 64 bit integer):
+                    set reason to the string form of "its program could not be run"
+                set lastWords to the bim extension last words of ((((the bim extension api folder of (@intrinsic("dereference", registry))) + (the string form of "/")) + polledOwner's id) + (the string form of ".log"))
+                if (the length of lastWords) > 0:
+                    set reason to (reason + (the string form of ": ")) + lastWords
+                set polledOwner's lastRun to (polledAction's label + (the string form of " ")) + reason
+                set registry's notice to ((polledOwner's name + (the string form of ": ")) + (polledAction's label + (the string form of " "))) + reason
+        else:
+            set elapsed to (the bim extension clock) - registry's runStarted
+            if elapsed > (((polledOwner's timeout) as a 64 bit integer) * (1000000 as a 64 bit integer)):
+                ignore @intrinsic("call", "obs_platform", "obs_platform_stop_process", a 64 bit integer, registry's runHandle)
+                set verdict to bim extension run timed out
+                set polledOwner's lastRun to ((polledAction's label + (the string form of " stopped: no end after ")) + (the string form of polledOwner's timeout)) + (the string form of " s")
+                set registry's notice to (polledOwner's name + (the string form of ": ")) + polledOwner's lastRun
+        if verdict != bim extension run going:
+            set registry's running to false
+            set registry's runHandle to 0 as a 64 bit integer
+            replace item at index polledAction's owner in (registry's entries) with polledOwner
+        return verdict
+
+# Stops the running command at once (the application closes). Nothing when
+# none runs.
+function stop bim extension run in {a pointer to a bim extension registry record:registry}:
+    execute:
+        if registry's running:
+            ignore @intrinsic("call", "obs_platform", "obs_platform_stop_process", a 64 bit integer, registry's runHandle)
+            set registry's running to false
+            set registry's runHandle to 0 as a 64 bit integer
+
+# Once a frame while a command runs: its end is noticed. When it ended
+# well, an edit group it left open is closed as it stands; when it failed
+# or was stopped, the group is taken back, so that the model is as it was
+# before the command, and the status line says what happened. Returns how
+# the run stands (`poll bim extension run in`).
+function supervise bim extensions in {a pointer to a bim extension registry record:registry} within {a pointer to a bim api session record:session} for {a pointer to a bim editor record:editor}:
+    execute:
+        set verdict to poll bim extension run in registry
+        if (verdict = bim extension run idle) or (verdict = bim extension run going):
+            return verdict
+        if verdict = bim extension run done:
+            ignore (close bim api group in session for editor keeping true)
+            if session's said = false:
+                set editor's message to registry's notice
+        else:
+            if (close bim api group in session for editor keeping false) = 2:
+                set registry's notice to registry's notice + (the string form of "; its changes were taken back")
+            set editor's message to registry's notice
+        set session's said to false
+        return verdict
