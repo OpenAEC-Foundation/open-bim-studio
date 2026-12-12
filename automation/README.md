@@ -152,6 +152,22 @@ executable. Output goes to `modeller.log` in the temporary launch folder;
 a stopped process is reported with the end of that log. `close` and stdio
 EOF terminate only processes launched by this adapter.
 
+### Edit groups, tags and the status line
+
+Native verbs `begin [NAME]`, `commit` and `rollback` make the changes of several
+requests one undo step (or take them back); one group is open at a time and
+`undo`/`redo` are refused inside it. `tag ID X Y` tags an element, `tags` lists
+the tags, `message TEXT` writes on the status line. They are reachable through
+HTTP `POST /api`; the MCP adapter has no tools for them yet.
+
+## Extensions
+
+An extension is a program the editor starts when its ribbon button is pressed
+and that uses this API from a folder of its own: `bim_extensions.dl`, the
+manager in `ui/panels/bim_extensions_window.dl`, the example in
+[`examples/extensions/tag-columns/`](examples/extensions/tag-columns/README.md)
+and [`docs/wiki/Extensions.md`](../docs/wiki/Extensions.md).
+
 ## Example: a building rebuilt through the UI
 
 [`examples/fzk-haus/`](examples/fzk-haus/README.md) rebuilds the KIT FZK-Haus from its IFC through
