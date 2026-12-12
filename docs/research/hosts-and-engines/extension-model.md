@@ -164,10 +164,14 @@ The first cut of (a) was built on this branch and measured on it.
 
 | Test | Result |
 |---|---|
-| A fake extension (a shell script) answers through the folder, its edits are one undo step | see the branch's final report; `extensions_run` |
-| An extension that exits non-zero with an open edit group | the group is rolled back, the application goes on; `extensions_run` |
-| An extension that never exits, timeout 1 s | killed, reported as timed out; `extensions_run` |
-| The example in the window | see `docs/wiki/Extensions.md` |
+| A stand-in extension (a shell script) draws two walls in an edit group and commits (`extensions_run`) | both walls in the model, the undo stack one step deeper, its message on the status line |
+| The same exits with code 3 with a group open (`extensions_run`) | reported with the code and its last printed line; the wall of the open group is gone, the undo stack as before, the editor answers |
+| The same never exits, timeout 1 s (`extensions_run`) | stopped, reported as "no end after 1 s", its wall gone |
+| A manifest naming a program that is not there (`extensions_run`) | reported, nothing else happens |
+| Thirty walls in one group on an undo stack 95 deep (`api_group`) | one Undo takes all thirty back |
+| The example in the window: six columns tagged from the ribbon button | six tags, undo steps 7 to 8, one Undo removes all six; status line "Tagged 6 of 6 columns" |
+| An extension that raises an error after drawing a wall, in the window | walls 11 to 11, undo steps unchanged, status line names the error |
+| An extension that sleeps, timeout 3 s, in the window | the window answered `ping` meanwhile; stopped after 3.7 s, its wall gone |
 
 Not measured: Windows (the process calls in `platform/obs_platform.c` are written for it and
 not run), throughput on a large model, and the cost of many requests per second on a real GPU.
