@@ -37,7 +37,7 @@ python3 client.py /absolute/path/model.rvt  # summary, a few elements, exports
 
 `rvt-port convert IN.rvt OUT.json` writes the whole model as one JSON document and exits; no
 port, no state. This is what Open BIM Studio's File > Open runs
-(`exchange/revit/bim_revit_open.dl`): starting a process and reading a file is all the editor
+(`exchange/ifcx/bim_revit_open.dl`): starting a process and reading a file is all the editor
 needs, where the port would need sockets in the platform shim. The document is format
 `rvt-convert` version 1, specified in
 [`docs/notes/revit-convert-contract.md`](../../docs/notes/revit-convert-contract.md). The port

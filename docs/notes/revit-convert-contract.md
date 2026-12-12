@@ -3,7 +3,7 @@
 This is the interface between the Revit reader (a separate executable built on
 [rvt-dll](https://github.com/OpenAEC-Foundation/rvt-dll), today the spike
 `spikes/rvt-port/`) and Open BIM Studio's importer
-(`exchange/revit/bim_revit_import.dl`). The reader writes one JSON document;
+(`exchange/ifcx/bim_revit_import.dl`). The reader writes one JSON document;
 the importer reads nothing else. Why it is a file and a process, and not a
 library or a port, is argued in
 [`docs/research/revit-files-open-and-change.md`](../research/revit-files-open-and-change.md).
@@ -117,4 +117,4 @@ without streams (the spike's self-test):
 ```
 
 Hand-written fixtures that exercise every member are in
-`exchange/revit/tests/fixtures/`.
+`exchange/ifcx/tests/fixtures/revit/`.
