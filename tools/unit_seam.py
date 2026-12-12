@@ -1157,7 +1157,9 @@ def command_below(repo, args):
 def fingerprint(repo, unit, scan=None):
     """What the generated seam depends on: UNIT, the unit files' function
     headers and classes, and the patterns callers use."""
-    digest = hashlib.sha256((unit.folder / "UNIT").read_bytes())
+    # The bytes as the repository holds them: a Windows checkout may give
+    # the file CRLF line ends, which must not read as a changed unit.
+    digest = hashlib.sha256((unit.folder / "UNIT").read_bytes().replace(b"\r\n", b"\n"))
     # List element types are shared between the units: those of this unit's
     # own patterns count, wherever they are written. A new unit's UNIT does
     # not touch the seams of the others.
