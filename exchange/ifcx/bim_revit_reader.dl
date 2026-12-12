@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: MPL-2.0
+# Opening a Revit file: the Revit reader is a separate program (`rvt-port`,
+# built on the rvt-dll library; no Rust is part of this application's build).
+# The application starts it once per file as
+# `rvt-port convert IN.rvt OUT.json`, reads the JSON document it writes
+# (docs/notes/revit-convert-contract.md) and imports that
+# (`bim_revit_import.dl`). Starting a program and reading a file is all this
+# needs of the platform, as the file dialog and the drawing import do.
+#
+# The imported text is read by the model's own reader before it is handed
+# on. When that refuses a line, the Revit element the line was written for
+# is left out of the native elements (kept as its mesh) and the import runs
+# again, so that one element the model cannot hold does not cost the file.
+#
+# The reader never writes a Revit file, and neither does this application:
+# an imported model is saved as IfcX or .bim.
+import exchange/ifcx/bim_revit_import.dl
+import exchange/ifcx/bim_file.dl
+
+# The reader's program name.
+function the bim revit reader name:
+    execute:
+        return the string form of "rvt-port"
+
+# What the person reads when the reader is not installed.
+function the bim revit reader absence:
+    execute:
+        return the string form of "Revit files are read by the separate program rvt-port, which is not beside the application or on the PATH. Build it from spikes/rvt-port in the Open BIM Studio repository (cargo build --release) and put it beside the application; see docs/notes/revit-reader.md"
+
+# How many elements the model's own reader may refuse before the import
+# gives up.
+function the bim revit refusal limit:
+    replacement:
+        50
+
+# Whether `path` ends in .rvt, whatever its case.
+function bim path {a string:path} is revit:
+    execute:
+        set size to the length of path
+        if size < 4:
+            return false
+        return (the lowercase form of (the substring of path from (size - 4) spanning 4 bytes)) = (the string form of ".rvt")
+
+local function bim revit runs on windows:
+    execute:
+        return (@intrinsic("call", "obs_platform", "obs_platform_is_windows", a 64 bit integer)) = (1 as a 64 bit integer)
+
+# The folder for the files passed to and from the reader: %TEMP% on Windows,
+# $TMPDIR or /tmp elsewhere.
+local function the bim revit scratch folder:
+    execute:
+        set variableName to the string form of "TMPDIR"
+        set fallback to the string form of "/tmp"
+        if bim revit runs on windows:
+            set variableName to the string form of "TEMP"
+            set fallback to the string form of "."
+        set folderPointer to @intrinsic("call", "libc", "getenv", a pointer to a byte, the data of variableName)
+        if folderPointer = (0 as a pointer to a byte):
+            return fallback
+        set folderLength to @intrinsic("call", "libc", "strlen", a word sized unsigned integer, folderPointer)
+        return a new string from folderPointer containing (folderLength as an integer) bytes
+
+# Where the report of the last import is written.
+function the bim revit report path:
+    execute:
+        return (the bim revit scratch folder) + (the string form of "/open-bim-studio-rvt-report.txt")
+
+# `words` as one argument of a command line: in single quotes for the
+# shell, in double quotes for Windows.
+local function the bim revit argument of {a string:words}:
+    execute:
+        if bim revit runs on windows:
+            return ((the string form of "\"") + (words with "\"" replaced by "")) + (the string form of "\"")
+        return ((the string form of "'") + (words with "'" replaced by "'\\''")) + (the string form of "'")
+
+# The reader to run: the program beside the application when there is one,
+# else the one on the PATH; "" when there is neither.
+function the bim revit reader found:
+    execute:
+        set programName to the bim revit reader name
+        if bim revit runs on windows:
+            set programName to programName + (the string form of ".exe")
+        set programFolder to a new string buffer containing 4096 bytes
+        set programLength to @intrinsic("call", "obs_platform", "obs_platform_executable_folder", a 64 bit integer, the data of programFolder, 4097 as a 64 bit integer)
+        if programLength > (0 as a 64 bit integer):
+            set beside to ((the substring of programFolder from 0 spanning (programLength as an integer) bytes) + (the string form of "/")) + programName
+            set probe to @intrinsic("call", "libc", "fopen", a pointer to a byte, the data of beside, "rb")
+            if probe != (0 as a pointer to a byte):
+                ignore @intrinsic("call", "libc", "fclose", integer, probe)
+                return beside
+        set asking to ((the string form of "command -v ") + programName) + (the string form of " > /dev/null 2>&1")
+        if bim revit runs on windows:
+            set asking to ((the string form of "where ") + programName) + (the string form of " > NUL 2>&1")
+        if (@intrinsic("call", "libc", "system", integer, the data of asking)) = 0:
+            return programName
+        return the string form of ""
+
+# The first line of the file at `path`; "" when there is none.
+local function the bim revit first line at {a string:path}:
+    execute:
+        set reading to the bim file content at path
+        if reading's valid = false:
+            return the string form of ""
+        set rows to reading's text split at "\n"
+        set headLine to (the item at 0 in rows) with "\r" replaced by ""
+        free rows
+        return headLine
+
+local function a bim revit failure saying {a string:reason}:
+    execute:
+        return @intrinsic("construct", a bim revit import record, false, reason, the string form of "", the string form of "", an empty list of a 64 bit integer, 0, 0, 0)
+
+# The import of the reader's document `content`, in a text the model's own
+# reader accepts: an element whose line it refuses is left to be a mesh and
+# the import made again, at most `the bim revit refusal limit` times. The
+# report names each such element's reason.
+function the bim revit accepted import of {a string:content}:
+    execute:
+        set demotions to an empty list of a bim revit demotion record
+        loop attempt from 0 to (the bim revit refusal limit) + 1:
+            set outcome to the bim revit import of content without demotions
+            if outcome's valid = false:
+                free demotions
+                return outcome
+            set parsed to the bim model parsed from outcome's text
+            if parsed's valid:
+                free demotions
+                return outcome
+            # "line N: reason" names a line; anything else is the whole
+            # file's fault and cannot be traced to an element.
+            set fault to parsed's message
+            set owner to 0 as a 64 bit integer
+            set colon to the index of ": " in fault
+            if (fault starts with "line ") and (colon > 5):
+                set lineRead to the bim whole reading of (the substring of fault from 5 spanning (colon - 5) bytes)
+                if lineRead's valid:
+                    # Three head lines come before the owned ones.
+                    set ownedIndex to (lineRead's value as an integer) - 4
+                    if (ownedIndex >= 0) and (ownedIndex < (the length of outcome's owners)):
+                        set owner to the item at ownedIndex in outcome's owners
+                        set fault to the substring of fault from (colon + 2) spanning ((the length of fault) - (colon + 2)) bytes
+            if owner <= (0 as a 64 bit integer):
+                free demotions
+                return a bim revit failure saying ((the string form of "the imported model was refused: ") + (parsed's message))
+            append (@intrinsic("construct", a bim revit demotion record, owner, fault)) to demotions
+        free demotions
+        return a bim revit failure saying (((the string form of "more than ") + (the string form of (the bim revit refusal limit))) + (the string form of " elements of the Revit file were refused by the model"))
+
+# The Revit file at `path` as an import: the reader `readerCommand` (from
+# `the bim revit reader found`; "" when there is none) is run on it and its
+# output imported. The report is written at `the bim revit report path`.
+# Invalid, with what the person should read, when there is no reader, when
+# the reader fails (its own message) or when the import is refused.
+function the bim revit import of file {a string:path} read by {a string:readerCommand}:
+    execute:
+        if (the length of readerCommand) = 0:
+            return a bim revit failure saying (the bim revit reader absence)
+        set writtenPath to (the bim revit scratch folder) + (the string form of "/open-bim-studio-rvt.json")
+        set faultPath to (the bim revit scratch folder) + (the string form of "/open-bim-studio-rvt-error.txt")
+        ignore @intrinsic("call", "libc", "remove", integer, the data of writtenPath)
+        ignore @intrinsic("call", "libc", "remove", integer, the data of faultPath)
+        set command to ((the bim revit argument of readerCommand) + (the string form of " convert ")) + ((the bim revit argument of path) + (the string form of " "))
+        set command to (command + (the bim revit argument of writtenPath)) + ((the string form of " 2> ") + (the bim revit argument of faultPath))
+        if bim revit runs on windows:
+            # cmd strips one pair of quotes around the whole line.
+            set command to ((the string form of "\"") + command) + (the string form of "\"")
+        set status to @intrinsic("call", "libc", "system", integer, the data of command)
+        set reading to the bim file content at writtenPath
+        if (status != 0) or (reading's valid = false):
+            set said to the bim revit first line at faultPath
+            ignore @intrinsic("call", "libc", "remove", integer, the data of writtenPath)
+            ignore @intrinsic("call", "libc", "remove", integer, the data of faultPath)
+            if (the length of said) = 0:
+                set said to ((the string form of "the Revit reader ended with status ") + (the string form of status)) + (the string form of " and wrote nothing")
+            return a bim revit failure saying ((the string form of "Not opened, ") + (path + ((the string form of ": ") + said)))
+        ignore @intrinsic("call", "libc", "remove", integer, the data of writtenPath)
+        ignore @intrinsic("call", "libc", "remove", integer, the data of faultPath)
+        set outcome to the bim revit accepted import of reading's text
+        if outcome's valid = false:
+            return a bim revit failure saying ((the string form of "Not opened, ") + (path + ((the string form of ": ") + outcome's message)))
+        ignore (write bim text outcome's report to file (the bim revit report path))
+        return outcome
