@@ -1,0 +1,1865 @@
+# SPDX-License-Identifier: MPL-2.0
+# The Revit importer: the JSON document a Revit reader writes (format
+# `rvt-convert`, docs/notes/revit-convert-contract.md) turned into the native
+# file text of `bim_file.dl`, so that an imported model is read and checked as
+# any saved model is, and is from then on a native model: edited here, saved
+# as IfcX or .bim, exported as IFC. Nothing is written back to the Revit file.
+#
+# What becomes native: levels, grids, compound types with their layers, walls
+# (straight or one arc), floors, ceilings, flat and single-pitch roofs,
+# columns, beams, doors and windows on their wall, straight single-run stairs,
+# railings and rooms. Everything else the reader drew becomes a free mesh with
+# its category and parameters as properties (set "Revit"); what it did not
+# draw is counted in the report. An element that cannot be native says why in
+# the report and is kept as its mesh.
+#
+# Lengths are converted in one place, `the bim revit metres of`: the document
+# names its unit (Revit's feet, or metres) and nothing else in this file knows
+# a conversion factor.
+import lib/std.dl
+import lib/string.dl
+import lib/text.dl
+import lib/list.dl
+import lib/json.dl
+import exchange/ifcx/bim_readings.dl
+
+# The version of the reader's format this importer knows.
+function the bim revit format version:
+    replacement:
+        1
+
+# ---------------------------------------------------------------- kinds
+
+# The kinds the report counts.
+function bim revit level kind:
+    replacement:
+        0
+function bim revit grid kind:
+    replacement:
+        1
+function bim revit wall kind:
+    replacement:
+        2
+function bim revit floor kind:
+    replacement:
+        3
+function bim revit ceiling kind:
+    replacement:
+        4
+function bim revit roof kind:
+    replacement:
+        5
+function bim revit column kind:
+    replacement:
+        6
+function bim revit beam kind:
+    replacement:
+        7
+function bim revit door kind:
+    replacement:
+        8
+function bim revit window kind:
+    replacement:
+        9
+function bim revit stair kind:
+    replacement:
+        10
+function bim revit railing kind:
+    replacement:
+        11
+function bim revit room kind:
+    replacement:
+        12
+function bim revit other kind:
+    replacement:
+        13
+function the bim revit kind count:
+    replacement:
+        14
+
+function the bim revit name of kind {integer:kindCode}:
+    execute:
+        if kindCode = bim revit level kind:
+            return the string form of "levels"
+        if kindCode = bim revit grid kind:
+            return the string form of "grids"
+        if kindCode = bim revit wall kind:
+            return the string form of "walls"
+        if kindCode = bim revit floor kind:
+            return the string form of "floors"
+        if kindCode = bim revit ceiling kind:
+            return the string form of "ceilings"
+        if kindCode = bim revit roof kind:
+            return the string form of "roofs"
+        if kindCode = bim revit column kind:
+            return the string form of "columns"
+        if kindCode = bim revit beam kind:
+            return the string form of "beams"
+        if kindCode = bim revit door kind:
+            return the string form of "doors"
+        if kindCode = bim revit window kind:
+            return the string form of "windows"
+        if kindCode = bim revit stair kind:
+            return the string form of "stairs"
+        if kindCode = bim revit railing kind:
+            return the string form of "railings"
+        if kindCode = bim revit room kind:
+            return the string form of "rooms"
+        return the string form of "other elements"
+
+# The sections of the native text, in the order they are written: a record
+# that refers to another follows it, and records of one kind keep the order
+# they were made in, which is the order of their ids.
+function bim revit material section:
+    replacement:
+        0
+function bim revit level section:
+    replacement:
+        1
+function bim revit type section:
+    replacement:
+        2
+function bim revit wall section:
+    replacement:
+        3
+function bim revit wall extra section:
+    replacement:
+        4
+function bim revit opening type section:
+    replacement:
+        5
+function bim revit opening section:
+    replacement:
+        6
+function bim revit plate section:
+    replacement:
+        7
+function bim revit grid section:
+    replacement:
+        8
+function bim revit linear type section:
+    replacement:
+        9
+function bim revit linear section:
+    replacement:
+        10
+function bim revit stair section:
+    replacement:
+        11
+function bim revit railing section:
+    replacement:
+        12
+function bim revit space section:
+    replacement:
+        13
+function bim revit space number section:
+    replacement:
+        14
+function bim revit mesh section:
+    replacement:
+        15
+function bim revit property section:
+    replacement:
+        16
+function the bim revit section count:
+    replacement:
+        17
+
+# ---------------------------------------------------------------- records
+
+# Whole numbers by 64 bit id, the ids kept ascending so that one is found by
+# halving: a Revit model holds tens of thousands of elements.
+class:
+    patterns:
+        [a|] bim revit id map record
+    members:
+        keys as the type of (an empty list of a 64 bit integer)
+        slots as the type of (an empty list of an integer)
+
+function an empty bim revit id map:
+    execute:
+        return @intrinsic("construct", a bim revit id map record, an empty list of a 64 bit integer, an empty list of an integer)
+
+# An element the model's own reading refused, with the reason: it is not
+# made native on the next attempt (`bim_revit_open.dl`).
+class:
+    patterns:
+        [a|] bim revit demotion record
+    members:
+        sourceId as a 64 bit integer
+        reason as a string
+
+# What an import gives: the native text and the report, or the reason there
+# is none. `owners` names for each line of the text after its three head
+# lines the Revit element it was written for (0: none), so that a line the
+# model refuses can be traced to its element.
+class:
+    patterns:
+        [a|] bim revit import record
+    members:
+        valid as a boolean
+        message as a string
+        text as a string
+        report as a string
+        owners as the type of (an empty list of a 64 bit integer)
+        nativeCount as an integer
+        meshCount as an integer
+        skippedCount as an integer
+
+# The state of one import.
+class:
+    patterns:
+        [a|] bim revit work record
+    members:
+        scale as a 64 bit floating-point number
+        nextId as a 64 bit integer
+        lineTexts as the type of (an empty list of a string)
+        lineSections as the type of (an empty list of an integer)
+        lineOwners as the type of (an empty list of a 64 bit integer)
+        # Levels by ascending elevation: native id, elevation and height.
+        levelMap as a bim revit id map record
+        levelIds as the type of (an empty list of a 64 bit integer)
+        levelElevations as the type of (an empty list of a 64 bit floating-point number)
+        levelHeights as the type of (an empty list of a 64 bit floating-point number)
+        # Where a compound type, an element, an instance stands in its list
+        # of the document.
+        compoundMap as a bim revit id map record
+        elementMap as a bim revit id map record
+        instanceMap as a bim revit id map record
+        materialMap as a bim revit id map record
+        materialNames as the type of (an empty list of a string)
+        # The native wall and planar types made so far, by a key of the
+        # Revit type and the role, with their thickness.
+        typeIds as the type of (an empty list of a 64 bit integer)
+        typeThicknesses as the type of (an empty list of a 64 bit floating-point number)
+        typeKeys as the type of (an empty list of a string)
+        # The native walls, for the openings they host.
+        wallMap as a bim revit id map record
+        wallIds as the type of (an empty list of a 64 bit integer)
+        wallNumbers as the type of (an empty list of a 64 bit floating-point number)
+        openingTypeKeys as the type of (an empty list of a string)
+        openingTypeIds as the type of (an empty list of a 64 bit integer)
+        linearTypeKeys as the type of (an empty list of a string)
+        linearTypeIds as the type of (an empty list of a 64 bit integer)
+        stairMap as a bim revit id map record
+        stairIds as the type of (an empty list of a 64 bit integer)
+        # Elements made native; elements that were not, with their kind;
+        # elements placed as a mesh; elements a former attempt had refused.
+        consumed as a bim revit id map record
+        pending as a bim revit id map record
+        meshed as a bim revit id map record
+        demoted as a bim revit id map record
+        demotedReasons as the type of (an empty list of a string)
+        readCounts as the type of (an empty list of an integer)
+        nativeCounts as the type of (an empty list of an integer)
+        meshCounts as the type of (an empty list of an integer)
+        skipCounts as the type of (an empty list of an integer)
+        noteTexts as the type of (an empty list of a string)
+        noteCounts as the type of (an empty list of an integer)
+        wallTypeSeen as a boolean
+        doorTypeSeen as a boolean
+        windowTypeSeen as a boolean
+
+local function a new bim revit work:
+    execute:
+        set fresh to @intrinsic("construct", a bim revit work record, 1.0, 1 as a 64 bit integer, an empty list of a string, an empty list of an integer, an empty list of a 64 bit integer, an empty bim revit id map, an empty list of a 64 bit integer, an empty list of a 64 bit floating-point number, an empty list of a 64 bit floating-point number, an empty bim revit id map, an empty bim revit id map, an empty bim revit id map, an empty bim revit id map, an empty list of a string, an empty list of a 64 bit integer, an empty list of a 64 bit floating-point number, an empty list of a string, an empty bim revit id map, an empty list of a 64 bit integer, an empty list of a 64 bit floating-point number, an empty list of a string, an empty list of a 64 bit integer, an empty list of a string, an empty list of a 64 bit integer, an empty bim revit id map, an empty list of a 64 bit integer, an empty bim revit id map, an empty bim revit id map, an empty bim revit id map, an empty bim revit id map, an empty list of a string, an empty list of an integer, an empty list of an integer, an empty list of an integer, an empty list of an integer, an empty list of a string, an empty list of an integer, false, false, false)
+        loop kindCursor from 0 to the bim revit kind count:
+            append 0 to (fresh's readCounts)
+            append 0 to (fresh's nativeCounts)
+            append 0 to (fresh's meshCounts)
+            append 0 to (fresh's skipCounts)
+        return fresh
+
+# ---------------------------------------------------------------- id maps
+
+# Where `wanted` stands among the ascending `sortedKeys`, or would go.
+local function the bim revit place of {a 64 bit integer:wanted} among {a pointer to a list:sortedKeys}:
+    execute:
+        set lowEdge to 0
+        set highEdge to the length of sortedKeys
+        loop while lowEdge < highEdge:
+            set middle to (lowEdge + highEdge) / 2
+            if (the item at middle in sortedKeys) < wanted:
+                set lowEdge to middle + 1
+            else:
+                set highEdge to middle
+        return lowEdge
+
+# Keeps `slotValue` for `sourceId` in `idMap` (in place of what it had).
+local function keep bim revit slot {integer:slotValue} for {a 64 bit integer:sourceId} in {a pointer to a bim revit id map record:idMap}:
+    execute:
+        set place to the bim revit place of sourceId among (idMap's keys)
+        if place < (the length of (idMap's keys)):
+            if (the item at place in (idMap's keys)) = sourceId:
+                replace item at index place in (idMap's slots) with slotValue
+                return nothing
+        insert sourceId into (idMap's keys) at index place
+        insert slotValue into (idMap's slots) at index place
+
+# What `idMap` keeps for `sourceId`, or -1.
+local function the bim revit slot of {a 64 bit integer:sourceId} in {a pointer to a bim revit id map record:idMap}:
+    execute:
+        set place to the bim revit place of sourceId among (idMap's keys)
+        if place < (the length of (idMap's keys)):
+            if (the item at place in (idMap's keys)) = sourceId:
+                return the item at place in (idMap's slots)
+        return -1
+
+# ---------------------------------------------------------------- JSON
+
+# Member `fieldName` of the JSON object `sourceNode`; a null pointer when
+# `sourceNode` is no object, lacks it or holds JSON null there.
+local function the bim revit field {a value:fieldName} of {a pointer to a JSON value:sourceNode}:
+    execute:
+        set absent to 0 as a pointer to a JSON value
+        if sourceNode = absent:
+            return absent
+        if (the kind of sourceNode) != (the JSON object kind):
+            return absent
+        if sourceNode lacks JSON member named fieldName:
+            return absent
+        set held to the JSON member named fieldName in sourceNode
+        if (the kind of held) = (the JSON null kind):
+            return absent
+        return held
+
+# How many entries the JSON array `listNode` has; 0 when it is none.
+local function the bim revit count of {a pointer to a JSON value:listNode}:
+    execute:
+        if listNode = (0 as a pointer to a JSON value):
+            return 0
+        if (the kind of listNode) != (the JSON array kind):
+            return 0
+        return the length of listNode
+
+# The JSON number `numberNode` as it is written, read exactly; invalid when
+# it is no number.
+local function the bim revit reading of {a pointer to a JSON value:numberNode}:
+    execute:
+        set refused to @intrinsic("construct", a bim real reading record, false, 0.0)
+        if numberNode = (0 as a pointer to a JSON value):
+            return refused
+        if (the kind of numberNode) != (the JSON number kind):
+            return refused
+        return the bim real reading of (the text of numberNode)
+
+# Number `fieldName` of `sourceNode`, as the document writes it (no unit
+# applied); invalid when it is missing.
+local function the bim revit real {a value:fieldName} of {a pointer to a JSON value:sourceNode}:
+    execute:
+        return the bim revit reading of (the bim revit field fieldName of sourceNode)
+
+# Number `fieldName` of `sourceNode`, 0 when it is missing.
+local function the bim revit amount {a value:fieldName} of {a pointer to a JSON value:sourceNode}:
+    execute:
+        set reading to the bim revit real fieldName of sourceNode
+        if reading's valid:
+            return reading's value
+        return 0.0
+
+# Entry `place` of the JSON array `listNode` as a number; 0 when there is
+# none.
+local function the bim revit entry {integer:place} of {a pointer to a JSON value:listNode}:
+    execute:
+        if place >= (the bim revit count of listNode):
+            return 0.0
+        set reading to the bim revit reading of (the JSON value at index place in listNode)
+        if reading's valid:
+            return reading's value
+        return 0.0
+
+# The id in `idNode` (a whole JSON number); -1 when it is none.
+local function the bim revit id in {a pointer to a JSON value:idNode}:
+    execute:
+        set none to (0 - 1) as a 64 bit integer
+        if idNode = (0 as a pointer to a JSON value):
+            return none
+        if (the kind of idNode) != (the JSON number kind):
+            return none
+        set reading to the bim whole reading of (the text of idNode)
+        if reading's valid = false:
+            return none
+        return reading's value
+
+# The id `fieldName` of `sourceNode`; -1 when it is missing.
+local function the bim revit whole {a value:fieldName} of {a pointer to a JSON value:sourceNode}:
+    execute:
+        return the bim revit id in (the bim revit field fieldName of sourceNode)
+
+# `words` on one line: a line break in a name would end its record.
+local function the bim revit line of {a string:words}:
+    execute:
+        return (words with "\n" replaced by " ") with "\r" replaced by " "
+
+# Text `fieldName` of `sourceNode` on one line; "" when it is missing.
+local function the bim revit label {a value:fieldName} of {a pointer to a JSON value:sourceNode}:
+    execute:
+        set held to the bim revit field fieldName of sourceNode
+        if held = (0 as a pointer to a JSON value):
+            return the string form of ""
+        if (the kind of held) != (the JSON text kind):
+            return the string form of ""
+        return the bim revit line of (the text of held)
+
+# Whether `sourceNode` says `fieldName` is true.
+local function bim revit {a pointer to a JSON value:sourceNode} says {a value:fieldName}:
+    execute:
+        set held to the bim revit field fieldName of sourceNode
+        if held = (0 as a pointer to a JSON value):
+            return false
+        if (the kind of held) != (the JSON boolean kind):
+            return false
+        return the boolean of held
+
+# ---------------------------------------------------------------- numbers
+
+# `amount` as native file text: twelve significant digits, a hundredth of a
+# micrometre on a building's size.
+local function the bim revit text of {a 64 bit floating-point number:amount}:
+    execute:
+        set buffer to a new string buffer containing 32 bytes
+        set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 33 as a word sized unsigned integer, "%.12g", amount)
+        return the substring of buffer from 0 spanning written bytes
+
+# `amount` rounded to a whole number, as text.
+local function the bim revit rounded text of {a 64 bit floating-point number:amount}:
+    execute:
+        set buffer to a new string buffer containing 32 bytes
+        set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 33 as a word sized unsigned integer, "%.0f", amount)
+        return the substring of buffer from 0 spanning written bytes
+
+# `amount` in whole millimetres, for the keys and names of types.
+local function the bim revit millimetres of {a 64 bit floating-point number:amount}:
+    execute:
+        return the bim revit rounded text of (amount * 1000.0)
+
+# The one place a length of the document becomes metres: `amount` times the
+# factor of the unit the document names (`the bim revit import of`).
+local function the bim revit metres of {a 64 bit floating-point number:amount} in {a pointer to a bim revit work record:work}:
+    execute:
+        return amount * work's scale
+
+# ---------------------------------------------------------------- work
+
+local function the bim revit fresh id in {a pointer to a bim revit work record:work}:
+    execute:
+        set given to work's nextId
+        set work's nextId to given + (1 as a 64 bit integer)
+        return given
+
+# Adds `lineText` to the native text in `sectionCode`, written for Revit
+# element `ownerId` (0: none).
+local function add bim revit line {a string:lineText} in section {integer:sectionCode} owned by {a 64 bit integer:ownerId} to {a pointer to a bim revit work record:work}:
+    execute:
+        append lineText to (work's lineTexts)
+        append sectionCode to (work's lineSections)
+        append ownerId to (work's lineOwners)
+
+local function raise bim revit tally {a pointer to a list:tallyList} of kind {integer:kindCode}:
+    execute:
+        replace item at index kindCode in tallyList with ((the item at kindCode in tallyList) + 1)
+
+# Notes `remark` for the report, once with a count however often it holds.
+local function note bim revit {a string:remark} in {a pointer to a bim revit work record:work}:
+    execute:
+        loop noteCursor from 0 to the length of (work's noteTexts):
+            if (the item at noteCursor in (work's noteTexts)) = remark:
+                replace item at index noteCursor in (work's noteCounts) with ((the item at noteCursor in (work's noteCounts)) + 1)
+                return nothing
+        append remark to (work's noteTexts)
+        append 1 to (work's noteCounts)
+
+# Revit element `sourceId` of kind `kindCode` is not made native, for
+# `reason`: it is kept as its mesh when the reader drew it and counted as
+# skipped otherwise (`place bim revit meshes`).
+local function leave bim revit element {a 64 bit integer:sourceId} of kind {integer:kindCode} for {a string:reason} in {a pointer to a bim revit work record:work}:
+    execute:
+        keep bim revit slot kindCode for sourceId in (the address of (work's pending))
+        note bim revit (((the bim revit name of kind kindCode) + (the string form of ": ")) + reason) in work
+
+# Whether a former attempt had Revit element `sourceId` refused by the
+# model's own reading; it is then left with that reason.
+local function bim revit element {a 64 bit integer:sourceId} of kind {integer:kindCode} was refused in {a pointer to a bim revit work record:work}:
+    execute:
+        set demotion to the bim revit slot of sourceId in (the address of (work's demoted))
+        if demotion < 0:
+            return false
+        leave bim revit element sourceId of kind kindCode for ((the string form of "refused by the model: ") + (the item at demotion in (work's demotedReasons))) in work
+        return true
+
+# A property of native element `nativeId`: nothing when the value is empty.
+local function add bim revit property {a string:propertyName} saying {a string:propertyValue} in set {a string:setName} typed {a string:valueType} of {a 64 bit integer:nativeId} to {a pointer to a bim revit work record:work}:
+    execute:
+        set cleanName to the bim revit line of propertyName
+        set cleanValue to the bim revit line of propertyValue
+        if ((the length of cleanValue) = 0) or ((the length of cleanName) = 0):
+            return nothing
+        set propertyHead to ((the string form of "property ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of (the length of valueType)))
+        set propertyHead to (propertyHead + ((the string form of " ") + (the string form of (the length of setName)))) + ((the string form of " ") + (the string form of (the length of cleanName)))
+        add bim revit line ((propertyHead + (the string form of " ")) + ((valueType + setName) + (cleanName + cleanValue))) in section (bim revit property section) owned by (0 as a 64 bit integer) to work
+
+# The properties native element `nativeId` keeps of Revit element
+# `sourceId`: its id, and what the document's `elements` say of it (category,
+# class, type, family, level, materials and its stored parameters).
+local function describe bim revit element {a 64 bit integer:sourceId} as {a 64 bit integer:nativeId} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set revitSet to the string form of "Revit"
+        set labelType to the string form of "IfcLabel"
+        if sourceId > (0 as a 64 bit integer):
+            add bim revit property (the string form of "ElementId") saying (the string form of sourceId) in set revitSet typed (the string form of "IfcInteger") of nativeId to work
+        set elementSlot to the bim revit slot of sourceId in (the address of (work's elementMap))
+        if elementSlot < 0:
+            return nothing
+        set elementNode to the JSON value at index elementSlot in elementList
+        add bim revit property (the string form of "Category") saying (the bim revit label "category_name" of elementNode) in set revitSet typed labelType of nativeId to work
+        set categoryId to the bim revit whole "category" of elementNode
+        if categoryId != ((0 - 1) as a 64 bit integer):
+            add bim revit property (the string form of "CategoryId") saying (the string form of categoryId) in set revitSet typed (the string form of "IfcInteger") of nativeId to work
+        add bim revit property (the string form of "Class") saying (the bim revit label "class" of elementNode) in set revitSet typed labelType of nativeId to work
+        set facts to the bim revit field "props" of elementNode
+        add bim revit property (the string form of "Type") saying (the bim revit label "type" of facts) in set revitSet typed labelType of nativeId to work
+        add bim revit property (the string form of "Family") saying (the bim revit label "family" of facts) in set revitSet typed labelType of nativeId to work
+        add bim revit property (the string form of "Level") saying (the bim revit label "level" of facts) in set revitSet typed labelType of nativeId to work
+        add bim revit property (the string form of "Materials") saying (the bim revit label "materials" of facts) in set revitSet typed labelType of nativeId to work
+        set parameterList to the bim revit field "params" of elementNode
+        loop parameterCursor from 0 to the bim revit count of parameterList:
+            set parameterNode to the JSON value at index parameterCursor in parameterList
+            set parameterName to the bim revit label "name" of parameterNode
+            if (the length of parameterName) = 0:
+                set parameterName to (the string form of "Built-in ") + (the string form of (the bim revit whole "param" of parameterNode))
+            set held to the bim revit field "value" of parameterNode
+            if held != (0 as a pointer to a JSON value):
+                if (the kind of held) = (the JSON number kind):
+                    set numberType to the string form of "IfcReal"
+                    set storedAs to the bim revit label "kind" of parameterNode
+                    if (storedAs = (the string form of "integer")) or (storedAs = (the string form of "element")):
+                        set numberType to the string form of "IfcInteger"
+                    add bim revit property parameterName saying (the text of held) in set (the string form of "Revit parameters") typed numberType of nativeId to work
+                else if (the kind of held) = (the JSON text kind):
+                    add bim revit property parameterName saying (the text of held) in set (the string form of "Revit parameters") typed labelType of nativeId to work
+
+# Revit element `sourceId` of kind `kindCode` became native element
+# `nativeId`.
+local function settle bim revit element {a 64 bit integer:sourceId} of kind {integer:kindCode} as {a 64 bit integer:nativeId} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        keep bim revit slot 1 for sourceId in (the address of (work's consumed))
+        raise bim revit tally (work's nativeCounts) of kind kindCode
+        describe bim revit element sourceId as nativeId among elementList in work
+
+# ---------------------------------------------------------------- levels
+
+# The level whose storey holds the height `rising` (metres): the highest
+# level at or below it, the lowest when it is below all.
+local function the bim revit level slot at {a 64 bit floating-point number:rising} in {a pointer to a bim revit work record:work}:
+    execute:
+        set chosen to 0
+        loop levelCursor from 0 to the length of (work's levelElevations):
+            if (the item at levelCursor in (work's levelElevations)) <= (rising + 0.01):
+                set chosen to levelCursor
+        return chosen
+
+# The level of Revit level `sourceLevel`, or the one at `rising` when the
+# document has no such level.
+local function the bim revit level slot of {a 64 bit integer:sourceLevel} or at {a 64 bit floating-point number:rising} in {a pointer to a bim revit work record:work}:
+    execute:
+        set known to the bim revit slot of sourceLevel in (the address of (work's levelMap))
+        if known >= 0:
+            return known
+        return the bim revit level slot at rising in work
+
+# The levels by ascending elevation, each as high as the way to the next
+# one above it (3 m for the highest). A document without levels gets one at
+# 0.
+local function place bim revit levels {a pointer to a JSON value:levelList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set order to an empty list of an integer
+        set heights to an empty list of a 64 bit floating-point number
+        loop levelCursor from 0 to the bim revit count of levelList:
+            raise bim revit tally (work's readCounts) of kind (bim revit level kind)
+            set levelNode to the JSON value at index levelCursor in levelList
+            set elevation to the bim revit metres of (the bim revit amount "elevation" of levelNode) in work
+            set spot to 0
+            set seeking to true
+            loop sortCursor from 0 to the length of heights:
+                if seeking:
+                    if (the item at sortCursor in heights) <= elevation:
+                        set spot to sortCursor + 1
+                    else:
+                        set seeking to false
+            insert elevation into heights at index spot
+            insert levelCursor into order at index spot
+        loop levelCursor from 0 to the length of order:
+            set levelNode to the JSON value at index (the item at levelCursor in order) in levelList
+            set elevation to the item at levelCursor in heights
+            set storeyHeight to 3.0
+            set seeking to true
+            loop aboveCursor from levelCursor + 1 to the length of heights:
+                if seeking and (((the item at aboveCursor in heights) - elevation) > 0.001):
+                    set storeyHeight to (the item at aboveCursor in heights) - elevation
+                    set seeking to false
+            set levelName to the bim revit label "name" of levelNode
+            if (the length of levelName) = 0:
+                set levelName to the string form of "Level"
+            set nativeId to the bim revit fresh id in work
+            set sourceId to the bim revit whole "id" of levelNode
+            keep bim revit slot (the length of (work's levelIds)) for sourceId in (the address of (work's levelMap))
+            append nativeId to (work's levelIds)
+            append elevation to (work's levelElevations)
+            append storeyHeight to (work's levelHeights)
+            set levelLine to (((the string form of "level ") + (the string form of nativeId)) + ((the string form of " ") + (the bim revit text of elevation))) + (((the string form of " ") + (the bim revit text of storeyHeight)) + ((the string form of " ") + levelName))
+            add bim revit line levelLine in section (bim revit level section) owned by sourceId to work
+            raise bim revit tally (work's nativeCounts) of kind (bim revit level kind)
+            if sourceId > (0 as a 64 bit integer):
+                add bim revit property (the string form of "ElementId") saying (the string form of sourceId) in set (the string form of "Revit") typed (the string form of "IfcInteger") of nativeId to work
+        free order
+        free heights
+        if (the length of (work's levelIds)) = 0:
+            set nativeId to the bim revit fresh id in work
+            append nativeId to (work's levelIds)
+            append 0.0 to (work's levelElevations)
+            append 3.0 to (work's levelHeights)
+            add bim revit line (((the string form of "level ") + (the string form of nativeId)) + (the string form of " 0 3 Level 0")) in section (bim revit level section) owned by (0 as a 64 bit integer) to work
+            note bim revit (the string form of "levels: the document has none; one level at 0 was made") in work
+
+# ---------------------------------------------------------------- grids
+
+# Straight grids, reaching from the lowest level to the top of the highest.
+local function place bim revit grids {a pointer to a JSON value:gridList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set levelTotal to the length of (work's levelElevations)
+        set lowEdge to the item at 0 in (work's levelElevations)
+        set highEdge to (the item at (levelTotal - 1) in (work's levelElevations)) + (the item at (levelTotal - 1) in (work's levelHeights))
+        loop gridCursor from 0 to the bim revit count of gridList:
+            raise bim revit tally (work's readCounts) of kind (bim revit grid kind)
+            set gridNode to the JSON value at index gridCursor in gridList
+            set sourceId to the bim revit whole "id" of gridNode
+            set fromNode to the bim revit field "a" of gridNode
+            set toNode to the bim revit field "b" of gridNode
+            if ((the bim revit count of fromNode) < 2) or ((the bim revit count of toNode) < 2):
+                raise bim revit tally (work's skipCounts) of kind (bim revit grid kind)
+                note bim revit (the string form of "grids: a grid without a straight line (an arc grid) was skipped") in work
+            else:
+                set startX to the bim revit metres of (the bim revit entry 0 of fromNode) in work
+                set startY to the bim revit metres of (the bim revit entry 1 of fromNode) in work
+                set finishX to the bim revit metres of (the bim revit entry 0 of toNode) in work
+                set finishY to the bim revit metres of (the bim revit entry 1 of toNode) in work
+                set run to the square root of (((finishX - startX) * (finishX - startX)) + ((finishY - startY) * (finishY - startY)))
+                if run <= 0.001:
+                    raise bim revit tally (work's skipCounts) of kind (bim revit grid kind)
+                    note bim revit (the string form of "grids: a grid without a length was skipped") in work
+                else:
+                    set gridName to the bim revit label "name" of gridNode
+                    set nativeId to the bim revit fresh id in work
+                    set gridLine to ((the string form of "grid ") + (the string form of nativeId)) + ((the string form of " ") + (the bim revit text of startX))
+                    set gridLine to (gridLine + ((the string form of " ") + (the bim revit text of startY))) + ((the string form of " ") + (the bim revit text of finishX))
+                    set gridLine to (gridLine + ((the string form of " ") + (the bim revit text of finishY))) + ((the string form of " ") + (the bim revit text of lowEdge))
+                    set gridLine to (gridLine + ((the string form of " ") + (the bim revit text of highEdge))) + ((the string form of " ") + gridName)
+                    add bim revit line gridLine in section (bim revit grid section) owned by sourceId to work
+                    raise bim revit tally (work's nativeCounts) of kind (bim revit grid kind)
+                    if sourceId > (0 as a 64 bit integer):
+                        add bim revit property (the string form of "ElementId") saying (the string form of sourceId) in set (the string form of "Revit") typed (the string form of "IfcInteger") of nativeId to work
+
+# ---------------------------------------------------------------- materials and types
+
+# The materials the document names, each defined in the model under its
+# name with its colour (a name used twice is one material).
+local function place bim revit materials {a pointer to a JSON value:materialList} in {a pointer to a bim revit work record:work}:
+    execute:
+        loop materialCursor from 0 to the bim revit count of materialList:
+            set materialNode to the JSON value at index materialCursor in materialList
+            set materialName to the bim revit label "name" of materialNode
+            set materialId to the bim revit whole "id" of materialNode
+            if (the length of materialName) > 0:
+                set known to -1
+                loop nameCursor from 0 to the length of (work's materialNames):
+                    if (the item at nameCursor in (work's materialNames)) = materialName:
+                        set known to nameCursor
+                if known < 0:
+                    set known to the length of (work's materialNames)
+                    append materialName to (work's materialNames)
+                    set colourNode to the bim revit field "rgb" of materialNode
+                    set materialLine to the string form of "material"
+                    loop channel from 0 to 3:
+                        set shade to 128.0
+                        if (the bim revit count of colourNode) = 3:
+                            set shade to the minimum of (the maximum of (the bim revit entry channel of colourNode) and 0.0) and 255.0
+                        set materialLine to (materialLine + (the string form of " ")) + (the bim revit rounded text of shade)
+                    add bim revit line ((materialLine + (the string form of " 0 0 0 ")) + materialName) in section (bim revit material section) owned by (0 as a 64 bit integer) to work
+                keep bim revit slot known for materialId in (the address of (work's materialMap))
+
+# What the layer `layerNode` is made of: the Revit material's name when the
+# document names it, else a material by the layer's function.
+local function the bim revit material of layer {a pointer to a JSON value:layerNode} in {a pointer to a bim revit work record:work}:
+    execute:
+        set known to the bim revit slot of (the bim revit whole "material" of layerNode) in (the address of (work's materialMap))
+        if known >= 0:
+            return the item at known in (work's materialNames)
+        set layerRole to the bim revit label "function" of layerNode
+        if layerRole = (the string form of "Insulation"):
+            return the string form of "insulation"
+        if (layerRole = (the string form of "Finish1")) or (layerRole = (the string form of "Finish2")):
+            return the string form of "plaster"
+        if layerRole = (the string form of "Substrate"):
+            return the string form of "timber"
+        return the string form of "concrete"
+
+# The native type for Revit type `sourceType` in planar role `roleCode` (0
+# wall, 1 floor, 2 roof, 3 ceiling), made when it is first asked for: the
+# compound type's layers that have a width (a membrane has none and is left
+# out), or one layer `fallback` thick of concrete for a type the document
+# does not describe. Its place in `work's typeIds`.
+local function the bim revit type slot of {a 64 bit integer:sourceType} for role {integer:roleCode} or {a 64 bit floating-point number:fallback} thick among {a pointer to a JSON value:compoundList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set described to the bim revit slot of sourceType in (the address of (work's compoundMap))
+        set typeKey to ((the string form of "f") + (the bim revit millimetres of fallback)) + ((the string form of "r") + (the string form of roleCode))
+        if described >= 0:
+            set typeKey to ((the string form of "t") + (the string form of sourceType)) + ((the string form of "r") + (the string form of roleCode))
+        loop keyCursor from 0 to the length of (work's typeKeys):
+            if (the item at keyCursor in (work's typeKeys)) = typeKey:
+                return keyCursor
+        set layerRows to an empty list of a string
+        set thickness to 0.0
+        set typeName to the string form of ""
+        if described >= 0:
+            set compoundNode to the JSON value at index described in compoundList
+            set typeName to the bim revit label "name" of compoundNode
+            set layerList to the bim revit field "layers" of compoundNode
+            loop layerCursor from 0 to the bim revit count of layerList:
+                set layerNode to the JSON value at index layerCursor in layerList
+                set layerWidth to the bim revit metres of (the bim revit amount "width" of layerNode) in work
+                if layerWidth > 0.0005:
+                    append ((((the string form of "layer ") + (the bim revit text of layerWidth)) + (the string form of " ")) + (the bim revit material of layer layerNode in work)) to layerRows
+                    set thickness to thickness + layerWidth
+            if (the length of layerRows) = 0:
+                set wholeWidth to the bim revit metres of (the bim revit amount "width" of compoundNode) in work
+                if wholeWidth > 0.0005:
+                    set thickness to wholeWidth
+                    append (((the string form of "layer ") + (the bim revit text of wholeWidth)) + (the string form of " concrete")) to layerRows
+        if (the length of layerRows) = 0:
+            set thickness to fallback
+            if thickness <= 0.0005:
+                set thickness to 0.2
+            append (((the string form of "layer ") + (the bim revit text of thickness)) + (the string form of " concrete")) to layerRows
+        set roleName to the string form of "Wall"
+        if roleCode = 1:
+            set roleName to the string form of "Floor"
+        else if roleCode = 2:
+            set roleName to the string form of "Roof"
+        else if roleCode = 3:
+            set roleName to the string form of "Ceiling"
+        if (the length of typeName) = 0:
+            set typeName to (roleName + (the string form of " ")) + (the bim revit millimetres of thickness)
+        set nativeId to the bim revit fresh id in work
+        if roleCode = 0:
+            set work's wallTypeSeen to true
+            add bim revit line ((((the string form of "walltype ") + (the string form of nativeId)) + (the string form of " ")) + typeName) in section (bim revit type section) owned by (0 as a 64 bit integer) to work
+        else:
+            add bim revit line (((the string form of "planartype ") + (the string form of nativeId)) + (((the string form of " ") + (the string form of roleCode)) + ((the string form of " ") + typeName))) in section (bim revit type section) owned by (0 as a 64 bit integer) to work
+        loop layerCursor from 0 to the length of layerRows:
+            add bim revit line (the item at layerCursor in layerRows) in section (bim revit type section) owned by (0 as a 64 bit integer) to work
+        free layerRows
+        if (described >= 0) and (sourceType > (0 as a 64 bit integer)):
+            add bim revit property (the string form of "ElementId") saying (the string form of sourceType) in set (the string form of "Revit") typed (the string form of "IfcInteger") of nativeId to work
+        append typeKey to (work's typeKeys)
+        append nativeId to (work's typeIds)
+        append thickness to (work's typeThicknesses)
+        return (the length of (work's typeKeys)) - 1
+
+# ---------------------------------------------------------------- walls
+
+# How many numbers `work's wallNumbers` keeps per native wall: its start
+# (x, y), its direction (x, y), its length, its height, and 1 when it is
+# curved.
+function the bim revit wall stride:
+    replacement:
+        7
+
+# One wall: its location line as the centreline, on its base level, as high
+# as the document says or as its levels make it.
+local function place bim revit wall {a pointer to a JSON value:wallNode} numbered {a 64 bit integer:sourceId} with types {a pointer to a JSON value:compoundList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set fromNode to the bim revit field "p0" of wallNode
+        set toNode to the bim revit field "p1" of wallNode
+        if ((the bim revit count of fromNode) < 2) or ((the bim revit count of toNode) < 2):
+            leave bim revit element sourceId of kind (bim revit wall kind) for (the string form of "it has no location line") in work
+            return nothing
+        set startX to the bim revit metres of (the bim revit entry 0 of fromNode) in work
+        set startY to the bim revit metres of (the bim revit entry 1 of fromNode) in work
+        set finishX to the bim revit metres of (the bim revit entry 0 of toNode) in work
+        set finishY to the bim revit metres of (the bim revit entry 1 of toNode) in work
+        set run to the square root of (((finishX - startX) * (finishX - startX)) + ((finishY - startY) * (finishY - startY)))
+        if run <= 0.001:
+            leave bim revit element sourceId of kind (bim revit wall kind) for (the string form of "its location line has no length in plan") in work
+            return nothing
+        set baseSlot to the bim revit level slot of (the bim revit whole "base_level" of wallNode) or at (the bim revit metres of (the bim revit entry 2 of fromNode) in work) in work
+        set baseElevation to the item at baseSlot in (work's levelElevations)
+        set baseOffset to the bim revit metres of (the bim revit amount "base_offset" of wallNode) in work
+        set topOffset to the bim revit metres of (the bim revit amount "top_offset" of wallNode) in work
+        set topSlot to the bim revit slot of (the bim revit whole "top_level" of wallNode) in (the address of (work's levelMap))
+        set wallHeight to 0.0
+        set heightRead to the bim revit real "height" of wallNode
+        if heightRead's valid:
+            set wallHeight to the bim revit metres of heightRead's value in work
+        if (wallHeight <= 0.001) and (topSlot >= 0):
+            set wallHeight to ((the item at topSlot in (work's levelElevations)) + topOffset) - (baseElevation + baseOffset)
+        if wallHeight <= 0.001:
+            set wallHeight to 3.0
+            note bim revit (the string form of "walls: a wall without a height was made 3 m high") in work
+        # A curved wall: the bulge is the way from the chord's middle to the
+        # arc's middle, positive on the right of the walking direction.
+        set bulge to 0.0
+        set arcNode to the bim revit field "curve" of wallNode
+        if arcNode != (0 as a pointer to a JSON value):
+            set centreNode to the bim revit field "C" of arcNode
+            set acrossNode to the bim revit field "X" of arcNode
+            set upwardNode to the bim revit field "Y" of arcNode
+            set middleAngle to ((the bim revit amount "t0" of arcNode) + (the bim revit amount "t1" of arcNode)) * 0.5
+            set radius to the bim revit amount "r" of arcNode
+            set middleX to (the bim revit entry 0 of centreNode) + (radius * (((the cosine of middleAngle) * (the bim revit entry 0 of acrossNode)) + ((the sine of middleAngle) * (the bim revit entry 0 of upwardNode))))
+            set middleY to (the bim revit entry 1 of centreNode) + (radius * (((the cosine of middleAngle) * (the bim revit entry 1 of acrossNode)) + ((the sine of middleAngle) * (the bim revit entry 1 of upwardNode))))
+            set middleX to the bim revit metres of middleX in work
+            set middleY to the bim revit metres of middleY in work
+            set rightX to (finishY - startY) / run
+            set rightY to (startX - finishX) / run
+            set bulge to ((middleX - ((startX + finishX) * 0.5)) * rightX) + ((middleY - ((startY + finishY) * 0.5)) * rightY)
+            if (the absolute value of bulge) > (run * 0.5):
+                leave bim revit element sourceId of kind (bim revit wall kind) for (the string form of "its arc is more than a half circle") in work
+                return nothing
+        set typeSlot to the bim revit type slot of (the bim revit whole "type" of wallNode) for role 0 or 0.2 thick among compoundList in work
+        set nativeId to the bim revit fresh id in work
+        set wallLine to ((the string form of "wall ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of (the item at typeSlot in (work's typeIds))))
+        set wallLine to (wallLine + ((the string form of " ") + (the string form of (the item at baseSlot in (work's levelIds))))) + ((the string form of " ") + (the bim revit text of startX))
+        set wallLine to (wallLine + ((the string form of " ") + (the bim revit text of startY))) + ((the string form of " ") + (the bim revit text of finishX))
+        set wallLine to (wallLine + ((the string form of " ") + (the bim revit text of finishY))) + ((the string form of " ") + (the bim revit text of wallHeight))
+        set curved to 0.0
+        if (the absolute value of bulge) > 0.000001:
+            set wallLine to (wallLine + (the string form of " ")) + (the bim revit text of bulge)
+            set curved to 1.0
+        add bim revit line wallLine in section (bim revit wall section) owned by sourceId to work
+        if (the absolute value of baseOffset) > 0.000001:
+            add bim revit line ((((the string form of "wallbase ") + (the string form of nativeId)) + (the string form of " ")) + (the bim revit text of baseOffset)) in section (bim revit wall extra section) owned by sourceId to work
+        # Its top is held at its top level when that is where it ends.
+        if (topSlot >= 0) and (topSlot != baseSlot):
+            if (the absolute value of (((baseElevation + baseOffset) + wallHeight) - (the item at topSlot in (work's levelElevations)))) < 0.001:
+                add bim revit line ((((the string form of "walltop ") + (the string form of nativeId)) + (the string form of " ")) + (the string form of (the item at topSlot in (work's levelIds)))) in section (bim revit wall extra section) owned by sourceId to work
+        keep bim revit slot (the length of (work's wallIds)) for sourceId in (the address of (work's wallMap))
+        append nativeId to (work's wallIds)
+        append startX to (work's wallNumbers)
+        append startY to (work's wallNumbers)
+        append ((finishX - startX) / run) to (work's wallNumbers)
+        append ((finishY - startY) / run) to (work's wallNumbers)
+        append run to (work's wallNumbers)
+        append wallHeight to (work's wallNumbers)
+        append curved to (work's wallNumbers)
+        settle bim revit element sourceId of kind (bim revit wall kind) as nativeId among elementList in work
+
+# The walls: a curtain wall, a wall of an in-place family and the parent of
+# a stacked wall (its members are walls of their own) are not native walls.
+local function place bim revit walls {a pointer to a JSON value:wallList} with types {a pointer to a JSON value:compoundList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        loop wallCursor from 0 to the bim revit count of wallList:
+            raise bim revit tally (work's readCounts) of kind (bim revit wall kind)
+            set wallNode to the JSON value at index wallCursor in wallList
+            set sourceId to the bim revit whole "id" of wallNode
+            if (bim revit element sourceId of kind (bim revit wall kind) was refused in work) = false:
+                if bim revit wallNode says "curtain_panel":
+                    leave bim revit element sourceId of kind (bim revit wall kind) for (the string form of "a curtain wall has no native equivalent yet") in work
+                else if bim revit wallNode says "in_place":
+                    leave bim revit element sourceId of kind (bim revit wall kind) for (the string form of "it belongs to an in-place family") in work
+                else if bim revit wallNode says "stacked":
+                    leave bim revit element sourceId of kind (bim revit wall kind) for (the string form of "it is the parent of a stacked wall, whose member walls are imported") in work
+                else:
+                    place bim revit wall wallNode numbered sourceId with types compoundList among elementList in work
+
+# ---------------------------------------------------------------- doors and windows
+
+# One door or window on its native wall: where its insertion point falls
+# along the wall, as wide and high as its bounding box says (the typed
+# record carries no size), in an opening type per Revit type and size.
+local function place bim revit opening {a pointer to a JSON value:hostedNode} at {a pointer to a JSON value:instanceNode} numbered {a 64 bit integer:sourceId} of kind {integer:kindCode} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set hostSlot to the bim revit slot of (the bim revit whole "host" of hostedNode) in (the address of (work's wallMap))
+        if hostSlot < 0:
+            leave bim revit element sourceId of kind kindCode for (the string form of "its host is not a native wall") in work
+            return nothing
+        set base to hostSlot * (the bim revit wall stride)
+        set startX to the item at base in (work's wallNumbers)
+        set startY to the item at (base + 1) in (work's wallNumbers)
+        set alongX to the item at (base + 2) in (work's wallNumbers)
+        set alongY to the item at (base + 3) in (work's wallNumbers)
+        set run to the item at (base + 4) in (work's wallNumbers)
+        set wallHeight to the item at (base + 5) in (work's wallNumbers)
+        if (the item at (base + 6) in (work's wallNumbers)) > 0.5:
+            leave bim revit element sourceId of kind kindCode for (the string form of "its host wall is curved") in work
+            return nothing
+        set isDoor to kindCode = bim revit door kind
+        set kindName to the bim revit name of kind kindCode
+        set offset to 0.0
+        set originNode to the bim revit field "O" of instanceNode
+        if (the bim revit count of originNode) >= 2:
+            set offset to (((the bim revit metres of (the bim revit entry 0 of originNode) in work) - startX) * alongX) + (((the bim revit metres of (the bim revit entry 1 of originNode) in work) - startY) * alongY)
+        else:
+            set offset to the bim revit metres of (the bim revit amount "host_param" of hostedNode) in work
+            note bim revit (kindName + (the string form of ": placed by the host parameter, the instance has no insertion point")) in work
+        set width to 1.2
+        set height to 1.5
+        if isDoor:
+            set width to 0.9
+            set height to 2.1
+        set typeName to the string form of ""
+        set boxed to false
+        set elementSlot to the bim revit slot of sourceId in (the address of (work's elementMap))
+        if elementSlot >= 0:
+            set elementNode to the JSON value at index elementSlot in elementList
+            set typeName to the bim revit label "type" of (the bim revit field "props" of elementNode)
+            set boxNode to the bim revit field "bbox" of elementNode
+            if (the bim revit count of boxNode) = 6:
+                set spanX to the bim revit metres of ((the bim revit entry 3 of boxNode) - (the bim revit entry 0 of boxNode)) in work
+                set spanY to the bim revit metres of ((the bim revit entry 4 of boxNode) - (the bim revit entry 1 of boxNode)) in work
+                set spanZ to the bim revit metres of ((the bim revit entry 5 of boxNode) - (the bim revit entry 2 of boxNode)) in work
+                # The box of a part `width` along the wall and some depth
+                # across it spans width |ax| + depth |ay| in x and
+                # width |ay| + depth |ax| in y: two equations, unless the
+                # wall runs at 45 degrees.
+                set partX to the absolute value of alongX
+                set partY to the absolute value of alongY
+                set spread to (partX * partX) - (partY * partY)
+                if (the absolute value of spread) > 0.2:
+                    set measured to ((spanX * partX) - (spanY * partY)) / spread
+                    if measured > 0.05:
+                        set width to measured
+                        set boxed to true
+                if spanZ > 0.05:
+                    set height to spanZ
+        if boxed:
+            note bim revit (kindName + (the string form of ": sized by the element's bounding box, the family's own sizes are not read")) in work
+        else:
+            note bim revit (kindName + (the string form of ": given a default size, the reader gave no bounding box to size it by")) in work
+        set sill to 0.0
+        if isDoor = false:
+            set sillRead to the bim revit real "sill" of hostedNode
+            if sillRead's valid:
+                set sill to the maximum of (the bim revit metres of sillRead's value in work) and 0.0
+            else:
+                set sill to 0.9
+                note bim revit (kindName + (the string form of ": no sill height in the document, 900 mm taken")) in work
+        if width > (run - 0.02):
+            set width to run - 0.02
+        if (height + sill) > (wallHeight - 0.001):
+            set height to (wallHeight - sill) - 0.001
+        if (width <= 0.05) or (height <= 0.05):
+            leave bim revit element sourceId of kind kindCode for (the string form of "it does not fit its host wall") in work
+            return nothing
+        if (offset < ((width * 0.5) + 0.01)) or (offset > ((run - (width * 0.5)) - 0.01)):
+            set offset to the minimum of (the maximum of offset and ((width * 0.5) + 0.01)) and ((run - (width * 0.5)) - 0.01)
+            note bim revit (kindName + (the string form of ": moved along its wall to fit between the wall's ends")) in work
+        set doorDigit to the string form of "0"
+        if isDoor:
+            set doorDigit to the string form of "1"
+        set typeKey to (((doorDigit + (the string form of ":")) + (the string form of (the bim revit whole "type" of instanceNode))) + ((the string form of ":") + (the bim revit millimetres of width))) + (((the string form of ":") + (the bim revit millimetres of height)) + ((the string form of ":") + (the bim revit millimetres of sill)))
+        set typeSlot to -1
+        loop keyCursor from 0 to the length of (work's openingTypeKeys):
+            if (the item at keyCursor in (work's openingTypeKeys)) = typeKey:
+                set typeSlot to keyCursor
+        if typeSlot < 0:
+            if (the length of typeName) = 0:
+                set typeName to the string form of "Window"
+                if isDoor:
+                    set typeName to the string form of "Door"
+            set typeName to (typeName + (the string form of " ")) + (((the bim revit millimetres of width) + (the string form of "x")) + (the bim revit millimetres of height))
+            set typeId to the bim revit fresh id in work
+            set typeLine to ((the string form of "openingtype ") + (the string form of typeId)) + ((the string form of " ") + (the bim revit text of width))
+            set typeLine to (typeLine + ((the string form of " ") + (the bim revit text of height))) + ((the string form of " ") + (the bim revit text of sill))
+            set typeLine to (typeLine + ((the string form of " 0.05 ") + doorDigit)) + ((the string form of " ") + typeName)
+            add bim revit line typeLine in section (bim revit opening type section) owned by sourceId to work
+            set typeSlot to the length of (work's openingTypeKeys)
+            append typeKey to (work's openingTypeKeys)
+            append typeId to (work's openingTypeIds)
+            if isDoor:
+                set work's doorTypeSeen to true
+            else:
+                set work's windowTypeSeen to true
+        set nativeId to the bim revit fresh id in work
+        set openingLine to ((the string form of "opening ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of (the item at typeSlot in (work's openingTypeIds))))
+        set openingLine to (openingLine + ((the string form of " ") + (the string form of (the item at hostSlot in (work's wallIds))))) + ((the string form of " ") + (the bim revit text of offset))
+        add bim revit line openingLine in section (bim revit opening section) owned by sourceId to work
+        settle bim revit element sourceId of kind kindCode as nativeId among elementList in work
+
+# The doors and windows among the family instances (Revit's categories
+# -2000023 and -2000014), each with its record among the hosted elements.
+local function place bim revit openings {a pointer to a JSON value:instanceList} hosted as {a pointer to a JSON value:hostedList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set hostedState to an empty bim revit id map
+        set hostedMap to the address of hostedState
+        loop hostedCursor from 0 to the bim revit count of hostedList:
+            keep bim revit slot hostedCursor for (the bim revit whole "id" of (the JSON value at index hostedCursor in hostedList)) in hostedMap
+        loop instanceCursor from 0 to the bim revit count of instanceList:
+            set instanceNode to the JSON value at index instanceCursor in instanceList
+            set categoryId to the bim revit whole "cat" of instanceNode
+            set kindCode to -1
+            if categoryId = ((0 - 2000023) as a 64 bit integer):
+                set kindCode to bim revit door kind
+            else if categoryId = ((0 - 2000014) as a 64 bit integer):
+                set kindCode to bim revit window kind
+            if kindCode >= 0:
+                raise bim revit tally (work's readCounts) of kind kindCode
+                set sourceId to the bim revit whole "id" of instanceNode
+                if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                    set hostedSlot to the bim revit slot of sourceId in hostedMap
+                    if hostedSlot < 0:
+                        leave bim revit element sourceId of kind kindCode for (the string form of "it is not hosted on a wall") in work
+                    else:
+                        place bim revit opening (the JSON value at index hostedSlot in hostedList) at instanceNode numbered sourceId of kind kindCode among elementList in work
+        free hostedState's keys
+        free hostedState's slots
+
+# ---------------------------------------------------------------- outlines
+
+# Adds the points of `curveNode` to `xs` and `ys`, in metres, from its start
+# to its end: a line's two ends, or an arc, circle or ellipse in steps of at
+# most 15 degrees. False for a curve it cannot follow (a spline).
+local function bim revit curve {a pointer to a JSON value:curveNode} was added to {a pointer to a list:xs} and {a pointer to a list:ys} in {a pointer to a bim revit work record:work}:
+    execute:
+        set centreNode to the bim revit field "C" of curveNode
+        if (the bim revit count of centreNode) >= 2:
+            set acrossNode to the bim revit field "X" of curveNode
+            set upwardNode to the bim revit field "Y" of curveNode
+            if ((the bim revit count of acrossNode) < 2) or ((the bim revit count of upwardNode) < 2):
+                return false
+            set radiusX to the bim revit amount "rx" of curveNode
+            set radiusY to the bim revit amount "ry" of curveNode
+            set radiusRead to the bim revit real "r" of curveNode
+            if radiusRead's valid:
+                set radiusX to radiusRead's value
+                set radiusY to radiusRead's value
+            if (radiusX <= 0.0) or (radiusY <= 0.0):
+                return false
+            set firstAngle to 0.0
+            set lastAngle to 6.283185307179586
+            set firstRead to the bim revit real "t0" of curveNode
+            set lastRead to the bim revit real "t1" of curveNode
+            if firstRead's valid and lastRead's valid:
+                set firstAngle to firstRead's value
+                set lastAngle to lastRead's value
+            set steps to 2
+            set wanted to (the absolute value of (lastAngle - firstAngle)) / 0.2617993877991494
+            loop while ((steps as a 64 bit floating-point number) < wanted) and (steps < 96):
+                set steps to steps + 1
+            loop stepCursor from 0 to steps + 1:
+                set angle to firstAngle + (((lastAngle - firstAngle) * (stepCursor as a 64 bit floating-point number)) / (steps as a 64 bit floating-point number))
+                set alongPart to radiusX * (the cosine of angle)
+                set acrossPart to radiusY * (the sine of angle)
+                append (the bim revit metres of (((the bim revit entry 0 of centreNode) + (alongPart * (the bim revit entry 0 of acrossNode))) + (acrossPart * (the bim revit entry 0 of upwardNode))) in work) to xs
+                append (the bim revit metres of (((the bim revit entry 1 of centreNode) + (alongPart * (the bim revit entry 1 of acrossNode))) + (acrossPart * (the bim revit entry 1 of upwardNode))) in work) to ys
+            return true
+        set fromNode to the bim revit field "p0" of curveNode
+        set toNode to the bim revit field "p1" of curveNode
+        if ((the bim revit count of fromNode) < 2) or ((the bim revit count of toNode) < 2):
+            return false
+        append (the bim revit metres of (the bim revit entry 0 of fromNode) in work) to xs
+        append (the bim revit metres of (the bim revit entry 1 of fromNode) in work) to ys
+        append (the bim revit metres of (the bim revit entry 0 of toNode) in work) to xs
+        append (the bim revit metres of (the bim revit entry 1 of toNode) in work) to ys
+        return true
+
+# Whether point `first` and point `second` of `xs` and `ys` are within two
+# millimetres of each other.
+local function bim revit points {integer:first} with {integer:second} of {a pointer to a list:xs} and {a pointer to a list:ys} meet:
+    execute:
+        set gap to (the absolute value of ((the item at first in xs) - (the item at second in xs))) + (the absolute value of ((the item at first in ys) - (the item at second in ys)))
+        return gap < 0.002
+
+# Turns the points of `xs` and `ys` from `start` on end for end.
+local function turn bim revit points {a pointer to a list:xs} and {a pointer to a list:ys} from {integer:start}:
+    execute:
+        set low to start
+        set high to (the length of xs) - 1
+        loop while low < high:
+            set keptX to the item at low in xs
+            set keptY to the item at low in ys
+            replace item at index low in xs with (the item at high in xs)
+            replace item at index low in ys with (the item at high in ys)
+            replace item at index high in xs with keptX
+            replace item at index high in ys with keptY
+            set low to low + 1
+            set high to high - 1
+
+# Chains the curves of `curveList` into runs of points: a curve that starts
+# (or, stored the other way round, ends) where the run so far ends continues
+# it, another one starts a new run at `starts`. False when a curve cannot be
+# followed.
+local function bim revit curves {a pointer to a JSON value:curveList} were chained into {a pointer to a list:xs} and {a pointer to a list:ys} from {a pointer to a list:starts} in {a pointer to a bim revit work record:work}:
+    execute:
+        set single to false
+        loop curveCursor from 0 to the bim revit count of curveList:
+            set before to the length of xs
+            if (bim revit curve (the JSON value at index curveCursor in curveList) was added to xs and ys in work) = false:
+                return false
+            # The curve's points stand at the end; join them to the run.
+            set joined to false
+            if (the length of starts) > 0:
+                set runStart to the item at ((the length of starts) - 1) in starts
+                if bim revit points (before - 1) with before of xs and ys meet:
+                    set joined to true
+                else if bim revit points (before - 1) with ((the length of xs) - 1) of xs and ys meet:
+                    turn bim revit points xs and ys from before
+                    set joined to true
+                else if single:
+                    # The run is one curve, perhaps stored end first.
+                    if bim revit points runStart with before of xs and ys meet:
+                        set joined to true
+                    else if bim revit points runStart with ((the length of xs) - 1) of xs and ys meet:
+                        turn bim revit points xs and ys from before
+                        set joined to true
+                    if joined:
+                        # Turn the first curve alone: take the new points
+                        # off, turn, and put them back.
+                        set heldXs to an empty list of a 64 bit floating-point number
+                        set heldYs to an empty list of a 64 bit floating-point number
+                        loop holdCursor from before to the length of xs:
+                            append (the item at holdCursor in xs) to heldXs
+                            append (the item at holdCursor in ys) to heldYs
+                        loop while (the length of xs) > before:
+                            remove item ((the length of xs) - 1) from xs
+                            remove item ((the length of ys) - 1) from ys
+                        turn bim revit points xs and ys from runStart
+                        loop holdCursor from 0 to the length of heldXs:
+                            append (the item at holdCursor in heldXs) to xs
+                            append (the item at holdCursor in heldYs) to ys
+                        free heldXs
+                        free heldYs
+            if joined:
+                # The joint is in the run already.
+                remove item before from xs
+                remove item before from ys
+                set single to false
+            else:
+                append before to starts
+                set single to true
+        return true
+
+# Copies run `runIndex` of the chained points into `outX` and `outY` as a
+# closed outline: without points that repeat the one before, and without a
+# last point that repeats the first.
+local function copy bim revit run {integer:runIndex} of {a pointer to a list:xs} and {a pointer to a list:ys} from {a pointer to a list:starts} into {a pointer to a list:outX} with {a pointer to a list:outY}:
+    execute:
+        clear outX
+        clear outY
+        set runStart to the item at runIndex in starts
+        set runEnd to the length of xs
+        if (runIndex + 1) < (the length of starts):
+            set runEnd to the item at (runIndex + 1) in starts
+        loop pointCursor from runStart to runEnd:
+            set distinct to true
+            if (the length of outX) > 0:
+                set gap to (the absolute value of ((the item at pointCursor in xs) - (the item at ((the length of outX) - 1) in outX))) + (the absolute value of ((the item at pointCursor in ys) - (the item at ((the length of outY) - 1) in outY)))
+                if gap < 0.002:
+                    set distinct to false
+            if distinct:
+                append (the item at pointCursor in xs) to outX
+                append (the item at pointCursor in ys) to outY
+        if (the length of outX) > 1:
+            set gap to (the absolute value of ((the item at 0 in outX) - (the item at ((the length of outX) - 1) in outX))) + (the absolute value of ((the item at 0 in outY) - (the item at ((the length of outY) - 1) in outY)))
+            if gap < 0.002:
+                remove item ((the length of outX) - 1) from outX
+                remove item ((the length of outY) - 1) from outY
+
+# Twice the signed area of the outline.
+local function the bim revit doubled area of {a pointer to a list:outX} and {a pointer to a list:outY}:
+    execute:
+        set total to 0.0
+        set cornerTotal to the length of outX
+        loop pointCursor from 0 to cornerTotal:
+            set following to the remainder of (pointCursor + 1) divided by cornerTotal
+            set total to total + (((the item at pointCursor in outX) * (the item at following in outY)) - ((the item at following in outX) * (the item at pointCursor in outY)))
+        return total
+
+# Which side of the line from point `first` to point `second` point `third`
+# lies on: positive on the left.
+local function the bim revit side of {integer:third} from {integer:first} to {integer:second} in {a pointer to a list:outX} and {a pointer to a list:outY}:
+    execute:
+        return (((the item at second in outX) - (the item at first in outX)) * ((the item at third in outY) - (the item at first in outY))) - (((the item at second in outY) - (the item at first in outY)) * ((the item at third in outX) - (the item at first in outX)))
+
+# Whether the outline has three corners or more, an area, and no two edges
+# that cross.
+local function bim revit outline {a pointer to a list:outX} and {a pointer to a list:outY} is simple:
+    execute:
+        set cornerTotal to the length of outX
+        if cornerTotal < 3:
+            return false
+        if (the absolute value of (the bim revit doubled area of outX and outY)) < 0.0002:
+            return false
+        loop first from 0 to cornerTotal:
+            set firstEnd to the remainder of (first + 1) divided by cornerTotal
+            loop second from first + 2 to cornerTotal:
+                set secondEnd to the remainder of (second + 1) divided by cornerTotal
+                if secondEnd != first:
+                    set sideA to the bim revit side of second from first to firstEnd in outX and outY
+                    set sideB to the bim revit side of secondEnd from first to firstEnd in outX and outY
+                    set sideC to the bim revit side of first from second to secondEnd in outX and outY
+                    set sideD to the bim revit side of firstEnd from second to secondEnd in outX and outY
+                    if ((sideA * sideB) < 0.0) and ((sideC * sideD) < 0.0):
+                        return false
+        return true
+
+# The largest outline the curves of `curveList` bound, in `outX` and `outY`:
+# how many outlines they bound (the others are openings), 0 when a curve
+# cannot be followed, and -1 when the largest is not simple.
+local function the bim revit outline count of {a pointer to a JSON value:curveList} into {a pointer to a list:outX} and {a pointer to a list:outY} in {a pointer to a bim revit work record:work}:
+    execute:
+        set xs to an empty list of a 64 bit floating-point number
+        set ys to an empty list of a 64 bit floating-point number
+        set starts to an empty list of an integer
+        set bestX to an empty list of a 64 bit floating-point number
+        set bestY to an empty list of a 64 bit floating-point number
+        set found to 0
+        if bim revit curves curveList were chained into xs and ys from starts in work:
+            set found to the length of starts
+            set bestArea to -1.0
+            set best to -1
+            loop runCursor from 0 to the length of starts:
+                copy bim revit run runCursor of xs and ys from starts into bestX with bestY
+                if (the length of bestX) >= 3:
+                    set runArea to the absolute value of (the bim revit doubled area of bestX and bestY)
+                    if runArea > bestArea:
+                        set bestArea to runArea
+                        set best to runCursor
+            clear outX
+            clear outY
+            if best >= 0:
+                copy bim revit run best of xs and ys from starts into outX with outY
+            if (bim revit outline outX and outY is simple) = false:
+                set found to -1
+        free xs
+        free ys
+        free starts
+        free bestX
+        free bestY
+        return found
+
+# The corners of an outline as native file text: the count, then x and y of
+# each.
+local function the bim revit corners text of {a pointer to a list:outX} and {a pointer to a list:outY}:
+    execute:
+        set pieces to an empty list of a string
+        append (the string form of (the length of outX)) to pieces
+        loop pointCursor from 0 to the length of outX:
+            append (the bim revit text of (the item at pointCursor in outX)) to pieces
+            append (the bim revit text of (the item at pointCursor in outY)) to pieces
+        set joinedText to pieces joined with " "
+        free pieces
+        return joinedText
+
+# ---------------------------------------------------------------- floors, ceilings, roofs
+
+# Writes the plate of Revit element `sourceId`: planar type `typeSlot` on
+# level `levelSlot`, its top `top` above the level at its first corner,
+# rising `pitch` toward `heading`.
+local function write bim revit plate {a 64 bit integer:sourceId} of kind {integer:kindCode} typed {integer:typeSlot} on {integer:levelSlot} topped {a 64 bit floating-point number:top} pitched {a 64 bit floating-point number:pitch} toward {a 64 bit floating-point number:heading} around {a pointer to a list:outX} and {a pointer to a list:outY} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set nativeId to the bim revit fresh id in work
+        set plateLine to ((the string form of "plate ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of (the item at typeSlot in (work's typeIds))))
+        set plateLine to (plateLine + ((the string form of " ") + (the string form of (the item at levelSlot in (work's levelIds))))) + ((the string form of " ") + (the bim revit text of top))
+        set plateLine to (plateLine + ((the string form of " ") + (the bim revit text of pitch))) + ((the string form of " ") + (the bim revit text of heading))
+        add bim revit line ((plateLine + (the string form of " ")) + (the bim revit corners text of outX and outY)) in section (bim revit plate section) owned by sourceId to work
+        settle bim revit element sourceId of kind kindCode as nativeId among elementList in work
+
+# The outline of plate `plateNode` (its `curves` or a roof's `edges`) into
+# `outX` and `outY`; false, and the element left with the reason, when it
+# has none that the model can take.
+local function bim revit plate {a pointer to a JSON value:curveList} numbered {a 64 bit integer:sourceId} of kind {integer:kindCode} was outlined into {a pointer to a list:outX} and {a pointer to a list:outY} in {a pointer to a bim revit work record:work}:
+    execute:
+        set outlines to the bim revit outline count of curveList into outX and outY in work
+        if outlines = 0:
+            leave bim revit element sourceId of kind kindCode for (the string form of "its boundary has a curve that is not a line, an arc or an ellipse, or none") in work
+            return false
+        if outlines < 0:
+            leave bim revit element sourceId of kind kindCode for (the string form of "its boundary is not a simple outline") in work
+            return false
+        if outlines > 1:
+            note bim revit ((the bim revit name of kind kindCode) + (the string form of ": openings in the boundary are not carried over, the outer outline is kept")) in work
+        return true
+
+# Floors (role 1) and ceilings (role 3): a floor's offset is its top above
+# the level, a ceiling's its underside.
+local function place bim revit plates {a pointer to a JSON value:plateList} of kind {integer:kindCode} for role {integer:roleCode} with types {a pointer to a JSON value:compoundList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set outX to an empty list of a 64 bit floating-point number
+        set outY to an empty list of a 64 bit floating-point number
+        loop plateCursor from 0 to the bim revit count of plateList:
+            raise bim revit tally (work's readCounts) of kind kindCode
+            set plateNode to the JSON value at index plateCursor in plateList
+            set sourceId to the bim revit whole "id" of plateNode
+            if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                if bim revit plate (the bim revit field "curves" of plateNode) numbered sourceId of kind kindCode was outlined into outX and outY in work:
+                    set fallback to the bim revit metres of (the bim revit amount "thickness" of plateNode) in work
+                    set typeSlot to the bim revit type slot of (the bim revit whole "type" of plateNode) for role roleCode or fallback thick among compoundList in work
+                    set top to the bim revit metres of (the bim revit amount "offset" of plateNode) in work
+                    if roleCode = 3:
+                        set top to top + (the item at typeSlot in (work's typeThicknesses))
+                    set levelSlot to the bim revit level slot of (the bim revit whole "level" of plateNode) or at (the bim revit metres of (the bim revit amount "top_z" of plateNode) in work) in work
+                    write bim revit plate sourceId of kind kindCode typed typeSlot on levelSlot topped top pitched 0.0 toward 0.0 around outX and outY among elementList in work
+        free outX
+        free outY
+
+# Roofs: a footprint roof without a sloping edge is a flat plate, one with
+# a single sloping straight edge a plate pitched from that eave; hip and
+# gable roofs and extrusion roofs have no native equivalent yet.
+local function place bim revit roofs {a pointer to a JSON value:roofList} with types {a pointer to a JSON value:compoundList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set outX to an empty list of a 64 bit floating-point number
+        set outY to an empty list of a 64 bit floating-point number
+        set kindCode to bim revit roof kind
+        loop roofCursor from 0 to the bim revit count of roofList:
+            raise bim revit tally (work's readCounts) of kind kindCode
+            set roofNode to the JSON value at index roofCursor in roofList
+            set sourceId to the bim revit whole "id" of roofNode
+            set edgeList to the bim revit field "edges" of roofNode
+            set sloping to 0
+            set eave to -1
+            loop edgeCursor from 0 to the bim revit count of edgeList:
+                set edgeNode to the JSON value at index edgeCursor in edgeList
+                if (bim revit edgeNode says "slope") and ((the bim revit amount "angle" of edgeNode) > 0.000001):
+                    set sloping to sloping + 1
+                    set eave to edgeCursor
+            if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                if (the bim revit label "kind" of roofNode) = (the string form of "extrusion"):
+                    leave bim revit element sourceId of kind kindCode for (the string form of "an extrusion roof has no native equivalent yet") in work
+                else if sloping > 1:
+                    leave bim revit element sourceId of kind kindCode for (the string form of "more than one sloping edge (a hip or gable roof) has no native equivalent yet") in work
+                else if bim revit plate edgeList numbered sourceId of kind kindCode was outlined into outX and outY in work:
+                    set fallback to the bim revit metres of (the bim revit amount "thickness" of roofNode) in work
+                    set typeSlot to the bim revit type slot of (the bim revit whole "type" of roofNode) for role 2 or fallback thick among compoundList in work
+                    set thickness to the item at typeSlot in (work's typeThicknesses)
+                    set offset to the bim revit metres of (the bim revit amount "offset" of roofNode) in work
+                    set levelSlot to the bim revit level slot of (the bim revit whole "level" of roofNode) or at (the bim revit metres of (the bim revit amount "base_z" of roofNode) in work) in work
+                    if sloping = 0:
+                        write bim revit plate sourceId of kind kindCode typed typeSlot on levelSlot topped (offset + thickness) pitched 0.0 toward 0.0 around outX and outY among elementList in work
+                    else:
+                        set eaveNode to the JSON value at index eave in edgeList
+                        set fromNode to the bim revit field "p0" of eaveNode
+                        set toNode to the bim revit field "p1" of eaveNode
+                        set pitch to the bim revit amount "angle" of eaveNode
+                        if (((the bim revit count of fromNode) < 2) or ((the bim revit count of toNode) < 2)) or (pitch >= 1.4):
+                            leave bim revit element sourceId of kind kindCode for (the string form of "its sloping edge is not a straight line, or steeper than 80 degrees") in work
+                        else:
+                            # The roof rises square to its eave, toward
+                            # the side its outline lies on.
+                            set eaveX to the bim revit metres of (the bim revit entry 0 of fromNode) in work
+                            set eaveY to the bim revit metres of (the bim revit entry 1 of fromNode) in work
+                            set alongX to (the bim revit metres of (the bim revit entry 0 of toNode) in work) - eaveX
+                            set alongY to (the bim revit metres of (the bim revit entry 1 of toNode) in work) - eaveY
+                            set run to the square root of ((alongX * alongX) + (alongY * alongY))
+                            set riseX to (0.0 - alongY) / (the maximum of run and 0.000001)
+                            set riseY to alongX / (the maximum of run and 0.000001)
+                            set middleX to 0.0
+                            set middleY to 0.0
+                            loop pointCursor from 0 to the length of outX:
+                                set middleX to middleX + ((the item at pointCursor in outX) / ((the length of outX) as a 64 bit floating-point number))
+                                set middleY to middleY + ((the item at pointCursor in outY) / ((the length of outX) as a 64 bit floating-point number))
+                            if (((middleX - eaveX) * riseX) + ((middleY - eaveY) * riseY)) < 0.0:
+                                set riseX to 0.0 - riseX
+                                set riseY to 0.0 - riseY
+                            set heading to @intrinsic("call", "libc", "atan2", a 64 bit floating-point number, riseY, riseX)
+                            set slope to (the sine of pitch) / (the cosine of pitch)
+                            set top to (offset + (thickness / (the cosine of pitch))) + (slope * ((((the item at 0 in outX) - eaveX) * riseX) + (((the item at 0 in outY) - eaveY) * riseY)))
+                            write bim revit plate sourceId of kind kindCode typed typeSlot on levelSlot topped top pitched pitch toward heading around outX and outY among elementList in work
+        free outX
+        free outY
+
+# ---------------------------------------------------------------- columns and beams
+
+# The native linear type of `roleCode` (0 column, 1 beam) with a profile
+# `width` by `depth` of `material`, made when it is first asked for: its id.
+local function the bim revit linear type for role {integer:roleCode} sized {a 64 bit floating-point number:width} by {a 64 bit floating-point number:depth} made of {a string:material} titled {a string:title} in {a pointer to a bim revit work record:work}:
+    execute:
+        set stuff to (material with " " replaced by "_") with "\n" replaced by "_"
+        if (the length of stuff) = 0:
+            set stuff to the string form of "concrete"
+        set typeKey to (((the string form of roleCode) + (the string form of ":")) + ((the bim revit millimetres of width) + (the string form of "x"))) + (((the bim revit millimetres of depth) + (the string form of ":")) + (stuff + ((the string form of ":") + title)))
+        loop keyCursor from 0 to the length of (work's linearTypeKeys):
+            if (the item at keyCursor in (work's linearTypeKeys)) = typeKey:
+                return the item at keyCursor in (work's linearTypeIds)
+        set typeId to the bim revit fresh id in work
+        set typeLine to ((the string form of "lineartype ") + (the string form of typeId)) + ((the string form of " ") + (the string form of roleCode))
+        set typeLine to (typeLine + ((the string form of " ") + (the bim revit text of width))) + ((the string form of " ") + (the bim revit text of depth))
+        set typeLine to (typeLine + ((the string form of " 0 ") + stuff)) + ((the string form of " ") + (title + ((the string form of " ") + (((the bim revit millimetres of width) + (the string form of "x")) + (the bim revit millimetres of depth)))))
+        add bim revit line typeLine in section (bim revit linear type section) owned by (0 as a 64 bit integer) to work
+        append typeKey to (work's linearTypeKeys)
+        append typeId to (work's linearTypeIds)
+        return typeId
+
+# Writes a linear element of `typeId` on level `levelSlot` along its axis
+# (heights above the level).
+local function write bim revit linear {a 64 bit integer:sourceId} of kind {integer:kindCode} typed {a 64 bit integer:typeId} on {integer:levelSlot} from {a 64 bit floating-point number:startX} and {a 64 bit floating-point number:startY} at {a 64 bit floating-point number:startZ} to {a 64 bit floating-point number:finishX} with {a 64 bit floating-point number:finishY} over {a 64 bit floating-point number:finishZ} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set nativeId to the bim revit fresh id in work
+        set linearLine to ((the string form of "linear ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of typeId))
+        set linearLine to (linearLine + ((the string form of " ") + (the string form of (the item at levelSlot in (work's levelIds))))) + ((the string form of " ") + (the bim revit text of startX))
+        set linearLine to (linearLine + ((the string form of " ") + (the bim revit text of startY))) + ((the string form of " ") + (the bim revit text of startZ))
+        set linearLine to (linearLine + ((the string form of " ") + (the bim revit text of finishX))) + ((the string form of " ") + (the bim revit text of finishY))
+        set linearLine to (linearLine + ((the string form of " ") + (the bim revit text of finishZ))) + (the string form of " 0")
+        add bim revit line linearLine in section (bim revit linear section) owned by sourceId to work
+        settle bim revit element sourceId of kind kindCode as nativeId among elementList in work
+
+# Columns: upright at their instance's insertion point, from their base
+# level and offset as high as the document says; the profile is the
+# bounding box's size in plan, since the family's section is not read.
+local function place bim revit columns {a pointer to a JSON value:columnList} placed as {a pointer to a JSON value:instanceList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set kindCode to bim revit column kind
+        loop columnCursor from 0 to the bim revit count of columnList:
+            raise bim revit tally (work's readCounts) of kind kindCode
+            set columnNode to the JSON value at index columnCursor in columnList
+            set sourceId to the bim revit whole "id" of columnNode
+            if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                set originNode to 0 as a pointer to a JSON value
+                set instanceSlot to the bim revit slot of sourceId in (the address of (work's instanceMap))
+                if instanceSlot >= 0:
+                    set originNode to the bim revit field "O" of (the JSON value at index instanceSlot in instanceList)
+                if (the bim revit count of originNode) < 3:
+                    leave bim revit element sourceId of kind kindCode for (the string form of "it has no insertion point") in work
+                else:
+                    set spotX to the bim revit metres of (the bim revit entry 0 of originNode) in work
+                    set spotY to the bim revit metres of (the bim revit entry 1 of originNode) in work
+                    set levelSlot to the bim revit level slot of (the bim revit whole "base_level" of columnNode) or at (the bim revit metres of (the bim revit entry 2 of originNode) in work) in work
+                    set foot to the bim revit metres of (the bim revit amount "base_offset" of columnNode) in work
+                    set columnHeight to the bim revit metres of (the bim revit amount "height" of columnNode) in work
+                    set topSlot to the bim revit slot of (the bim revit whole "top_level" of columnNode) in (the address of (work's levelMap))
+                    if (columnHeight <= 0.001) and (topSlot >= 0):
+                        set columnHeight to ((the item at topSlot in (work's levelElevations)) + (the bim revit metres of (the bim revit amount "top_offset" of columnNode) in work)) - ((the item at levelSlot in (work's levelElevations)) + foot)
+                    if columnHeight <= 0.001:
+                        set columnHeight to 3.0
+                        note bim revit (the string form of "columns: a column without a height was made 3 m high") in work
+                    set width to 0.3
+                    set depth to 0.3
+                    set title to the string form of ""
+                    set boxed to false
+                    set elementSlot to the bim revit slot of sourceId in (the address of (work's elementMap))
+                    if elementSlot >= 0:
+                        set elementNode to the JSON value at index elementSlot in elementList
+                        set title to the bim revit label "type" of (the bim revit field "props" of elementNode)
+                        set boxNode to the bim revit field "bbox" of elementNode
+                        if (the bim revit count of boxNode) = 6:
+                            set spanX to the bim revit metres of ((the bim revit entry 3 of boxNode) - (the bim revit entry 0 of boxNode)) in work
+                            set spanY to the bim revit metres of ((the bim revit entry 4 of boxNode) - (the bim revit entry 1 of boxNode)) in work
+                            if (spanX > 0.01) and (spanY > 0.01):
+                                set width to spanX
+                                set depth to spanY
+                                set boxed to true
+                    if boxed:
+                        note bim revit (the string form of "columns: the profile is the bounding box in plan, the family's section is not read") in work
+                    else:
+                        note bim revit (the string form of "columns: given a 300 mm square profile, the reader gave no bounding box") in work
+                    if (the length of title) = 0:
+                        set title to the string form of "Column"
+                    set typeId to the bim revit linear type for role 0 sized width by depth made of (the string form of "concrete") titled title in work
+                    write bim revit linear sourceId of kind kindCode typed typeId on levelSlot from spotX and spotY at foot to spotX with spotY over (foot + columnHeight) among elementList in work
+
+# Beams, for a reader that gives their axis (the contract's `beams`).
+local function place bim revit beams {a pointer to a JSON value:beamList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set kindCode to bim revit beam kind
+        loop beamCursor from 0 to the bim revit count of beamList:
+            raise bim revit tally (work's readCounts) of kind kindCode
+            set beamNode to the JSON value at index beamCursor in beamList
+            set sourceId to the bim revit whole "id" of beamNode
+            if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                set fromNode to the bim revit field "p0" of beamNode
+                set toNode to the bim revit field "p1" of beamNode
+                set startX to the bim revit metres of (the bim revit entry 0 of fromNode) in work
+                set startY to the bim revit metres of (the bim revit entry 1 of fromNode) in work
+                set startZ to the bim revit metres of (the bim revit entry 2 of fromNode) in work
+                set finishX to the bim revit metres of (the bim revit entry 0 of toNode) in work
+                set finishY to the bim revit metres of (the bim revit entry 1 of toNode) in work
+                set finishZ to the bim revit metres of (the bim revit entry 2 of toNode) in work
+                set run to the square root of ((((finishX - startX) * (finishX - startX)) + ((finishY - startY) * (finishY - startY))) + ((finishZ - startZ) * (finishZ - startZ)))
+                if (((the bim revit count of fromNode) < 3) or ((the bim revit count of toNode) < 3)) or (run < 0.01):
+                    leave bim revit element sourceId of kind kindCode for (the string form of "it has no axis") in work
+                else:
+                    set levelSlot to the bim revit level slot of (the bim revit whole "level" of beamNode) or at (the minimum of startZ and finishZ) in work
+                    set elevation to the item at levelSlot in (work's levelElevations)
+                    set width to the bim revit metres of (the bim revit amount "width" of beamNode) in work
+                    set depth to the bim revit metres of (the bim revit amount "depth" of beamNode) in work
+                    if width <= 0.001:
+                        set width to 0.2
+                    if depth <= 0.001:
+                        set depth to 0.4
+                    set title to the bim revit label "name" of beamNode
+                    if (the length of title) = 0:
+                        set title to the string form of "Beam"
+                    set stuffName to the bim revit label "material" of beamNode
+                    if (the length of stuffName) = 0:
+                        set stuffName to the string form of "steel"
+                    set typeId to the bim revit linear type for role 1 sized width by depth made of stuffName titled title in work
+                    write bim revit linear sourceId of kind kindCode typed typeId on levelSlot from startX and startY at (startZ - elevation) to finishX with finishY over (finishZ - elevation) among elementList in work
+
+# ---------------------------------------------------------------- stairs, railings, rooms
+
+# Stairs of one straight run become native stairs along the run's path; the
+# native stair climbs to the storey above its level. Others keep their mesh.
+local function place bim revit stairs {a pointer to a JSON value:stairList} with runs {a pointer to a JSON value:runList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set kindCode to bim revit stair kind
+        set reason to the string form of "it is not one straight run with a path and a riser count"
+        loop stairCursor from 0 to the bim revit count of stairList:
+            raise bim revit tally (work's readCounts) of kind kindCode
+            set stairNode to the JSON value at index stairCursor in stairList
+            set sourceId to the bim revit whole "id" of stairNode
+            if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                set ownRuns to the bim revit field "runs" of stairNode
+                set pathNode to 0 as a pointer to a JSON value
+                set runId to (0 - 1) as a 64 bit integer
+                if (the bim revit count of ownRuns) = 1:
+                    set runId to the bim revit id in (the JSON value at index 0 in ownRuns)
+                    set pathList to the bim revit field "path" of (the bim revit field (the string form of runId) of (the bim revit field "run_geometry" of stairNode))
+                    if (the bim revit count of pathList) = 1:
+                        set pathNode to the JSON value at index 0 in pathList
+                set fromNode to the bim revit field "p0" of pathNode
+                set toNode to the bim revit field "p1" of pathNode
+                set risers to the bim revit whole "risers" of stairNode
+                set startX to the bim revit metres of (the bim revit entry 0 of fromNode) in work
+                set startY to the bim revit metres of (the bim revit entry 1 of fromNode) in work
+                set finishX to the bim revit metres of (the bim revit entry 0 of toNode) in work
+                set finishY to the bim revit metres of (the bim revit entry 1 of toNode) in work
+                set run to the square root of (((finishX - startX) * (finishX - startX)) + ((finishY - startY) * (finishY - startY)))
+                set straight to ((the bim revit count of fromNode) >= 2) and ((the bim revit count of toNode) >= 2)
+                if (the bim revit field "C" of pathNode) != (0 as a pointer to a JSON value):
+                    set straight to false
+                if ((straight = false) or (run < 0.05)) or (risers < (2 as a 64 bit integer)):
+                    leave bim revit element sourceId of kind kindCode for reason in work
+                else:
+                    set width to 1.0
+                    loop runCursor from 0 to the bim revit count of runList:
+                        set runNode to the JSON value at index runCursor in runList
+                        if (the bim revit whole "id" of runNode) = runId:
+                            if (the bim revit amount "width" of runNode) > 0.0:
+                                set width to the bim revit metres of (the bim revit amount "width" of runNode) in work
+                    set levelSlot to the bim revit level slot of (the bim revit whole "base_level" of stairNode) or at (the bim revit metres of (the bim revit entry 2 of fromNode) in work) in work
+                    set nativeId to the bim revit fresh id in work
+                    set stairLine to ((the string form of "stair ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of (the item at levelSlot in (work's levelIds))))
+                    set stairLine to (stairLine + ((the string form of " ") + (the bim revit text of startX))) + ((the string form of " ") + (the bim revit text of startY))
+                    set stairLine to (stairLine + ((the string form of " ") + (the bim revit text of finishX))) + ((the string form of " ") + (the bim revit text of finishY))
+                    set stairLine to (stairLine + ((the string form of " ") + (the bim revit text of width))) + (((the string form of " ") + (the string form of risers)) + (the string form of " concrete"))
+                    add bim revit line stairLine in section (bim revit stair section) owned by sourceId to work
+                    keep bim revit slot (the length of (work's stairIds)) for sourceId in (the address of (work's stairMap))
+                    append nativeId to (work's stairIds)
+                    settle bim revit element sourceId of kind kindCode as nativeId among elementList in work
+
+# Railings along their path, on their stair when that became native.
+local function place bim revit railings {a pointer to a JSON value:railingList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set kindCode to bim revit railing kind
+        set xs to an empty list of a 64 bit floating-point number
+        set ys to an empty list of a 64 bit floating-point number
+        set starts to an empty list of an integer
+        set outX to an empty list of a 64 bit floating-point number
+        set outY to an empty list of a 64 bit floating-point number
+        loop railingCursor from 0 to the bim revit count of railingList:
+            raise bim revit tally (work's readCounts) of kind kindCode
+            set railingNode to the JSON value at index railingCursor in railingList
+            set sourceId to the bim revit whole "id" of railingNode
+            if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                clear xs
+                clear ys
+                clear starts
+                clear outX
+                clear outY
+                set pathList to the bim revit field "path" of railingNode
+                set followed to bim revit curves pathList were chained into xs and ys from starts in work
+                if followed and ((the length of starts) = 1):
+                    # An open run: every point that does not repeat the one
+                    # before.
+                    loop pointCursor from 0 to the length of xs:
+                        set distinct to true
+                        if (the length of outX) > 0:
+                            if ((the absolute value of ((the item at pointCursor in xs) - (the item at ((the length of outX) - 1) in outX))) + (the absolute value of ((the item at pointCursor in ys) - (the item at ((the length of outY) - 1) in outY)))) < 0.002:
+                                set distinct to false
+                        if distinct:
+                            append (the item at pointCursor in xs) to outX
+                            append (the item at pointCursor in ys) to outY
+                if (the length of outX) < 2:
+                    leave bim revit element sourceId of kind kindCode for (the string form of "its path is not one run of lines and arcs") in work
+                else:
+                    set railHeight to the bim revit metres of (the bim revit amount "height" of railingNode) in work
+                    if railHeight <= 0.001:
+                        set railHeight to 0.9
+                        note bim revit (the string form of "railings: no height in the document, 900 mm taken") in work
+                    set hostText to the string form of "0"
+                    set hostSlot to the bim revit slot of (the bim revit whole "host" of railingNode) in (the address of (work's stairMap))
+                    if hostSlot >= 0:
+                        set hostText to the string form of (the item at hostSlot in (work's stairIds))
+                    set levelSlot to the bim revit level slot of (the bim revit whole "level" of railingNode) or at (the bim revit metres of (the bim revit entry 2 of (the bim revit field "p0" of (the JSON value at index 0 in pathList))) in work) in work
+                    set nativeId to the bim revit fresh id in work
+                    set railingLine to ((the string form of "railing ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of (the item at levelSlot in (work's levelIds))))
+                    set railingLine to (railingLine + ((the string form of " ") + hostText)) + ((the string form of " ") + (the bim revit text of railHeight))
+                    add bim revit line ((railingLine + (the string form of " ")) + ((the bim revit corners text of outX and outY) + (the string form of " steel"))) in section (bim revit railing section) owned by sourceId to work
+                    settle bim revit element sourceId of kind kindCode as nativeId among elementList in work
+        free xs
+        free ys
+        free starts
+        free outX
+        free outY
+
+# Rooms, for a reader that gives their boundary (the contract's `rooms`).
+local function place bim revit rooms {a pointer to a JSON value:roomList} among {a pointer to a JSON value:elementList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set kindCode to bim revit room kind
+        set outX to an empty list of a 64 bit floating-point number
+        set outY to an empty list of a 64 bit floating-point number
+        loop roomCursor from 0 to the bim revit count of roomList:
+            raise bim revit tally (work's readCounts) of kind kindCode
+            set roomNode to the JSON value at index roomCursor in roomList
+            set sourceId to the bim revit whole "id" of roomNode
+            if (bim revit element sourceId of kind kindCode was refused in work) = false:
+                clear outX
+                clear outY
+                set cornerList to the bim revit field "boundary" of roomNode
+                loop cornerCursor from 0 to the bim revit count of cornerList:
+                    set cornerNode to the JSON value at index cornerCursor in cornerList
+                    append (the bim revit metres of (the bim revit entry 0 of cornerNode) in work) to outX
+                    append (the bim revit metres of (the bim revit entry 1 of cornerNode) in work) to outY
+                if (bim revit outline outX and outY is simple) = false:
+                    leave bim revit element sourceId of kind kindCode for (the string form of "its boundary is not a simple outline") in work
+                else:
+                    set levelSlot to the bim revit level slot of (the bim revit whole "level" of roomNode) or at 0.0 in work
+                    set roomHeight to the bim revit metres of (the bim revit amount "height" of roomNode) in work
+                    if roomHeight <= 0.001:
+                        set roomHeight to the item at levelSlot in (work's levelHeights)
+                    set roomName to the bim revit label "name" of roomNode
+                    if (the length of roomName) = 0:
+                        set roomName to the string form of "Room"
+                    set nativeId to the bim revit fresh id in work
+                    set roomLine to ((the string form of "spaceobject ") + (the string form of nativeId)) + ((the string form of " ") + (the string form of (the item at levelSlot in (work's levelIds))))
+                    set roomLine to (roomLine + ((the string form of " ") + (the bim revit text of roomHeight))) + ((the string form of " ") + (the bim revit corners text of outX and outY))
+                    add bim revit line ((roomLine + (the string form of " ")) + roomName) in section (bim revit space section) owned by sourceId to work
+                    set roomNumber to the bim revit label "number" of roomNode
+                    if (the length of roomNumber) > 0:
+                        add bim revit line ((((the string form of "spacenumber ") + (the string form of nativeId)) + (the string form of " ")) + roomNumber) in section (bim revit space number section) owned by sourceId to work
+                    settle bim revit element sourceId of kind kindCode as nativeId among elementList in work
+        free outX
+        free outY
+
+# ---------------------------------------------------------------- meshes
+
+# The mesh `meshNode` as a free mesh on the level its lowest point stands
+# in, its heights from that level: the native id, or -1 for a mesh without
+# three points and a triangle, with a point number out of range, or larger
+# than a native mesh may be.
+local function the bim revit mesh id of {a pointer to a JSON value:meshNode} owned by {a 64 bit integer:sourceId} in {a pointer to a bim revit work record:work}:
+    execute:
+        set none to (0 - 1) as a 64 bit integer
+        set pointList to the bim revit field "points" of meshNode
+        set cornerList to the bim revit field "triangles" of meshNode
+        set pointTotal to (the bim revit count of pointList) / 3
+        set triangleTotal to (the bim revit count of cornerList) / 3
+        if (pointTotal < 3) or (triangleTotal < 1):
+            return none
+        if (pointTotal > 1000000) or (triangleTotal > 2500000):
+            note bim revit (the string form of "other elements: a mesh of more than a million points or 2.5 million triangles was left out") in work
+            return none
+        loop cornerCursor from 0 to triangleTotal * 3:
+            set corner to the bim revit id in (the JSON value at index cornerCursor in cornerList)
+            if (corner < (0 as a 64 bit integer)) or (corner >= (pointTotal as a 64 bit integer)):
+                return none
+        set lowest to the bim revit entry 2 of pointList
+        loop pointCursor from 1 to pointTotal:
+            set lowest to the minimum of lowest and (the bim revit entry ((pointCursor * 3) + 2) of pointList)
+        set levelSlot to the bim revit level slot at (the bim revit metres of lowest in work) in work
+        set elevation to the item at levelSlot in (work's levelElevations)
+        set nativeId to the bim revit fresh id in work
+        set pieces to an empty list of a string
+        append (the string form of "mesh") to pieces
+        append (the string form of nativeId) to pieces
+        append (the string form of (the item at levelSlot in (work's levelIds))) to pieces
+        append (the string form of pointTotal) to pieces
+        loop pointCursor from 0 to pointTotal:
+            append (the bim revit text of (the bim revit metres of (the bim revit entry (pointCursor * 3) of pointList) in work)) to pieces
+            append (the bim revit text of (the bim revit metres of (the bim revit entry ((pointCursor * 3) + 1) of pointList) in work)) to pieces
+            append (the bim revit text of ((the bim revit metres of (the bim revit entry ((pointCursor * 3) + 2) of pointList) in work) - elevation)) to pieces
+        append (the string form of (triangleTotal * 4)) to pieces
+        loop triangleCursor from 0 to triangleTotal:
+            append (the string form of "3") to pieces
+            loop cornerCursor from 0 to 3:
+                append (the text of (the JSON value at index ((triangleCursor * 3) + cornerCursor) in cornerList)) to pieces
+        add bim revit line (pieces joined with " ") in section (bim revit mesh section) owned by sourceId to work
+        free pieces
+        return nativeId
+
+# Every element the reader drew that did not become native, as a free mesh
+# with its category and parameters; then what the reader drew without
+# saying which element it is. An element that was to be native and has no
+# mesh is counted as skipped.
+local function place bim revit meshes {a pointer to a JSON value:elementList} and loose {a pointer to a JSON value:looseList} in {a pointer to a bim revit work record:work}:
+    execute:
+        set none to (0 - 1) as a 64 bit integer
+        loop elementCursor from 0 to the bim revit count of elementList:
+            set elementNode to the JSON value at index elementCursor in elementList
+            set sourceId to the bim revit whole "id" of elementNode
+            if (the bim revit slot of sourceId in (the address of (work's consumed))) < 0:
+                set kindCode to the bim revit slot of sourceId in (the address of (work's pending))
+                if kindCode < 0:
+                    set kindCode to bim revit other kind
+                    raise bim revit tally (work's readCounts) of kind kindCode
+                set nativeId to the bim revit mesh id of (the bim revit field "mesh" of elementNode) owned by sourceId in work
+                if nativeId != none:
+                    keep bim revit slot 1 for sourceId in (the address of (work's meshed))
+                    raise bim revit tally (work's meshCounts) of kind kindCode
+                    describe bim revit element sourceId as nativeId among elementList in work
+                else if kindCode = bim revit other kind:
+                    raise bim revit tally (work's skipCounts) of kind kindCode
+                    note bim revit (the string form of "other elements: drawn by the reader without a usable mesh") in work
+        loop looseCursor from 0 to the bim revit count of looseList:
+            set looseNode to the JSON value at index looseCursor in looseList
+            raise bim revit tally (work's readCounts) of kind (bim revit other kind)
+            set nativeId to the bim revit mesh id of (the bim revit field "mesh" of looseNode) owned by (0 as a 64 bit integer) in work
+            if nativeId != none:
+                raise bim revit tally (work's meshCounts) of kind (bim revit other kind)
+                add bim revit property (the string form of "Category") saying (the bim revit label "name" of looseNode) in set (the string form of "Revit") typed (the string form of "IfcLabel") of nativeId to work
+                note bim revit (the string form of "other elements: a mesh of several elements the reader did not tell apart") in work
+            else:
+                raise bim revit tally (work's skipCounts) of kind (bim revit other kind)
+        loop pendingCursor from 0 to the length of (work's pending's keys):
+            if (the bim revit slot of (the item at pendingCursor in (work's pending's keys)) in (the address of (work's meshed))) < 0:
+                raise bim revit tally (work's skipCounts) of kind (the item at pendingCursor in (work's pending's slots))
+                note bim revit (((the bim revit name of kind (the item at pendingCursor in (work's pending's slots))) + (the string form of ": not native and without a mesh from the reader, so left out"))) in work
+
+# ---------------------------------------------------------------- the import
+
+# The lines of `work` in the order of their sections, with the element each
+# was written for in `owners`.
+local function the bim revit body of {a pointer to a bim revit work record:work} owned as {a pointer to a list:owners}:
+    execute:
+        set ordered to an empty list of a string
+        loop sectionCursor from 0 to the bim revit section count:
+            loop lineCursor from 0 to the length of (work's lineTexts):
+                if (the item at lineCursor in (work's lineSections)) = sectionCursor:
+                    append (the item at lineCursor in (work's lineTexts)) to ordered
+                    append (the item at lineCursor in (work's lineOwners)) to owners
+        set bodyText to ordered joined with "\n"
+        free ordered
+        return bodyText
+
+# The report of `work`: a line per kind that the document held, then the
+# notes, each with how often it held.
+local function the bim revit report of {a pointer to a bim revit work record:work} headed {a string:heading}:
+    execute:
+        set rows to an empty list of a string
+        append heading to rows
+        loop kindCursor from 0 to the bim revit kind count:
+            set readTotal to the item at kindCursor in (work's readCounts)
+            set nativeTotal to the item at kindCursor in (work's nativeCounts)
+            set meshTotal to the item at kindCursor in (work's meshCounts)
+            set skipTotal to the item at kindCursor in (work's skipCounts)
+            if (((readTotal + nativeTotal) + meshTotal) + skipTotal) > 0:
+                set row to (((the bim revit name of kind kindCursor) + (the string form of ": ")) + (the string form of readTotal)) + (the string form of " read, ")
+                set row to ((row + (the string form of nativeTotal)) + (the string form of " native, ")) + ((the string form of meshTotal) + (the string form of " as mesh, "))
+                append ((row + (the string form of skipTotal)) + (the string form of " skipped")) to rows
+        if (the length of (work's noteTexts)) > 0:
+            append (the string form of "notes:") to rows
+        loop noteCursor from 0 to the length of (work's noteTexts):
+            append ((((the string form of "  ") + (the string form of (the item at noteCursor in (work's noteCounts)))) + (the string form of " x ")) + (the item at noteCursor in (work's noteTexts))) to rows
+        set written to rows joined with "\n"
+        free rows
+        return written + (the string form of "\n")
+
+local function a bim revit refusal saying {a string:reason}:
+    execute:
+        return @intrinsic("construct", a bim revit import record, false, reason, the string form of "", the string form of "", an empty list of a 64 bit integer, 0, 0, 0)
+
+# The import of the reader's document `content`, leaving the elements of
+# `demotions` (refused by the model's own reading on a former attempt) as
+# meshes. Refused, with the reason, when `content` is not a document of the
+# format or of a version this importer does not know.
+function the bim revit import of {a string:content} without {a pointer to a list:demotions}:
+    execute:
+        set parsed to the JSON document parsed from content
+        if parsed failed:
+            return a bim revit refusal saying ((the string form of "the reader's output is not JSON at byte ") + (the string form of (the JSON error position in parsed)))
+        set document to the value of parsed
+        if (the bim revit label "format" of document) != (the string form of "rvt-convert"):
+            free parsed
+            return a bim revit refusal saying (the string form of "the reader's output is not an rvt-convert document")
+        set versionRead to the bim revit whole "version" of document
+        if (versionRead < (1 as a 64 bit integer)) or (versionRead > ((the bim revit format version) as a 64 bit integer)):
+            free parsed
+            return a bim revit refusal saying ((((the string form of "the reader writes format version ") + (the string form of versionRead)) + (the string form of ", this importer reads version ")) + (the string form of (the bim revit format version)))
+        set state to a new bim revit work
+        set work to the address of state
+        set unitName to the bim revit label "length" of (the bim revit field "units" of document)
+        if unitName = (the string form of "ft"):
+            set work's scale to 0.3048
+        else if unitName = (the string form of "m"):
+            set work's scale to 1.0
+        else:
+            free parsed
+            return a bim revit refusal saying (((the string form of "the reader's length unit \"") + unitName) + (the string form of "\" is not ft or m"))
+        loop demotionCursor from 0 to the length of demotions:
+            set demotion to the item at demotionCursor in demotions
+            keep bim revit slot (the length of (work's demotedReasons)) for demotion's sourceId in (the address of (work's demoted))
+            append demotion's reason to (work's demotedReasons)
+        # Where each compound type, drawn element and family instance stands
+        # in its list.
+        set compoundList to the bim revit field "compound_types" of document
+        loop listCursor from 0 to the bim revit count of compoundList:
+            keep bim revit slot listCursor for (the bim revit whole "id" of (the JSON value at index listCursor in compoundList)) in (the address of (work's compoundMap))
+        set elementList to the bim revit field "elements" of document
+        loop listCursor from 0 to the bim revit count of elementList:
+            keep bim revit slot listCursor for (the bim revit whole "id" of (the JSON value at index listCursor in elementList)) in (the address of (work's elementMap))
+        set instanceList to the bim revit field "instances" of document
+        loop listCursor from 0 to the bim revit count of instanceList:
+            keep bim revit slot listCursor for (the bim revit whole "id" of (the JSON value at index listCursor in instanceList)) in (the address of (work's instanceMap))
+        place bim revit materials (the bim revit field "materials" of document) in work
+        place bim revit levels (the bim revit field "levels" of document) in work
+        place bim revit grids (the bim revit field "grids" of document) in work
+        place bim revit walls (the bim revit field "walls" of document) with types compoundList among elementList in work
+        place bim revit openings instanceList hosted as (the bim revit field "hosted" of document) among elementList in work
+        place bim revit plates (the bim revit field "floors" of document) of kind (bim revit floor kind) for role 1 with types compoundList among elementList in work
+        place bim revit plates (the bim revit field "ceilings" of document) of kind (bim revit ceiling kind) for role 3 with types compoundList among elementList in work
+        place bim revit roofs (the bim revit field "roofs" of document) with types compoundList among elementList in work
+        place bim revit columns (the bim revit field "columns" of document) placed as instanceList among elementList in work
+        place bim revit beams (the bim revit field "beams" of document) among elementList in work
+        place bim revit stairs (the bim revit field "stairs" of document) with runs (the bim revit field "stairs_runs" of document) among elementList in work
+        place bim revit railings (the bim revit field "railings" of document) among elementList in work
+        place bim revit rooms (the bim revit field "rooms" of document) among elementList in work
+        place bim revit meshes elementList and loose (the bim revit field "loose_meshes" of document) in work
+        # What the editor needs in every model: a wall type, a door type and
+        # a window type.
+        if work's wallTypeSeen = false:
+            ignore (the bim revit type slot of ((0 - 1) as a 64 bit integer) for role 0 or 0.2 thick among compoundList in work)
+        if work's doorTypeSeen = false:
+            add bim revit line (((the string form of "openingtype ") + (the string form of (the bim revit fresh id in work))) + (the string form of " 0.9 2.1 0 0.05 1 Door 900x2100")) in section (bim revit opening type section) owned by (0 as a 64 bit integer) to work
+        if work's windowTypeSeen = false:
+            add bim revit line (((the string form of "openingtype ") + (the string form of (the bim revit fresh id in work))) + (the string form of " 1.2 1.5 0.9 0.05 0 Window 1200x1500")) in section (bim revit opening type section) owned by (0 as a 64 bit integer) to work
+        # What the reader did not draw (views, annotation, types, settings)
+        # is not imported; the report says how much that is.
+        set undrawnList to the bim revit field "undrawn" of document
+        set undrawnTotal to 0.0
+        loop listCursor from 0 to the bim revit count of undrawnList:
+            set undrawnTotal to undrawnTotal + (the bim revit amount "count" of (the JSON value at index listCursor in undrawnList))
+        if undrawnTotal > 0.0:
+            note bim revit ((((the string form of "not drawn by the reader and not imported (views, annotation, types, settings): ") + (the bim revit rounded text of undrawnTotal)) + (the string form of " elements in ")) + ((the string form of (the bim revit count of undrawnList)) + (the string form of " categories"))) in work
+        set owners to an empty list of a 64 bit integer
+        set bodyText to the bim revit body of work owned as owners
+        set headText to ((the string form of "BIM-SLICE 1\nnext ") + (the string form of work's nextId)) + (the string form of "\nunits mm\n")
+        set sourceNode to the bim revit field "source" of document
+        set readerNode to the bim revit field "reader" of document
+        set heading to (the string form of "Revit import of ") + (the bim revit label "file" of sourceNode)
+        set yearRead to the bim revit whole "revit_version" of sourceNode
+        if yearRead > (0 as a 64 bit integer):
+            set heading to (heading + (the string form of ", Revit ")) + (the string form of yearRead)
+        set sizeRead to the bim revit whole "element_count" of sourceNode
+        if sizeRead >= (0 as a 64 bit integer):
+            set heading to ((heading + (the string form of ", ")) + (the string form of sizeRead)) + (the string form of " elements in the file")
+        set heading to ((heading + (the string form of "; reader ")) + (the bim revit label "name" of readerNode)) + ((the string form of " ") + (the bim revit label "version" of readerNode))
+        set heading to (heading + (the string form of ", format ")) + (the string form of versionRead)
+        set nativeTotal to 0
+        set meshTotal to 0
+        set skipTotal to 0
+        loop kindCursor from 0 to the bim revit kind count:
+            set nativeTotal to nativeTotal + (the item at kindCursor in (work's nativeCounts))
+            set meshTotal to meshTotal + (the item at kindCursor in (work's meshCounts))
+            set skipTotal to skipTotal + (the item at kindCursor in (work's skipCounts))
+        set reportText to the bim revit report of work headed heading
+        free parsed
+        return @intrinsic("construct", a bim revit import record, true, the string form of "", (headText + bodyText) + (the string form of "\n"), reportText, owners, nativeTotal, meshTotal, skipTotal)

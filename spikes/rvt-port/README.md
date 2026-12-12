@@ -18,7 +18,7 @@ between them is a separate program that speaks a line protocol on `127.0.0.1`.
 
 | File | What it is |
 |---|---|
-| `Cargo.toml`, `Cargo.lock`, `src/main.rs` | A standalone crate, its own workspace root, producing one binary `rvt-port`. It depends on `rvt-read`, `rvt-model` and `rvt-export` by git revision `fc9c5ac7061e22f35d315685d5167aa33cee9ed2`, the revision Open 3D Viewer pins. |
+| `Cargo.toml`, `Cargo.lock`, `src/main.rs` | A standalone crate, its own workspace root, producing one binary `rvt-port`. It depends on `rvt-read`, `rvt-model` and `rvt-export` by git revision `d055526424d6c1d8fcff9c3a72613879eaa5df1f`, the upstream head of 24 November 2026 and the first revision under LGPL-3.0-or-later (it was `fc9c5ac7`, declared proprietary, until 3 December). `src/convert.rs` is the one-shot mode. |
 | `client.py` | A client in standard-library Python: starts the server, runs either a protocol self-test or a walk through a real file. |
 | `.gitignore` | Keeps `target/` out of the repository. |
 
@@ -30,7 +30,18 @@ cargo build --release                       # fetches rvt-dll and five crates.io
 python3 client.py --self-test               # no Revit file needed
 python3 client.py /absolute/path/model.rvt  # summary, a few elements, exports
 ./target/release/rvt-port --port 47810      # or by hand; 47810 is the default, 0 = any free port
+./target/release/rvt-port convert /path/model.rvt /path/model.json   # one shot, no port
 ```
+
+## One-shot mode
+
+`rvt-port convert IN.rvt OUT.json` writes the whole model as one JSON document and exits; no
+port, no state. This is what Open BIM Studio's File > Open runs
+(`exchange/ifcx/bim_revit_open.dl`): starting a process and reading a file is all the editor
+needs, where the port would need sockets in the platform shim. The document is format
+`rvt-convert` version 1, specified in
+[`docs/notes/revit-convert-contract.md`](../../docs/notes/revit-convert-contract.md). The port
+stays for the automation side.
 
 The server prints one line, `rvt-port listening on 127.0.0.1:PORT`, and then serves until it
 receives `shutdown`. The client writes its output to `~/.cache/obs-loop/rvt-port/` (`--out DIR`
@@ -141,7 +152,8 @@ Machine: AMD Ryzen 7 9700X, Linux 7.0 x86_64, rustc 1.87.0, 2 December 2026.
 | Dependencies beyond rvt-dll | `serde`, `serde_json` (and, through rvt-dll, `flate2`, `earcutr`, `delaunator`) |
 | rvt-dll repository | untouched: cargo builds it in its own cache from the pinned revision |
 | Open BIM Studio build | untouched: nothing outside `spikes/rvt-port/` changed |
-| `client.py --self-test` | passed: 14 accepted requests, 21 refusals and one malformed line, every reply under 1 ms, 0.03 s in total including server start and stop |
+| `client.py --self-test` | passed: 14 accepted requests, 21 refusals and one malformed line, every reply under 1 ms, 0.03 s in total including server start and stop; since 3 December also `convert` on the empty container (599 bytes, 21 empty lists) and four refusals |
+| Build against the upstream head `d0555264` | compiled without a change to the spike's code, 12.9 s; the self-test passes as before |
 | Listening address | `127.0.0.1` only (checked with `ss -ltn`) |
 | Shutdown | the `shutdown` verb ends the process with exit code 0 |
 

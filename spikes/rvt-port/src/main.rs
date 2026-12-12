@@ -4,6 +4,12 @@
 //! one line of JSON, `{"ok": true, "result": …, "ms": n}` or `{"ok": false, "error": "…"}`.
 //! Open documents live in memory only, by handle; nothing is written except the file an
 //! `export` request names.
+//!
+//! A second, one-shot mode needs no port: `rvt-port convert IN.rvt OUT.json` writes the whole
+//! model as one JSON document (`convert.rs`; the contract is
+//! docs/notes/revit-convert-contract.md) and exits. Open BIM Studio's File > Open runs that.
+
+mod convert;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,7 +26,7 @@ use serde_json::{json, Value};
 const DEFAULT_PORT: u16 = 47810;
 const PROTOCOL: u32 = 1;
 /// The rvt-dll commit this binary is built against (Cargo.toml pins the same one).
-const LIBRARY_REV: &str = "fc9c5ac7061e22f35d315685d5167aa33cee9ed2";
+pub(crate) const LIBRARY_REV: &str = "d055526424d6c1d8fcff9c3a72613879eaa5df1f";
 /// A request line longer than this closes the connection.
 const MAX_REQUEST: u64 = 1 << 20;
 const MAX_DOCUMENTS: usize = 8;
@@ -57,7 +63,16 @@ type Answer = Result<Value, String>;
 
 fn main() {
     let mut port = DEFAULT_PORT;
-    let mut args = std::env::args().skip(1);
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    match all.first().map(String::as_str) {
+        Some("convert") => std::process::exit(convert::run(&all[1..])),
+        Some("--version") => {
+            println!("rvt-port {} convert-format {} rvt-dll {LIBRARY_REV}", env!("CARGO_PKG_VERSION"), convert::FORMAT_VERSION);
+            return;
+        }
+        _ => {}
+    }
+    let mut args = all.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--port" => match args.next().and_then(|p| p.parse().ok()) {
@@ -65,7 +80,7 @@ fn main() {
                 None => fail("--port needs a number (0 lets the system pick a free port)"),
             },
             "--help" | "-h" => {
-                println!("usage: rvt-port [--port N]   (default {DEFAULT_PORT}; listens on 127.0.0.1 only)");
+                println!("usage: rvt-port [--port N]   (default {DEFAULT_PORT}; listens on 127.0.0.1 only)\n       rvt-port convert IN.rvt OUT.json\n       rvt-port --version");
                 return;
             }
             other => fail(&format!("unknown argument {other:?}")),
@@ -394,7 +409,7 @@ fn elements(doc: &Document, request: &Value) -> Answer {
 }
 
 /// The library's own typed readers, as it serialises them (lengths in feet).
-fn typed(doc: &Document, kind: &str) -> Answer {
+pub(crate) fn typed(doc: &Document, kind: &str) -> Answer {
     match kind {
         "levels" => to_value(doc.levels()),
         "walls" => to_value(doc.walls()),
@@ -427,7 +442,7 @@ fn typed(doc: &Document, kind: &str) -> Answer {
 /// element id) by parameter id, with the caption and spec of project, shared and family
 /// parameters (positive ids). Built-in parameters (negative ids) come without a name: the
 /// library has no table of them. Computed values (length, area, volume) are not stored.
-fn params(doc: &Document, o: &ObjectView) -> Vec<Value> {
+pub(crate) fn params(doc: &Document, o: &ObjectView) -> Vec<Value> {
     let mut out = Vec::new();
     let sets = [("m_pParamValueSetDouble", "number"), ("m_pParamValueSetInt", "integer"), ("m_pParamValueSetAString", "text"), ("m_pParamValueSetElementId", "element")];
     for (field, kind) in sets {
@@ -460,7 +475,7 @@ fn params(doc: &Document, o: &ObjectView) -> Vec<Value> {
 
 /// Grids through the generic object view: name and the line of the grid's vertical plane over
 /// the plane's extents (feet, model coordinates). Arc grids have no plane and are left out.
-fn grids(doc: &Document) -> Vec<Value> {
+pub(crate) fn grids(doc: &Document) -> Vec<Value> {
     let mut out = Vec::new();
     for id in doc.object_ids_of_class("Grid") {
         let Some(o) = doc.object(id) else { continue };
