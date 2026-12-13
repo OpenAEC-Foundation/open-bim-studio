@@ -1,0 +1,866 @@
+# SPDX-License-Identifier: MPL-2.0
+# Dimensions placed by hand in a section or an elevation, with Revit's
+# Aligned Dimension as the example, as the aligned tool (DI) places them in
+# a plan (`bim_dimension_tools.dl`): a click on a reference adds it to the
+# string being picked (a click on one in it takes it out again), a click
+# where no reference is places the string's line through that spot, the
+# tool stays active for the next string; Enter drops the string begun, Esc
+# leaves the tool. The reference under the pointer is marked before the
+# click and the string is drawn through the pointer while it is picked.
+#
+# A reference is what the view shows of the model, so that the dimension
+# stays associative: an upright edge is a feature of the plan seen where
+# the view's line meets it (a wall's face, centre line or end, an
+# opening's jamb, a grid, a floor's or roof's edge, a face or axis of a
+# column or beam, of a stair or ramp); a level edge is a height (a storey's
+# level, an element's top or bottom, an opening's sill or head, a plate's
+# top); a point is an upright of an element at one of its heights (`bim
+# view point feature`). `the bim feature of … seen in view` resolves them
+# in the view's coordinates, the dimension keeps the view as its own
+# (`viewId`): the view alone draws it, on screen and on its sheets.
+#
+# Between upright edges the string measures across (a horizontal chain),
+# between level edges up (a vertical chain); between points aligned with
+# the first two, or horizontally or vertically as the plan does. A string
+# is stored as its segments in the model's dimensions, one after the other
+# with the same place, as a plan's (`the bim dimension string around`).
+#
+# With the select tool a click on a dimension of the view selects it (its
+# string's line drawn in the selection colour), a drag moves its string's
+# line, Delete removes the string.
+import ui/shell/bim_section_edit.dl
+
+# What a press in the section holds (`bim section edit record`'s
+# `pressKind`): a dimension's line, dragged to another place.
+function bim section held dimension:
+    replacement:
+        9
+
+# How near the pointer a reference or a dimension's line must lie, in
+# pixels.
+function bim view dimension reach:
+    replacement:
+        8.0
+
+# The view a dimension is placed in on screen: section or elevation
+# `viewId`, drawn through `transform` (its coordinates to pixels), its line
+# in plan from `lineStart` to `lineFinish`; not valid when no such view is
+# shown.
+class:
+    patterns:
+        [a|] bim view dimension frame record
+    members:
+        valid as a boolean
+        viewId as a 64 bit integer
+        transform as a bim drawing transform record
+        lineStart as a cad vector2
+        lineFinish as a cad vector2
+
+local function no bim view dimension frame:
+    execute:
+        set nowhere to a cad vector2 with x 0.0 and y 0.0
+        return @intrinsic("construct", a bim view dimension frame record, false, the bim refused id, (@intrinsic("construct", a bim drawing transform record, nowhere, nowhere, 1.0)), nowhere, nowhere)
+
+# The section the section panel shows in `layout`.
+function the bim section dimension frame of {bim editor record:editor} in {bim screen layout record:layout}:
+    execute:
+        set sectionFit to the bim section fit of editor in layout
+        if (sectionFit's valid = false) or (editor's hasSection = false):
+            return no bim view dimension frame
+        return @intrinsic("construct", a bim view dimension frame record, true, editor's sectionViewId, sectionFit's transform, editor's sectionFirst, editor's sectionSecond)
+
+# Elevation `viewId` as the 3D view held level toward its side shows it
+# (`bim_section_edit.dl`, elevations) through `camera` in `layout`: its
+# coordinates (metres along its line, height) to pixels; not valid when
+# the camera does not look square onto the elevation's line.
+function the bim elevation dimension frame of view {a 64 bit integer:viewId} of {bim editor record:editor} in {bim screen layout record:layout} with {bim camera record:camera}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set viewFound to the bim view index of viewId in modelValue
+        if viewFound's valid = false:
+            return no bim view dimension frame
+        set viewValue to the item at viewFound's position in (modelValue's views's values)
+        if (bim view viewValue is an elevation) = false:
+            return no bim view dimension frame
+        set seeing to the bim elevation line of (viewValue's detail as an integer) in modelValue
+        set elevationFrame to the bim elevation frame in layout with camera
+        set lineRun to the cad distance from seeing's lineStart to seeing's lineFinish
+        if ((seeing's valid = false) or (elevationFrame's scale <= 0.0)) or (lineRun <= 1e-9):
+            return no bim view dimension frame
+        set along to (((seeing's lineFinish's x - seeing's lineStart's x) * elevationFrame's rightward's x) + ((seeing's lineFinish's y - seeing's lineStart's y) * elevationFrame's rightward's y)) / lineRun
+        if along < 0.99:
+            return no bim view dimension frame
+        set startPixel to the bim view point (seeing's lineStart's x) (seeing's lineStart's y) (0.0) in layout with camera
+        set seenTransform to @intrinsic("construct", a bim drawing transform record, startPixel, a cad vector2 with x 0.0 and y 0.0, elevationFrame's scale)
+        return @intrinsic("construct", a bim view dimension frame record, true, viewId, seenTransform, seeing's lineStart, seeing's lineFinish)
+
+# The elevation the 3D view shows while it is held level (`elevationLocked`):
+# the active tab's view when it is an elevation, else the refused id.
+function the bim elevation shown by tab {integer:activeTab} among {a pointer to a list:kindList} and {a pointer to a list:detailList} locked {boolean:locked} in {bim model record:modelValue}:
+    execute:
+        if (locked = false) or (activeTab < 0):
+            return the bim refused id
+        if activeTab >= (the length of detailList):
+            return the bim refused id
+        if (the item at activeTab in kindList) != bim model tab:
+            return the bim refused id
+        set shownId to the item at activeTab in detailList
+        set shownFound to the bim view index of shownId in modelValue
+        if shownFound's valid = false:
+            return the bim refused id
+        if bim view (the item at shownFound's position in (modelValue's views's values)) is an elevation:
+            return shownId
+        return the bim refused id
+
+# The point of the view under `pointerPixel`.
+local function the bim view place under {cad vector2:pointerPixel} in {bim view dimension frame record:viewFrame}:
+    execute:
+        return the bim section spot under pointerPixel through viewFrame's transform
+
+# ------------------------------------------------------------- what is drawn
+
+# An element as the view draws it: the box of its drawn edges, in the
+# view's coordinates.
+class:
+    patterns:
+        [a|] bim view dimension outline record
+    members:
+        elementId as a 64 bit integer
+        low as a cad vector2
+        high as a cad vector2
+
+local function take bim view outline of {a 64 bit integer:elementId} from {cad vector2:fromSpot} to {cad vector2:toSpot} into {a pointer to a list:drawnOutlines}:
+    execute:
+        set boxLow to a cad vector2 with x (the minimum of fromSpot's x and toSpot's x) and y (the minimum of fromSpot's y and toSpot's y)
+        set boxHigh to a cad vector2 with x (the maximum of fromSpot's x and toSpot's x) and y (the maximum of fromSpot's y and toSpot's y)
+        set lastSlot to (the length of drawnOutlines) - 1
+        if lastSlot >= 0:
+            set lastOutline to the item at lastSlot in drawnOutlines
+            if lastOutline's elementId = elementId:
+                set lastOutline's low to a cad vector2 with x (the minimum of lastOutline's low's x and boxLow's x) and y (the minimum of lastOutline's low's y and boxLow's y)
+                set lastOutline's high to a cad vector2 with x (the maximum of lastOutline's high's x and boxHigh's x) and y (the maximum of lastOutline's high's y and boxHigh's y)
+                replace item at index lastSlot in drawnOutlines with lastOutline
+                return nothing
+        loop slotCursor from 0 to the length of drawnOutlines:
+            set slotOutline to the item at slotCursor in drawnOutlines
+            if slotOutline's elementId = elementId:
+                set slotOutline's low to a cad vector2 with x (the minimum of slotOutline's low's x and boxLow's x) and y (the minimum of slotOutline's low's y and boxLow's y)
+                set slotOutline's high to a cad vector2 with x (the maximum of slotOutline's high's x and boxHigh's x) and y (the maximum of slotOutline's high's y and boxHigh's y)
+                replace item at index slotCursor in drawnOutlines with slotOutline
+                return nothing
+        append (@intrinsic("construct", a bim view dimension outline record, elementId, boxLow, boxHigh)) to drawnOutlines
+
+# What the section the editor shows draws, element by element: the cut of
+# its walls, floors and roofs, the voids of the openings it cuts, the
+# columns and beams it cuts (the cut holds no linear elements) and the
+# edges it sees beyond the cut (`projectedEdges`).
+function the bim section dimension outlines of {bim editor record:editor} seeing {a pointer to a list:projectedEdges}:
+    execute:
+        set drawnOutlines to an empty list of a bim view dimension outline record
+        set modelValue to editor's documentValue's current
+        loop sourceCursor from 0 to the length of (editor's section's sources's values):
+            set cutPolygons to (the item at sourceCursor in (editor's section's sources's values))'s polygons's values
+            loop polygonCursor from 0 to the length of cutPolygons:
+                set cutPolygon to the item at polygonCursor in cutPolygons
+                loop corner from 0 to the length of (cutPolygon's points's values):
+                    set cornerSpot to the item at corner in (cutPolygon's points's values)
+                    take bim view outline of cutPolygon's elementId from cornerSpot to cornerSpot into drawnOutlines
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at openingCursor in (modelValue's openings's values)
+            set voidBox to the bim section box of opening openingValue for editor
+            if voidBox's valid:
+                take bim view outline of openingValue's id from voidBox's low to voidBox's high into drawnOutlines
+        set lineRun to the cad distance from editor's sectionFirst to editor's sectionSecond
+        if lineRun > 1e-9:
+            set lineWay to a cad vector2 with x ((editor's sectionSecond's x - editor's sectionFirst's x) / lineRun) and y ((editor's sectionSecond's y - editor's sectionFirst's y) / lineRun)
+            loop linearCursor from 0 to the length of (modelValue's linears's values):
+                set linearValue to the item at linearCursor in (modelValue's linears's values)
+                set linearRing to the bim plan outline of linear linearValue in modelValue
+                set passage to the bim sightline passage through linearRing from editor's sectionFirst pointing lineWay
+                free linearRing
+                if passage's y > (passage's x + 1e-6):
+                    set spanned to the bim height range of linear linearValue in modelValue
+                    take bim view outline of linearValue's id from (a cad vector2 with x passage's x and y spanned's x) to (a cad vector2 with x passage's y and y spanned's y) into drawnOutlines
+        loop edgeCursor from 0 to the length of projectedEdges:
+            set seenEdge to the item at edgeCursor in projectedEdges
+            take bim view outline of seenEdge's elementId from seenEdge's start to seenEdge's finish into drawnOutlines
+        return drawnOutlines
+
+# What elevation `viewId` sees, element by element: its edges
+# (`the bim elevation projection of`).
+function the bim elevation dimension outlines seeing {a pointer to a list:projectedEdges}:
+    execute:
+        set drawnOutlines to an empty list of a bim view dimension outline record
+        loop edgeCursor from 0 to the length of projectedEdges:
+            set seenEdge to the item at edgeCursor in projectedEdges
+            take bim view outline of seenEdge's elementId from seenEdge's start to seenEdge's finish into drawnOutlines
+        return drawnOutlines
+
+# The edges elevation `viewId` sees, kept in `state` until the model, its
+# evaluation or the view change.
+function the bim elevation dimension edges of view {a 64 bit integer:viewId} of {bim editor record:editor} among {a pointer to a list:sceneMeshes} with {a pointer to a bim section edit record:state}:
+    execute:
+        set edgesKey to (((the string form of viewId) + (the string form of "/")) + (the string form of editor's documentValue's revision)) + (((the string form of "/") + (the string form of editor's evaluation's generation)) + ((the string form of "/") + (the string form of (the length of sceneMeshes))))
+        if state's dimensionEdgesKey = edgesKey:
+            return state's dimensionEdges
+        set viewFound to the bim view index of viewId in editor's documentValue's current
+        set seenEdges to a cad topology list of a bim projected edge record
+        if viewFound's valid:
+            set seenEdges to the bim elevation projection of editor among sceneMeshes for (the item at viewFound's position in (editor's documentValue's current's views's values))
+        set state's dimensionEdges to seenEdges
+        set state's dimensionEdgesKey to edgesKey
+        return seenEdges
+
+# ---------------------------------------------------------------- references
+
+# The features of element `elementId` a section or elevation can show:
+# upright (`uprights`, features of the plan) and level (`heights`).
+local function append bim view features of {a 64 bit integer:elementId} in {bim model record:modelValue} into {a pointer to a list:uprights} and {a pointer to a list:heights}:
+    execute:
+        if (the bim wall index of elementId in modelValue)'s valid:
+            append bim wall exterior feature to uprights
+            append bim wall interior feature to uprights
+            append (bim wall centre feature) to uprights
+            append bim wall start feature to uprights
+            append bim wall finish feature to uprights
+            append (bim element top feature) to heights
+            append (bim element bottom feature) to heights
+            return nothing
+        if (the bim curtain index of elementId in modelValue)'s valid:
+            loop systemKind from 0 to 4:
+                append systemKind to uprights
+            return nothing
+        if (the bim opening index of elementId in modelValue)'s valid:
+            append bim opening left feature to uprights
+            append bim opening right feature to uprights
+            append bim opening sill feature to heights
+            append bim opening head feature to heights
+            return nothing
+        set plateFound to the bim slab index of elementId in modelValue
+        if plateFound's valid:
+            set cornerCount to the length of ((the item at plateFound's position in (modelValue's slabs's values))'s outline's values)
+            if cornerCount > (bim outline feature limit):
+                set cornerCount to bim outline feature limit
+            loop cornerCursor from 0 to cornerCount:
+                append ((bim outline edge feature) + cornerCursor) to uprights
+                append ((bim outline corner feature) + cornerCursor) to uprights
+            append bim plate top feature to heights
+            append (bim element bottom feature) to heights
+            return nothing
+        set boxed to ((the bim linear index of elementId in modelValue)'s valid) or (((the bim stair index of elementId in modelValue)'s valid) or ((the bim ramp index of elementId in modelValue)'s valid))
+        if boxed:
+            loop boxKind from (bim box long axis feature) to ((bim box corner feature) + 4):
+                append boxKind to uprights
+            if (the bim linear index of elementId in modelValue)'s valid:
+                append (bim element top feature) to heights
+                append (bim element bottom feature) to heights
+
+# What the picker found under the pointer: `found` (feature -1 for none),
+# and whether a line there was passed over for not running along the lines
+# wanted (`strayed`); while it looks, the nearest point and line and their
+# gaps, and the direction lines must run along (zero for any).
+class:
+    patterns:
+        [a|] bim view reference pick record
+    members:
+        found as a bim reference record
+        strayed as a boolean
+        pointGap as a 64 bit floating-point number
+        lineGap as a 64 bit floating-point number
+        nearLine as a bim reference record
+        wantedWay as a cad vector2
+
+# Offers reference `offered`, resolved in the view as `resolved`, to the
+# pick near `spot`: a point when it is nearer than the nearest point so
+# far, a line when it is nearer than the nearest line, runs as wanted and
+# `spot` lies beside what the view draws of it (`low` to `high` along it,
+# within `margin`).
+local function offer bim view reference {bim reference record:offered} as {bim anchor record:resolved} near {cad vector2:spot} beside {cad vector2:low} to {cad vector2:high} within {a 64 bit floating-point number:margin} to {a pointer to a bim view reference pick record:best}:
+    execute:
+        if resolved's valid = false:
+            return nothing
+        if resolved's isLine = false:
+            set pointReach to the cad distance from spot to resolved's origin
+            if pointReach < best's pointGap:
+                set best's pointGap to pointReach
+                set best's found to offered
+            return nothing
+        set lineReach to the absolute value of (((spot's x - resolved's origin's x) * resolved's direction's y) - ((spot's y - resolved's origin's y) * resolved's direction's x))
+        if lineReach >= best's lineGap:
+            return nothing
+        # Beside the drawn element, along the line.
+        if (the absolute value of resolved's direction's y) > 0.5:
+            if (spot's y < (low's y - margin)) or (spot's y > (high's y + margin)):
+                return nothing
+        else:
+            if (spot's x < (low's x - margin)) or (spot's x > (high's x + margin)):
+                return nothing
+        if (the absolute value of ((resolved's direction's x * best's wantedWay's y) - (resolved's direction's y * best's wantedWay's x))) > 1e-9:
+            set best's strayed to true
+            return nothing
+        set best's lineGap to lineReach
+        set best's nearLine to offered
+
+# The reference of view `viewFrame` drawn under `spot` (its coordinates),
+# within `tolerance`: a point within half of it first (a corner of a wall's, a plate's, an
+# opening's or a column's or beam's drawn edges), else the nearest line (an
+# upright or level edge of what the view draws, a level, a grid). With a
+# `wantedWay` that is not zero only lines along it count, and `strayed`
+# tells that one was passed over. `drawnOutlines` are what the view draws.
+function the bim view dimension reference at {cad vector2:spot} in {bim view dimension frame record:viewFrame} of {bim editor record:editor} among {a pointer to a list:drawnOutlines} within {a 64 bit floating-point number:tolerance} beside lines along {cad vector2:wantedWay}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set index to the bim join index of modelValue
+        set unpicked to a bim reference to (the bim refused id) feature -1
+        # A point is taken within half the reach, before any line: an
+        # element's edges are short in a section.
+        set pointReach to tolerance * 0.5
+        set best to @intrinsic("construct", a bim view reference pick record, unpicked, false, pointReach, tolerance, unpicked, wantedWay)
+        set uprights to an empty list of an integer
+        set heights to an empty list of an integer
+        loop outlineCursor from 0 to the length of drawnOutlines:
+            set shown to the item at outlineCursor in drawnOutlines
+            set nearBox to ((spot's x >= (shown's low's x - tolerance)) and (spot's x <= (shown's high's x + tolerance))) and ((spot's y >= (shown's low's y - tolerance)) and (spot's y <= (shown's high's y + tolerance)))
+            if nearBox and (shown's elementId != the bim refused id):
+                clear uprights
+                clear heights
+                append bim view features of shown's elementId in modelValue into uprights and heights
+                loop uprightCursor from 0 to the length of uprights:
+                    set uprightEnd to a bim reference to shown's elementId feature (the item at uprightCursor in uprights)
+                    offer bim view reference uprightEnd as (the bim feature of uprightEnd seen in view viewFrame's viewId in modelValue using index) near spot beside shown's low to shown's high within tolerance to (the address of best)
+                loop heightCursor from 0 to the length of heights:
+                    set heightKind to the item at heightCursor in heights
+                    set heightEnd to a bim reference to shown's elementId feature heightKind
+                    offer bim view reference heightEnd as (the bim feature of heightEnd seen in view viewFrame's viewId in modelValue using index) near spot beside shown's low to shown's high within tolerance to (the address of best)
+                    loop uprightCursor from 0 to the length of uprights:
+                        set cornerEnd to a bim reference to shown's elementId feature (((bim view point feature) + (heightKind * (bim view point stride))) + (the item at uprightCursor in uprights))
+                        offer bim view reference cornerEnd as (the bim feature of cornerEnd seen in view viewFrame's viewId in modelValue using index) near spot beside shown's low to shown's high within tolerance to (the address of best)
+        free uprights
+        free heights
+        # The levels, across the whole view.
+        set everywhereLow to a cad vector2 with x -1e300 and y -1e300
+        set everywhereHigh to a cad vector2 with x 1e300 and y 1e300
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set levelEnd to a bim reference to ((the item at levelCursor in (modelValue's levels's values))'s id) feature bim level height feature
+            offer bim view reference levelEnd as (the bim feature of levelEnd seen in view viewFrame's viewId in modelValue using index) near spot beside everywhereLow to everywhereHigh within tolerance to (the address of best)
+        # The grids the view meets, from their foot to their top.
+        loop gridCursor from 0 to the length of (modelValue's grids's values):
+            set gridValue to the item at gridCursor in (modelValue's grids's values)
+            set gridEnd to a bim reference to gridValue's id feature bim grid line feature
+            set gridTop to the bim section top of grid gridValue under (the bim drawn heights of modelValue)'s y in modelValue
+            offer bim view reference gridEnd as (the bim feature of gridEnd seen in view viewFrame's viewId in modelValue using index) near spot beside (a cad vector2 with x -1e300 and y gridValue's low) to (a cad vector2 with x 1e300 and y gridTop) within tolerance to (the address of best)
+        if (best's pointGap >= pointReach) and (best's lineGap < tolerance):
+            set best's found to best's nearLine
+        return best
+
+# ------------------------------------------------------------------ strings
+
+local function bim view reference {bim reference record:one} equals {bim reference record:other}:
+    execute:
+        return (one's elementId = other's elementId) and (one's feature = other's feature)
+
+# Where `wanted` stands among the references `held`, or -1.
+local function the bim view chain position of {bim reference record:wanted} among {a pointer to a list:held}:
+    execute:
+        loop cursor from 0 to the length of held:
+            if bim view reference wanted equals (the item at cursor in held):
+                return cursor
+        return -1
+
+# The direction the lines of the references `held` run along in view
+# `viewId`; zero while they are points only.
+local function the bim view chain way of {a pointer to a list:held} in view {a 64 bit integer:viewId} in {bim model record:modelValue}:
+    execute:
+        set index to the bim join index of modelValue
+        loop cursor from 0 to the length of held:
+            set resolved to the bim feature of (the item at cursor in held) seen in view viewId in modelValue using index
+            if resolved's valid and resolved's isLine:
+                return resolved's direction
+        return a cad vector2 with x 0.0 and y 0.0
+
+# The segments of the string between the references `ends` of view
+# `viewId` with its line through `spot`, without ids, as a plan's (`the
+# bim dimension segments between`): square to the first line among them;
+# between points only along the first two, or horizontally while `spot`
+# lies above or below them and vertically while it lies beside them; a
+# segment between two points measures along the string's axis but for a
+# string of two points aligned. `measuredWay` is set to the axis's mode
+# (`bim square dimension mode` and the others), -1 when there is none.
+function the bim view dimension segments between {a pointer to a list:ends} through {cad vector2:spot} in view {a 64 bit integer:viewId} of {bim model record:modelValue} telling {a pointer to a list:measuredWay}:
+    execute:
+        set pieces to a cad topology list of a bim dimension record
+        set joins to the bim join index of modelValue
+        clear measuredWay
+        append -1 to measuredWay
+        # The axis.
+        set axisValid to false
+        set axisWay to a cad vector2 with x 0.0 and y 0.0
+        set axisMode to bim aligned dimension mode
+        set fromPoint to a cad vector2 with x 0.0 and y 0.0
+        set ontoPoint to fromPoint
+        set pointCount to 0
+        set lineFound to false
+        loop cursor from 0 to the length of ends:
+            set resolved to the bim feature of (the item at cursor in ends) seen in view viewId in modelValue using joins
+            if resolved's valid and (lineFound = false):
+                if resolved's isLine:
+                    set lineFound to true
+                    set axisValid to true
+                    set axisWay to a cad vector2 with x (0.0 - resolved's direction's y) and y resolved's direction's x
+                    set axisMode to bim square dimension mode
+                else:
+                    if pointCount = 0:
+                        set fromPoint to resolved's origin
+                    if pointCount = 1:
+                        set ontoPoint to resolved's origin
+                    set pointCount to pointCount + 1
+        if lineFound = false:
+            set across to ontoPoint's x - fromPoint's x
+            set upward to ontoPoint's y - fromPoint's y
+            set apart to the cad distance from fromPoint to ontoPoint
+            if (pointCount >= 2) and (apart > 1e-9):
+                set axisValid to true
+                set axisWay to a cad vector2 with x (across / apart) and y (upward / apart)
+                if ((the absolute value of across) > 1e-9) and ((the absolute value of upward) > 1e-9):
+                    set spanned to ((spot's x - fromPoint's x) * (spot's x - ontoPoint's x)) <= 0.0
+                    set flanked to ((spot's y - fromPoint's y) * (spot's y - ontoPoint's y)) <= 0.0
+                    if spanned and (flanked = false):
+                        set axisWay to a cad vector2 with x 1.0 and y 0.0
+                        set axisMode to bim horizontal dimension mode
+                    if flanked and (spanned = false):
+                        set axisWay to a cad vector2 with x 0.0 and y 1.0
+                        set axisMode to bim vertical dimension mode
+        if axisValid = false:
+            return pieces
+        # Left to right, bottom to top.
+        if (axisWay's x < -1e-9) or (((the absolute value of axisWay's x) <= 1e-9) and (axisWay's y < 0.0)):
+            set axisWay to a cad vector2 with x (0.0 - axisWay's x) and y (0.0 - axisWay's y)
+        replace item at index 0 in measuredWay with axisMode
+        set order to an empty list of an integer
+        set reaches to an empty list of a 64 bit floating-point number
+        set lineFlags to an empty list of an integer
+        loop cursor from 0 to the length of ends:
+            set resolved to the bim feature of (the item at cursor in ends) seen in view viewId in modelValue using joins
+            if resolved's valid:
+                set reach to (resolved's origin's x * axisWay's x) + (resolved's origin's y * axisWay's y)
+                set slot to the length of order
+                set seeking to slot > 0
+                loop while seeking:
+                    if (the item at (slot - 1) in reaches) <= reach:
+                        set seeking to false
+                    else:
+                        set slot to slot - 1
+                        set seeking to slot > 0
+                set lineFlag to 0
+                if resolved's isLine:
+                    set lineFlag to 1
+                insert cursor into order at index slot
+                insert reach into reaches at index slot
+                insert lineFlag into lineFlags at index slot
+        set squareWay to a cad vector2 with x (0.0 - axisWay's y) and y axisWay's x
+        set noWay to a cad vector2 with x 0.0 and y 0.0
+        set alignedPair to (axisMode = bim aligned dimension mode) and ((the length of ends) = 2)
+        loop cursor from 1 to the length of order:
+            if ((the item at cursor in reaches) - (the item at (cursor - 1) in reaches)) > 1e-9:
+                set segmentWay to noWay
+                if (((the item at cursor in lineFlags) + (the item at (cursor - 1) in lineFlags)) = 0) and (alignedPair = false):
+                    set segmentWay to squareWay
+                append (@intrinsic("construct", a bim dimension record, the bim refused id, the item at (the item at (cursor - 1) in order) in ends, the item at (the item at cursor in order) in ends, true, spot, 0.0, segmentWay, viewId)) to (pieces's values)
+        free order
+        free reaches
+        free lineFlags
+        return pieces
+
+# What the aligned tool says while a string of `held` references is picked
+# in a section or elevation.
+local function the bim view dimension hint of {integer:held}:
+    execute:
+        if held = 0:
+            return the string form of "Aligned dimension: click an edge, a level, a grid or a corner in the view"
+        if held = 1:
+            return the string form of "Aligned dimension: click the next reference"
+        return ((the string form of "Aligned dimension: ") + (the string form of held)) + (the string form of " references: click the next one, or an empty spot to place the line")
+
+# Places the string of the references held in `state` in view `viewId`
+# with its line through `spot`, as one undo step; refused, the string
+# kept, when its references measure nothing or are not parallel. True when
+# placed.
+function place bim view dimension string through {cad vector2:spot} in view {a 64 bit integer:viewId} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set modeList to an empty list of an integer
+        set pieces to the bim view dimension segments between (state's dimensionChain's values) through spot in view viewId of editor's documentValue's current telling modeList
+        set measuringMode to the item at 0 in modeList
+        free modeList
+        if (the length of (pieces's values)) = 0:
+            set editor's message to the string form of "Aligned dimension refused: no distance to measure between those references"
+            return false
+        set target to the address of (editor's documentValue's current)
+        set denominator to the bim scale of view viewId in editor's documentValue's current
+        begin bim transaction in (the address of (editor's documentValue))
+        set total to 0.0
+        set sound to true
+        loop cursor from 0 to the length of (pieces's values):
+            set segment to the item at cursor in (pieces's values)
+            set made to the bim refused id
+            if bim linear measure applies to segment:
+                set made to add bim dimension from segment's first to segment's second through segment's place square to segment's outward to target
+            else:
+                set made to add bim dimension from segment's first to segment's second through segment's place to target
+            set madeFound to the bim dimension index of made in editor's documentValue's current
+            if madeFound's valid:
+                # The view's own.
+                set ownedValue to the item at madeFound's position in (editor's documentValue's current's dimensions's values)
+                set ownedValue's viewId to viewId
+                replace item at index madeFound's position in (target's dimensions's values) with ownedValue
+                note bim change of made in target
+                set shape to the bim dimension line of ownedValue in editor's documentValue's current using (the bim join index of editor's documentValue's current) at drawing scale denominator
+                if shape's valid:
+                    set total to total + shape's value
+                else:
+                    set sound to false
+            else:
+                set sound to false
+        if sound = false:
+            roll back bim transaction in (the address of (editor's documentValue))
+            set editor's message to the string form of "Aligned dimension refused: those references are not parallel"
+            return false
+        commit bim transaction in (the address of (editor's documentValue))
+        set told to (the string form of "Aligned dimension ") + (the bim length total in units editor's lengthUnit)
+        if (the length of (pieces's values)) > 1:
+            set told to (((the string form of "Aligned dimension ") + (the string form of (the length of (pieces's values)))) + (the string form of " segments, ")) + ((the bim length total in units editor's lengthUnit) + (the string form of " in all"))
+        if measuringMode = bim horizontal dimension mode:
+            set told to told + (the string form of " (horizontal)")
+        if measuringMode = bim vertical dimension mode:
+            set told to told + (the string form of " (vertical)")
+        set state's dimensionChain to a cad topology list of a bim reference record
+        set editor's viewsDirty to true
+        set editor's message to told + (the string form of ": click the next reference")
+        return true
+
+# Drops the string being picked in a section or elevation.
+function drop bim view dimension chain with {a pointer to a bim section edit record:state}:
+    execute:
+        set state's dimensionChain to a cad topology list of a bim reference record
+        set state's dimensionViewId to the bim refused id
+
+# Each frame: a string being picked is dropped once the aligned tool is
+# left, or a string is begun in the plan.
+function keep bim view dimension chain with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if (the length of (state's dimensionChain's values)) = 0:
+            return nothing
+        if (editor's tool != bim dimension tool) or ((the length of (editor's dimensionChain's values)) > 0):
+            drop bim view dimension chain with state
+
+# A click of the aligned tool at `pointerPixel` in view `viewFrame`: on a
+# reference it adds it to the string being picked, or takes it out when it
+# is in it already; where no reference is it places the string's line
+# there.
+function click bim view dimension at {cad vector2:pointerPixel} in {bim view dimension frame record:viewFrame} among {a pointer to a list:drawnOutlines} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if state's dimensionViewId != viewFrame's viewId:
+            set state's dimensionChain to a cad topology list of a bim reference record
+            set state's dimensionViewId to viewFrame's viewId
+        set modelValue to editor's documentValue's current
+        set spot to the bim view place under pointerPixel in viewFrame
+        set tolerance to (bim view dimension reach) / viewFrame's transform's scale
+        set taken to the bim view dimension reference at spot in viewFrame of editor among drawnOutlines within tolerance beside lines along (the bim view chain way of (state's dimensionChain's values) in view viewFrame's viewId in modelValue)
+        if taken's found's feature >= 0:
+            set standing to the bim view chain position of taken's found among (state's dimensionChain's values)
+            if standing >= 0:
+                remove item standing from (state's dimensionChain's values)
+            else:
+                append taken's found to (state's dimensionChain's values)
+            set held to the length of (state's dimensionChain's values)
+            set editor's message to the bim view dimension hint of held
+            if standing >= 0:
+                set editor's message to (the string form of "Reference taken out. ") + (the bim view dimension hint of held)
+            return nothing
+        if taken's strayed:
+            set editor's message to the string form of "Aligned dimension refused: that edge is not parallel to the ones picked"
+            return nothing
+        if (the length of (state's dimensionChain's values)) < 2:
+            set editor's message to the string form of "Aligned dimension: no reference there (an edge, a level, a grid or a corner)"
+            return nothing
+        ignore (place bim view dimension string through spot in view viewFrame's viewId with state for editor)
+
+# ---------------------------------------------------------------- selection
+
+# The dimension of view `viewFrame` whose line or extension lines pass within
+# `tolerance` of `spot`, or the refused id.
+function the bim view dimension near {cad vector2:spot} in {bim view dimension frame record:viewFrame} of {bim editor record:editor} within {a 64 bit floating-point number:tolerance}:
+    execute:
+        set best to the bim refused id
+        set bestGap to tolerance
+        set modelValue to editor's documentValue's current
+        set index to the bim join index of modelValue
+        set denominator to the bim scale of view viewFrame's viewId in modelValue
+        loop cursor from 0 to the length of (modelValue's dimensions's values):
+            set shownValue to the item at cursor in (modelValue's dimensions's values)
+            if (shownValue's viewId = viewFrame's viewId) and (viewFrame's viewId != the bim refused id):
+                set shape to the bim dimension line of shownValue in modelValue using index at drawing scale denominator
+                if shape's valid:
+                    set gap to the cad distance from spot to the segment from shape's start to shape's finish
+                    set gap to the minimum of gap and (the cad distance from spot to the segment from shape's startFoot to shape's start)
+                    set gap to the minimum of gap and (the cad distance from spot to the segment from shape's finishFoot to shape's finish)
+                    if gap <= bestGap:
+                        set best to shownValue's id
+                        set bestGap to gap
+        return best
+
+# A press in view `viewFrame` at `pointerPixel`: with the aligned tool a click
+# of it (`click bim view dimension at`); with the select tool on a
+# dimension of the view it selects it and holds its line to drag. True
+# when it took the press.
+function press bim view dimension at {cad vector2:pointerPixel} in {bim view dimension frame record:viewFrame} among {a pointer to a list:drawnOutlines} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if viewFrame's valid = false:
+            return false
+        if editor's tool = bim dimension tool:
+            click bim view dimension at pointerPixel in viewFrame among drawnOutlines with state for editor
+            return true
+        if editor's tool != bim select tool:
+            return false
+        set spot to the bim view place under pointerPixel in viewFrame
+        set nearId to the bim view dimension near spot in viewFrame of editor within ((bim view dimension reach) / viewFrame's transform's scale)
+        if nearId = the bim refused id:
+            return false
+        select bim editor bim dimension picked numbered nearId in (the address of editor)
+        set state's pressKind to bim section held dimension
+        set state's pressId to nearId
+        set state's pressPixel to pointerPixel
+        set state's nowPixel to pointerPixel
+        set state's dragged to false
+        set state's typed to the string form of ""
+        set state's dimensionViewId to viewFrame's viewId
+        return true
+
+# Moves the line of the string dimension `dimensionId` is a segment of to
+# `spot` of its view, as one undo step: a dimension kept a paper distance
+# off its base (a height chain) gets the paper distance of `spot` beyond
+# that base, a millimetre at least; any other passes through `spot`. True
+# when it moved.
+function move bim view dimension line of {a 64 bit integer:dimensionId} to {cad vector2:spot} for {bim editor record:editor}:
+    execute:
+        set found to the bim dimension index of dimensionId in editor's documentValue's current
+        if found's valid = false:
+            return false
+        set original to editor's documentValue's current
+        set stretch to the bim dimension string around found's position in original
+        set target to the address of (editor's documentValue's current)
+        set denominator to the bim scale of view (the item at found's position in (original's dimensions's values))'s viewId in original
+        begin bim transaction in (the address of (editor's documentValue))
+        loop cursor from stretch's first to (stretch's final + 1):
+            set moved to the item at cursor in (original's dimensions's values)
+            if moved's paperOffset > 0.0:
+                set paperGap to ((((spot's x - moved's place's x) * moved's outward's x) + ((spot's y - moved's place's y) * moved's outward's y)) * 1000.0) / denominator
+                set moved's paperOffset to the maximum of 1.0 and paperGap
+            else:
+                set moved's place to spot
+                set moved's placed to true
+            replace item at index cursor in (target's dimensions's values) with moved
+            note bim change of moved's id in target
+        commit bim transaction in (the address of (editor's documentValue))
+        set editor's viewsDirty to true
+        set editor's message to the string form of "Dimension line moved"
+        return true
+
+# Ends what a press on a dimension held: dragged, its string's line moves
+# to where the pointer is now. False when the press held no dimension.
+function release bim view dimension in {bim view dimension frame record:viewFrame} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if state's pressKind != bim section held dimension:
+            return false
+        set state's pressKind to bim section held nothing
+        if state's dragged and viewFrame's valid:
+            ignore (move bim view dimension line of state's pressId to (the bim view place under state's nowPixel in viewFrame) for editor)
+        return true
+
+# Enter while a string is being picked in a section or elevation drops it.
+# True when it took the key.
+function take bim view dimension key {integer:code} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if ((code != 257) and (code != 335)) or ((the length of (state's dimensionChain's values)) = 0):
+            return false
+        drop bim view dimension chain with state
+        set editor's message to the bim view dimension hint of 0
+        return true
+
+# ------------------------------------------------------------------ drawing
+
+# Appends the mark of reference `marked` in view `viewId` near `spot` to
+# `marks`, in pairs of view points: a line by a stretch of it `markReach`
+# either side of the pointer's foot on it, a point by a small cross.
+local function append bim view dimension mark of {bim reference record:marked} in view {a 64 bit integer:viewId} near {cad vector2:spot} reaching {a 64 bit floating-point number:markReach} in {bim model record:modelValue} into {a pointer to a list:marks}:
+    execute:
+        set resolved to the bim feature of marked seen in view viewId in modelValue using (the bim join index of modelValue)
+        if resolved's valid = false:
+            return nothing
+        if resolved's isLine = false:
+            set arm to markReach * 0.25
+            append (a cad vector2 with x (resolved's origin's x - arm) and y (resolved's origin's y - arm)) to marks
+            append (a cad vector2 with x (resolved's origin's x + arm) and y (resolved's origin's y + arm)) to marks
+            append (a cad vector2 with x (resolved's origin's x - arm) and y (resolved's origin's y + arm)) to marks
+            append (a cad vector2 with x (resolved's origin's x + arm) and y (resolved's origin's y - arm)) to marks
+            return nothing
+        set footReach to ((spot's x - resolved's origin's x) * resolved's direction's x) + ((spot's y - resolved's origin's y) * resolved's direction's y)
+        append (a cad vector2 with x (resolved's origin's x + (resolved's direction's x * (footReach - markReach))) and y (resolved's origin's y + (resolved's direction's y * (footReach - markReach)))) to marks
+        append (a cad vector2 with x (resolved's origin's x + (resolved's direction's x * (footReach + markReach))) and y (resolved's origin's y + (resolved's direction's y * (footReach + markReach)))) to marks
+
+# The dimensions of view `viewId` drawn through `transform` in
+# `typeface`'s lettering, as a sheet draws them (`record bim dimensions`):
+# an elevation's, which the 3D view held level does not draw itself.
+function draw bim view dimensions of view {a 64 bit integer:viewId} of {bim editor record:editor} through {bim drawing transform record:transform} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set ownDimensions to an empty list of a bim dimension record
+        loop cursor from 0 to the length of (modelValue's dimensions's values):
+            set dimensionValue to the item at cursor in (modelValue's dimensions's values)
+            if (dimensionValue's viewId = viewId) and (viewId != the bim refused id):
+                append dimensionValue to ownDimensions
+        if (the length of ownDimensions) > 0:
+            set ownCanvas to a new bim canvas
+            record bim dimensions ownDimensions of modelValue at drawing scale (the bim scale of view viewId in modelValue) through transform on (the address of ownCanvas)
+            replay bim canvas ownCanvas shifted by 0.0 and 0.0 with typeface in frame
+        free ownDimensions
+
+# What dimensioning in view `viewFrame` shows over it, the pointer at
+# `pointerPixel`: the selected dimension's string in the selection colour
+# with a handle on its middle; under the aligned tool the references of the
+# string being picked and the one under the pointer marked, and the string
+# a click on an empty spot would place, through the pointer, with its
+# values.
+function draw bim view dimension tool of {bim editor record:editor} in {bim view dimension frame record:viewFrame} among {a pointer to a list:drawnOutlines} with {bim section edit record:state} at {cad vector2:pointerPixel} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        if viewFrame's valid = false:
+            return nothing
+        set modelValue to editor's documentValue's current
+        set index to the bim join index of modelValue
+        set transform to viewFrame's transform
+        set denominator to the bim scale of view viewFrame's viewId in modelValue
+        start triangles in frame
+        use vertex color red 0, green 120 and blue 215 in frame
+        if editor's selectionKind = bim dimension picked:
+            set chosen to the bim dimension index of editor's selectionId in modelValue
+            if chosen's valid:
+                if (the item at chosen's position in (modelValue's dimensions's values))'s viewId = viewFrame's viewId:
+                    set stretch to the bim dimension string around chosen's position in modelValue
+                    loop cursor from stretch's first to (stretch's final + 1):
+                        set shape to the bim dimension line of (the item at cursor in (modelValue's dimensions's values)) in modelValue using index at drawing scale denominator
+                        if shape's valid:
+                            add bim stroke from (the bim pixel of shape's start through transform) to (the bim pixel of shape's finish through transform) wide 2.0 in frame
+                            if cursor = chosen's position:
+                                add bim square at (the bim pixel of (a cad vector2 with x ((shape's start's x + shape's finish's x) * 0.5) and y ((shape's start's y + shape's finish's y) * 0.5)) through transform) sized 7.0 in frame
+        set trialValues to an empty list of a bim dimension line record
+        if editor's tool = bim dimension tool:
+            set spot to the bim view place under pointerPixel in viewFrame
+            set tolerance to (bim view dimension reach) / transform's scale
+            set markReach to ((bim view dimension reach) * 2.0) / transform's scale
+            set ends to an empty list of a bim reference record
+            set marks to an empty list of a cad vector2
+            if state's dimensionViewId = viewFrame's viewId:
+                loop cursor from 0 to the length of (state's dimensionChain's values):
+                    append (the item at cursor in (state's dimensionChain's values)) to ends
+                    append bim view dimension mark of (the item at cursor in (state's dimensionChain's values)) in view viewFrame's viewId near spot reaching markReach in modelValue into marks
+            set taken to the bim view dimension reference at spot in viewFrame of editor among drawnOutlines within tolerance beside lines along (the bim view chain way of ends in view viewFrame's viewId in modelValue)
+            if taken's found's feature >= 0:
+                append bim view dimension mark of taken's found in view viewFrame's viewId near spot reaching markReach in modelValue into marks
+                if (the bim view chain position of taken's found among ends) < 0:
+                    append taken's found to ends
+            loop markCursor from 0 to ((the length of marks) / 2):
+                add bim stroke from (the bim pixel of (the item at (markCursor * 2) in marks) through transform) to (the bim pixel of (the item at ((markCursor * 2) + 1) in marks) through transform) wide 2.5 in frame
+            set modeList to an empty list of an integer
+            set trials to the bim view dimension segments between ends through spot in view viewFrame's viewId of modelValue telling modeList
+            free modeList
+            loop trialCursor from 0 to the length of (trials's values):
+                set trialShape to the bim dimension line of (the item at trialCursor in (trials's values)) in modelValue using index at drawing scale denominator
+                if trialShape's valid:
+                    add bim stroke from (the bim pixel of trialShape's start through transform) to (the bim pixel of trialShape's finish through transform) wide 1.0 in frame
+                    add bim stroke from (the bim pixel of trialShape's startFoot through transform) to (the bim pixel of trialShape's start through transform) wide 1.0 in frame
+                    add bim stroke from (the bim pixel of trialShape's finishFoot through transform) to (the bim pixel of trialShape's finish through transform) wide 1.0 in frame
+                    append trialShape to trialValues
+            free ends
+            free marks
+        finish triangles in frame
+        loop valueCursor from 0 to the length of trialValues:
+            set valueShape to the item at valueCursor in trialValues
+            set middlePixel to the bim pixel of (a cad vector2 with x ((valueShape's start's x + valueShape's finish's x) * 0.5) and y ((valueShape's start's y + valueShape's finish's y) * 0.5)) through transform
+            draw bim label (the string form of ((the rounded value of (valueShape's value * 1000.0)) as a 64 bit integer)) at (middlePixel's x + 4.0) and (middlePixel's y - 4.0) using typeface in frame
+        free trialValues
+
+# ------------------------------------------------------------ in the frame
+
+# A press at `pointerPixel` in the section panel of `layout` (its seen
+# edges `projectedEdges`): `press bim view dimension at` in the section.
+function press bim section dimension at {cad vector2:pointerPixel} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set viewFrame to the bim section dimension frame of editor in layout
+        if viewFrame's valid = false:
+            return false
+        set drawnOutlines to the bim section dimension outlines of editor seeing projectedEdges
+        set took to press bim view dimension at pointerPixel in viewFrame among drawnOutlines with state for editor
+        free drawnOutlines
+        return took
+
+# A press at `pointerPixel` in the 3D view held level as elevation
+# `viewId` (the refused id for none), through `camera` in `layout`, the
+# scene's meshes `sceneMeshes`: `press bim view dimension at` there.
+function press bim elevation dimension at {cad vector2:pointerPixel} of view {a 64 bit integer:viewId} in {bim screen layout record:layout} with {bim camera record:camera} among {a pointer to a list:sceneMeshes} holding {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if (viewId = the bim refused id) or ((editor's tool != bim dimension tool) and (editor's tool != bim select tool)):
+            return false
+        set viewFrame to the bim elevation dimension frame of view viewId of editor in layout with camera
+        if viewFrame's valid = false:
+            return false
+        set drawnOutlines to an empty list of a bim view dimension outline record
+        if editor's tool = bim dimension tool:
+            set seenEdges to the bim elevation dimension edges of view viewId of editor among sceneMeshes with state
+            free drawnOutlines
+            set drawnOutlines to the bim elevation dimension outlines seeing (seenEdges's values)
+        set took to press bim view dimension at pointerPixel in viewFrame among drawnOutlines with state for editor
+        free drawnOutlines
+        return took
+
+# Ends a press on a dimension's line in the section of `sectionLayout` or
+# in elevation `elevationId` of the 3D view in `viewLayout` through
+# `camera`. False when the press held no dimension.
+function release bim view dimensions in {bim screen layout record:sectionLayout} and {bim screen layout record:viewLayout} through {bim camera record:camera} showing elevation {a 64 bit integer:elevationId} holding {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if state's pressKind != bim section held dimension:
+            return false
+        set viewFrame to the bim section dimension frame of editor in sectionLayout
+        if state's dimensionViewId != viewFrame's viewId:
+            set viewFrame to the bim elevation dimension frame of view elevationId of editor in viewLayout with camera
+        return release bim view dimension in viewFrame with state for editor
+
+# Over the section panel of `layout`: `draw bim view dimension tool of`.
+function draw bim section dimensions of {bim editor record:editor} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} with {bim section edit record:state} at {cad vector2:pointerPixel} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        set viewFrame to the bim section dimension frame of editor in layout
+        if viewFrame's valid = false:
+            return nothing
+        set drawnOutlines to an empty list of a bim view dimension outline record
+        if editor's tool = bim dimension tool:
+            free drawnOutlines
+            set drawnOutlines to the bim section dimension outlines of editor seeing projectedEdges
+        draw bim view dimension tool of editor in viewFrame among drawnOutlines with state at pointerPixel using typeface in frame
+        free drawnOutlines
+
+# Over the 3D view held level as elevation `viewId`: the elevation's
+# dimensions, as its sheet draws them, and `draw bim view dimension tool
+# of`.
+function draw bim elevation dimensions of view {a 64 bit integer:viewId} of {bim editor record:editor} in {bim screen layout record:layout} with {bim camera record:camera} among {a pointer to a list:sceneMeshes} holding {a pointer to a bim section edit record:state} at {cad vector2:pointerPixel} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        if viewId = the bim refused id:
+            return nothing
+        set viewFrame to the bim elevation dimension frame of view viewId of editor in layout with camera
+        if viewFrame's valid = false:
+            return nothing
+        draw bim view dimensions of view viewId of editor through viewFrame's transform using typeface in frame
+        set drawnOutlines to an empty list of a bim view dimension outline record
+        if editor's tool = bim dimension tool:
+            set seenEdges to the bim elevation dimension edges of view viewId of editor among sceneMeshes with state
+            free drawnOutlines
+            set drawnOutlines to the bim elevation dimension outlines seeing (seenEdges's values)
+        draw bim view dimension tool of editor in viewFrame among drawnOutlines with (@intrinsic("dereference", state)) at pointerPixel using typeface in frame
+        free drawnOutlines
