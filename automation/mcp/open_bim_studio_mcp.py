@@ -452,24 +452,20 @@ def buttons_tool(arguments: dict) -> dict:
 @tool("press_button", "Press the ribbon button whose label starts with `label` (e.g. 'Wall', 'Floor', "
       "'Building system', 'Align'), as a click on it would: the window runs it on its next frame, so the "
       "window's own commands (Tile, Export, panels) work too. 'Tab/Label' picks a label several tabs share "
-      "('View/Detail', 'Sketch/Delete'). Returns the state after the press.",
+      "('View/Detail', 'Sketch/Delete'). Answers after the window has run it (an export has written its "
+      "file), with the state then and `pressed`; an error when the command reported 'Could not ...'.",
       {"label": {"type": "string"}}, ["label"])
 def press_button_tool(arguments: dict) -> dict:
-    modeller = current_modeller()
-    pressed = modeller.request("ribbon", arguments["label"])
-    if not pressed.get("ok", False):
-        return text_result(pressed)
-    time.sleep(0.25)
-    state = modeller.request("state")
-    state["pressed"] = pressed.get("pressed")
-    return text_result(state)
+    # An export runs within the press; its answer waits for it.
+    return text_result(current_modeller().request("ribbon", arguments["label"], timeout=120.0))
 
 
 @tool("key", "Type a key or command code (as the keyboard would: 87 W, 256 Esc, 258 Tab, 257 Enter, 90 undo). "
-      "Esc cancels what is under way and clears the selection; the tool returns to Select.",
+      "Esc cancels what is under way and clears the selection; the tool returns to Select. "
+      "A command of the window's own (2098 Export PDF, Tile) answers after the window has run it.",
       {"code": {"type": "integer"}}, ["code"])
 def key_tool(arguments: dict) -> dict:
-    return text_result(current_modeller().request("key", int(arguments["code"])))
+    return text_result(current_modeller().request("key", int(arguments["code"]), timeout=120.0))
 
 
 @tool("click", "Click at plan point x, y (metres) with the active tool, as the mouse would.",
@@ -719,11 +715,14 @@ def zoom_plan_tool(arguments: dict) -> dict:
 
 
 @tool("save", "Save the model to its file, as File > Save (Ctrl+S) does, on the window's next frame. "
-      "With `path` it saves to that file instead, which becomes the model's own; no dialog opens.",
+      "With `path` it saves to that file instead, which becomes the model's own; no dialog opens. "
+      "Answers once the file is written, with the saved `path`; an error ('Could not save ...') when it was not.",
       {"path": {"type": "string", "description": "Absolute path of the file to save to (.ifcx or .bim)."}}, [])
 def save_tool(arguments: dict) -> dict:
     path = arguments.get("path", "")
-    return text_result(current_modeller().request("save", path) if path else current_modeller().request("save"))
+    modeller = current_modeller()
+    # A large model takes a while to write; the answer waits for it.
+    return text_result(modeller.request("save", path, timeout=120.0) if path else modeller.request("save", timeout=120.0))
 
 
 # The tab codes of `ui/panels/bim_ui.dl`; the discipline (Discipline menu) decides which of them show.

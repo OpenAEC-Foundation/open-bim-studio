@@ -20,17 +20,22 @@
 #                                   editor at once (tools; not the window's commands)
 #     ribbon [TAB/[GROUP/]]LABEL    clicks the ribbon button as the mouse would: the
 #                                   window runs it on its next frame (also Tile,
-#                                   Export, panels); read state after it
+#                                   Export, panels) and answers after it, with
+#                                   the state then and "pressed"; not ok when
+#                                   the command reported "Could not …"
 #     save [PATH]                   File > Save on the window's next frame; with
 #                                   PATH to that file (it becomes the model's);
-#                                   refused for a model without a file
+#                                   refused for a model without a file. Answered
+#                                   once the file is written: its "path", or
+#                                   not ok with the reason ("Could not save …")
 #     open NAME                     opens the plan, section, elevation,
 #                                   schedule or sheet so named (a sheet also
 #                                   by number) as its tab
 #     key CODE                      a key or command code, as typed; a
 #                                   command of the window's (Export PDF
 #                                   2098, Tile, Tabs, Thin lines) runs as
-#                                   its button does, on the next frame
+#                                   its button does, on the next frame, and
+#                                   is answered after it (as `ribbon` is)
 #     pointer X Y                   the pointer to plan point X, Y (metres)
 #     click X Y                     the pointer there, pressed and released
 #     select ID [ID...]             selects element ID (any kind); further
@@ -129,10 +134,24 @@ class:
         # The file the window's model was opened from or saved to, "" for a
         # model without one; the window keeps it up to date.
         modelPath as a string
+        # A request whose answer waits until the window has done its part
+        # on the next frame (`bim api window … answers after its frame`):
+        # its id and folder ("" for none), whether it saves, the command
+        # it presses and the status line when it was served.
+        deferredId as a string
+        deferredFolder as a string
+        deferredSave as a boolean
+        deferredCode as an integer
+        deferredMessage as a string
+        # What the window's save for it did (`note bim api save …`).
+        saveRan as a boolean
+        saveSucceeded as a boolean
+        saveTarget as a string
+        saveReport as a string
 
 function a new bim api session:
     execute:
-        return @intrinsic("construct", a bim api session record, false, 0, 0 as a 64 bit integer, the string form of "", false, the string form of "")
+        return @intrinsic("construct", a bim api session record, false, 0, 0 as a 64 bit integer, the string form of "", false, the string form of "", the string form of "", the string form of "", false, 0, the string form of "", false, false, the string form of "", the string form of "")
 
 # Whether `windowPart` would have the window ask for a file in a dialog,
 # which blocks it until someone answers: Save as, or Save of a model without
@@ -1659,10 +1678,88 @@ function serve grouped bim api in {a string:folder} for {a pointer to a bim edit
             # The status line says so too, not the sentence's "Saving the model".
             set editor's message to refusalText
             set windowPart to no bim api window
+        # A save or a pressed command is answered once the window has done
+        # it (`answer deferred bim api request …`): a client that reads
+        # "ok" may rely on the file being written.
+        if bim api window windowPart answers after its frame:
+            set session's deferredId to requestId
+            set session's deferredFolder to folder
+            set session's deferredSave to (windowPart's verb = (the string form of "saveas")) or (windowPart's number = 2175)
+            set session's deferredCode to windowPart's number
+            set session's deferredMessage to editor's message
+            set session's saveRan to false
+            set session's saveSucceeded to false
+            return windowPart
+        write bim api response answer to request requestId in folder
+        return windowPart
+
+# Writes `answer` as the response to request `requestId` in `folder`.
+local function write bim api response {a string:answerText} to request {a string:requestId} in {a string:folder}:
+    execute:
         set temporaryPath to folder + (the string form of "/response.tmp")
         set responsePath to folder + (the string form of "/response")
         # A scratch file renamed here, not flushed to the disk: a response
         # only lives while the client waits for it.
-        if write bim text ((requestId + (the string form of "\n")) + answer) directly to file temporaryPath:
+        if write bim text ((requestId + (the string form of "\n")) + answerText) directly to file temporaryPath:
             ignore @intrinsic("call", "libc", "rename", integer, the data of temporaryPath, the data of responsePath)
-        return windowPart
+
+# Whether the answer to a request whose window part is `windowPart` waits
+# until the window has done it on its next frame: a save, whose client
+# relies on the file being written (and a program stopped right after "ok"
+# would lose it), and a command pressed, such as an export, whose file or
+# message the client reads next.
+function bim api window {bim api window record:windowPart} answers after its frame:
+    execute:
+        return (windowPart's verb = (the string form of "saveas")) or (windowPart's verb = (the string form of "press"))
+
+# The window's save for the waiting request of the session at `sessionAt`:
+# whether it saved to `targetPath`, and the status line after it.
+function note bim api save to {a string:targetPath} succeeding {boolean:succeeded} saying {a string:report} within {a pointer to a bim api session record:sessionAt}:
+    execute:
+        if sessionAt's deferredSave = false:
+            return nothing
+        set sessionAt's saveRan to true
+        set sessionAt's saveSucceeded to succeeded
+        set sessionAt's saveTarget to targetPath
+        set sessionAt's saveReport to report
+
+# The answer to the request of the session at `sessionAt` that waited for
+# the window's frame (see `serve grouped bim api …`), written now that the
+# window has done its part; nothing when none waits. A save answers the
+# file saved to, or why it was not ("Could not save …"); a pressed command
+# the state after it and the command, not ok when it reported "Could not …".
+function answer deferred bim api request within {a pointer to a bim api session record:sessionAt} for {a pointer to a bim editor record:editor}:
+    execute:
+        if (the length of sessionAt's deferredId) = 0:
+            return nothing
+        set waitingId to sessionAt's deferredId
+        set waitingFolder to sessionAt's deferredFolder
+        set sessionAt's deferredId to the string form of ""
+        set sessionAt's deferredFolder to the string form of ""
+        set lateAnswer to the string form of ""
+        if sessionAt's deferredSave:
+            set sessionAt's deferredSave to false
+            if (sessionAt's saveRan) and (sessionAt's saveSucceeded):
+                set members to an empty list of a string
+                append (the bim json member (the string form of "path") as (the bim json text of sessionAt's saveTarget)) to members
+                append (the bim json member (the string form of "message") as (the bim json text of editor's message)) to members
+                set lateAnswer to the bim api success with members
+                free members
+            else if sessionAt's saveRan:
+                set lateAnswer to the bim api failure saying sessionAt's saveReport
+            else:
+                set lateAnswer to the bim api failure saying (the string form of "not saved: the window did not run the save (a dialog or a busy frame took it)")
+        else:
+            set reported to editor's message
+            set couldNot to the string form of "Could not"
+            set failed to false
+            if (reported != (sessionAt's deferredMessage)) and ((the length of reported) >= (the length of couldNot)):
+                set failed to (the substring of reported from 0 spanning (the length of couldNot) bytes) = couldNot
+            if failed:
+                set lateAnswer to the bim api failure saying reported
+            else:
+                refresh bim editor editor
+                set stateAnswer to the bim api state of (@intrinsic("dereference", editor))
+                set okPrefix to the string form of "{\"ok\":true"
+                set lateAnswer to ((okPrefix + (the string form of ",\"pressed\":")) + (the string form of sessionAt's deferredCode)) + (the substring of stateAnswer from (the length of okPrefix) spanning ((the length of stateAnswer) - (the length of okPrefix)) bytes)
+        write bim api response lateAnswer to request waitingId in waitingFolder
