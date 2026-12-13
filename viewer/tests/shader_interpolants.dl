@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: MPL-2.0
+# The screen's shaders agree on where each interpolant travels. The compiler
+# numbers a shader's interpolants in the order of their names, among those
+# that shader uses: a fragment shader that reads fewer of them than the
+# vertex shader writes can read one at the location of another. The image
+# shader read "uv" alone, at location 0, where the vertex shaders write
+# "tint": every pixel of a picture on the screen sampled one corner of it,
+# so a logo or a placed PNG with a clear corner did not show. This reads
+# the SPIR-V the program loads (viewer/shaders) and compares the locations
+# by name (the compiler writes a name in hex: 74696e74 is "tint", 7576
+# "uv").
+import lib/std.dl
+import lib/list.dl
+
+function check shader interpolants {boolean:passed} named {a string:caption}:
+    execute:
+        if passed = false:
+            print ((the string form of "FAIL: ") + caption) as a line
+            @intrinsic("call", "libc", "exit", nothing, 1)
+        print ((the string form of "PASS: ") + caption) as a line
+
+# The bytes of the file at `shaderPath`, "" when it cannot be read.
+function the spirv file at {a string:shaderPath}:
+    execute:
+        set handle to @intrinsic("call", "libc", "fopen", a pointer, the data of shaderPath, "rb")
+        if handle = (0 as a pointer):
+            return the string form of ""
+        ignore @intrinsic("call", "libc", "fseek", an integer, handle, 0 as a 64 bit integer, 2)
+        set fileSize to @intrinsic("call", "libc", "ftell", a 64 bit integer, handle)
+        ignore @intrinsic("call", "libc", "fseek", an integer, handle, 0 as a 64 bit integer, 0)
+        set fileBytes to a new string buffer containing (fileSize as an integer) bytes
+        ignore @intrinsic("call", "libc", "fread", a word sized unsigned integer, the data of fileBytes, 1 as a word sized unsigned integer, fileSize as a word sized unsigned integer, handle)
+        ignore @intrinsic("call", "libc", "fclose", an integer, handle)
+        return fileBytes
+
+function the spirv word {integer:wordNumber} of {a string:spirvBytes}:
+    execute:
+        set wordBase to (the data of spirvBytes) as a pointer to a byte
+        return (@intrinsic("dereference", (wordBase + (wordNumber * 4)) as a pointer to a 32 bit unsigned integer)) as an integer
+
+# The interpolants of the shader `spirvBytes`, as "name location" lines in
+# the order the module names them: its OpName (5) of each
+# `dynlex_interpolant_` variable and its OpDecorate (71) Location (30).
+function the interpolant locations of {a string:spirvBytes}:
+    execute:
+        set namedIds to an empty list of an integer
+        set namedTexts to an empty list of a string
+        set placedIds to an empty list of an integer
+        set placedLocations to an empty list of an integer
+        set prefixText to the string form of "dynlex_interpolant_"
+        set wordTotal to (the length of spirvBytes) / 4
+        set wordCursor to 5
+        loop while wordCursor < wordTotal:
+            set firstWord to the spirv word wordCursor of spirvBytes
+            set opcode to firstWord bitwise and 65535
+            set wordCount to (firstWord / 65536) bitwise and 65535
+            if wordCount < 1:
+                set wordCount to wordTotal
+            if (opcode = 5) and (wordCount > 2):
+                set textStart to (wordCursor + 2) * 4
+                set textEnd to textStart
+                loop while (textEnd < (the length of spirvBytes)) and ((((the character at textEnd in spirvBytes) as an integer) bitwise and 255) != 0):
+                    set textEnd to textEnd + 1
+                set nameText to the substring of spirvBytes from textStart spanning (textEnd - textStart) bytes
+                if (the length of nameText) > (the length of prefixText):
+                    if (the substring of nameText from 0 spanning (the length of prefixText) bytes) = prefixText:
+                        append (the spirv word (wordCursor + 1) of spirvBytes) to namedIds
+                        append (the substring of nameText from (the length of prefixText) spanning ((the length of nameText) - (the length of prefixText)) bytes) to namedTexts
+            if ((opcode = 71) and (wordCount > 3)) and ((the spirv word (wordCursor + 2) of spirvBytes) = 30):
+                append (the spirv word (wordCursor + 1) of spirvBytes) to placedIds
+                append (the spirv word (wordCursor + 3) of spirvBytes) to placedLocations
+            set wordCursor to wordCursor + wordCount
+        set lineList to an empty list of a string
+        loop nameCursor from 0 to the length of namedIds:
+            set foundLocation to -1
+            loop placeCursor from 0 to the length of placedIds:
+                if (the item at placeCursor in placedIds) = (the item at nameCursor in namedIds):
+                    set foundLocation to the item at placeCursor in placedLocations
+            append (((the item at nameCursor in namedTexts) + (the string form of " ")) + (the string form of foundLocation)) to lineList
+        return lineList
+
+# Whether every line of `wanted` (a fragment shader's) occurs in `given`
+# (the vertex shader's): each interpolant read where it is written.
+function the lines {a pointer to a list:wanted} occur among {a pointer to a list:given}:
+    execute:
+        loop wantedCursor from 0 to the length of wanted:
+            set seen to false
+            loop givenCursor from 0 to the length of given:
+                if (the item at givenCursor in given) = (the item at wantedCursor in wanted):
+                    set seen to true
+            if seen = false:
+                return false
+        return true
+
+set vertexNames to ["screen_vertex", "canvas_vertex"]
+set fragmentNames to ["flat_fragment", "text_fragment", "image_fragment"]
+set screenLines to the interpolant locations of (the spirv file at (the string form of "viewer/shaders/screen_vertex.spv"))
+loop vertexCursor from 0 to the length of vertexNames:
+    set shaderName to the string form of (the item at vertexCursor in vertexNames)
+    set shownLines to the interpolant locations of (the spirv file at (((the string form of "viewer/shaders/") + shaderName) + (the string form of ".spv")))
+    loop lineCursor from 0 to the length of shownLines:
+        print ((shaderName + (the string form of ": ")) + (the item at lineCursor in shownLines)) as a line
+    check shader interpolants ((the length of shownLines) = 2) named (shaderName + (the string form of " writes tint and uv"))
+    check shader interpolants ((the lines shownLines occur among screenLines) and (the lines screenLines occur among shownLines)) named (shaderName + (the string form of " writes them where the screen's vertex shader does"))
+loop fragmentCursor from 0 to the length of fragmentNames:
+    set shaderName to the string form of (the item at fragmentCursor in fragmentNames)
+    set shownLines to the interpolant locations of (the spirv file at (((the string form of "viewer/shaders/") + shaderName) + (the string form of ".spv")))
+    loop lineCursor from 0 to the length of shownLines:
+        print ((shaderName + (the string form of ": ")) + (the item at lineCursor in shownLines)) as a line
+    check shader interpolants ((the length of shownLines) > 0) named (shaderName + (the string form of " reads an interpolant"))
+    check shader interpolants (the lines shownLines occur among screenLines) named (shaderName + (the string form of " reads each where the vertex shaders write it"))
