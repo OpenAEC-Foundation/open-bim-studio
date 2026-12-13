@@ -31,7 +31,7 @@ The Discipline menu chooses which tabs the ribbon shows; the choice is remembere
 | **Home** | Select · Build: four family buttons — **Point** (Place, Component), **Line** (Column, Beam, Pile, Frame; Pipe, Duct, Cable tray), **Plane** (Wall, Floor, Roof, Ceiling, Space), **System** (Building System and every system recipe); click the icon to repeat the last choice, the arrow for the menu · Openings (Window and Door; Floor/roof opening, cut in a selected floor or roof; Opening detail, the reveals and sill of a selected opening) · Grid · Circulation (Stair, Railing, On stair) |
 | **MEP** | Piping (Pipe) · HVAC (Duct) · Electrical (Cable tray) · Systems |
 | **Sketch** | Free geometry: Select, Draw, Shape (Push/Pull, Split face, Offset), Transform, Components, Solids (Box, Cylinder, Sphere, Add, Cut, Intersect) |
-| **Modify** | Move, Copy, Rotate, Mirror, Array, Scale, Copy to storeys · Trim, Extend, Offset, Fillet, Chamfer, Stretch, Split, Align, Join, Lengthen, Explode · Similar, Delete · Make editable (IFC) |
+| **Modify** | Move, Copy, Rotate, Mirror, Array, Scale, Copy to storeys · Trim, Extend, Offset, Fillet, Chamfer, Stretch, Split, Align, Join, Lengthen, Explode · Selection (Create similar, Group, Ungroup, Match properties, Select previous, Filter selection, Saved selections, Delete) · Make editable (IFC) |
 | **View** | Annotate (Dimension, Text, Tag, Tag all, Tag members) · **Create view** (a chooser: a plan per drawing type, Section, 3D/Section, Schedule, Duplicate) · Windows (Tile, Tabs, Crop, Uncrop) · Drawing types (Automatic, Drawing Rules) · Phasing (Demolish) · Sheets (New sheet, Place view, Place schedule, **Viewport** menu) · Display (Visibility, Detail) · 3D mode (Section box, Box from selection, Isolate storey) |
 | **Model** | Project (Settings, IfcTypes) · Levels (Level, Levels) · Checks (Decimals, Round to mm) · Library (Export, Import, NL doors) |
 | **Collaborate** | **Import** (a chooser: DWG/DXF, PDF, Image, IFC, Storeys from IFC, IfcX) · **Export** (active plan as DWG/DXF; open sheet as PDF/SVG; model as IFC, IFC 4.3, IFC5, 3D DWG/DXF) · Clashes · API / MCP |
@@ -88,6 +88,8 @@ the active tool's prompt, as before.
 | `open the view "A-A"`, `open the sheet "A-101"` | a plan, section, elevation or sheet as its tab (`plan`, `section`, `elevation` also read) |
 | `export the sheet to PDF`, `export the sheet to SVG` | the open sheet |
 | `show the View tab` | a ribbon tab |
+| `save the selection as Ground floor walls`, `select the saved selection Ground floor walls` | a saved selection, kept in the model |
+| `select the previous selection`, `match properties` | Select previous, the Match properties tool |
 | `fit the view`, `save`, `undo`, `redo`, `escape` | |
 
 The same sentences run through the automation API (`run SENTENCE`) and the MCP
@@ -123,14 +125,23 @@ Revit keys without a counterpart here keep the program's meaning or none: `RP` (
 
 A right click in a view opens a menu of commands for what is under the pointer, each with its shortcut. It holds commands only; properties are edited in the Properties panel, which the menu's last row (*Properties*) opens.
 
-- **On an element**: the element becomes the selection (an element that is already part of the selection, or of the selected group, keeps the selection as it is). The menu offers, in this order: *Repeat last command* (once a command has run); the element's own editing (*Edit sketch* for a floor, roof, ceiling, wall or building system, *Edit component*, a door's *Flip hand* and *Flip swing*, a building system's part); *Hide in view*, *Select all instances* (on this storey, or in the entire project: every element of the same type, or every instance of the component) and *Create similar*; *Move*, *Copy*, *Rotate*, *Mirror*; *Tag*, *Group* or *Ungroup*, *Make component* or *Explode*, *Delete*; *Zoom to fit*; *Properties*. Grids, levels, dimensions, tags and spaces get the commands that apply to them.
-- **On the empty canvas**: *Repeat last command*, *Deselect* (when something is selected), *Zoom to fit*, *Zoom region* (plan), *Zoom previous*, *Show hidden elements*, *Visibility*, *Thin lines* (plan), *Drawing Rules*, *Undo*, *Redo* and *View properties*.
+- **On an element**: the element becomes the selection (an element that is already part of the selection, or of the selected group, keeps the selection as it is). The menu offers, in this order: *Repeat last command* (once a command has run); the element's own editing (*Edit sketch* for a floor, roof, ceiling, wall or building system, *Edit component*, a door's *Flip hand* and *Flip swing*, a building system's part); *Hide in view*, *Select all instances* (visible in view, or in the entire project: every element of the same type, or every instance of the component), *Filter selection...* (a selection of more than one), *Select previous*, *Match properties* and *Create similar* (see [Selecting](#selecting)); *Move*, *Copy*, *Rotate*, *Mirror*; *Tag*, *Group* or *Ungroup*, *Make component* or *Explode*, *Delete*; *Zoom to fit*; *Properties*. Grids, levels, dimensions, tags and spaces get the commands that apply to them.
+- **On the empty canvas**: *Repeat last command*, *Deselect* (when something is selected), *Select previous* and *Saved selections...* (when there are), *Zoom to fit*, *Zoom region* (plan), *Zoom previous*, *Reset temporary hide/isolate*, *Visibility*, *Thin lines* (plan), *Drawing Rules*, *Undo*, *Redo* and *View properties*.
 - **On a view's tab**: *Close*, *Close other tabs*, *Tile views*, *Tabbed views*.
 - **On a sheet**: a viewport's menu activates it, opens its view, sets its title type, moves, copies or deletes it; the sheet's own menu fits the sheet, opens the sheet overview and, for a page of a sheetview, manages the pages.
 - **While a tool runs**: in the plan a right click ends the tool, as Esc does (Enter or Space starts it again); the next right click opens the menu. In the 3D view the menu opens with *Cancel* as its first row.
 - **Keys**: Down and Up move through the commands, Enter runs the lit one, Esc closes the menu; so does a click beside it.
 
 The menu always opens wholly inside the window and is as wide as its longest row; in a window too low for its rows it continues in a second column.
+
+## Selecting
+
+- **Select all instances** (right-click menu of an element): *visible in view* (on the active storey and not hidden in the plan) or *in entire project* (`SA`): every element of the same type, or every instance of the component. *On this storey* is a command of the Keyboard page.
+- **Select previous** (Ctrl+Left, the right-click menu, Modify > Selection): the selection before the present one again; again goes back.
+- **Saved selections**: *Save selection* (Modify > Selection > Saved selections, or the empty view's right-click menu once one is saved) keeps the selection in the model as "Selection 1", "Selection 2", …; on the command line `save the selection as Ground floor walls` gives it a name. *Saved selections...* lists them; a click selects one again (what of it is still there), as does `select the saved selection Ground floor walls`. They are kept as the properties of the project (element 0) in the set "Saved selections", so the model file carries them.
+- **Filter selection...** (right-click menu of a selection of more than one, Modify > Selection): a menu of the categories the selection holds with their counts, all ticked; a click on a row ticks or unticks it, *All / none* switches them all, *OK* keeps the ticked categories selected.
+- **Match properties** (`MA`, Modify > Selection, the right-click menu of a wall, opening, member or floor): click the element to copy from (the one selected is taken at once), then click others of its kind: a wall takes the type, base offset, height and top constraint (held at the same level when on the same storey, else let go at the source's height); a window or door its type (so its sill) and opening detail; a column its type and base and top; a beam its type and height; a floor or roof its type. Each click is one undo step; Esc ends the tool.
+- **Hide and isolate** in the view under the pointer: *Hide in view* (`HH`, right-click menu), *Hide category* (`HC`), *Isolate element* (`HI`, a wall keeps its windows and doors), *Isolate category* (`IC`); *Reset temporary hide/isolate* (`HR`, the empty view's right-click menu) shows everything again. Grids, levels and spaces show by the view's rules. What is hidden this way is not saved in the model.
 
 ## Modelling
 
