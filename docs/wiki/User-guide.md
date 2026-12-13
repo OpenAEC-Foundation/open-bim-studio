@@ -140,6 +140,7 @@ Tab on a floor, roof, ceiling, wall profile, building system or crop region open
 ## Views and sheets
 
 - **Create view** lists a plan per drawing type — including the MEP plans and the VO/DO/TO phases of the structural and floor plans — and the other view kinds.
+- **Underlay** (a plan view's properties, *Underlay*): another storey drawn faint grey under the plan's own elements, its walls and columns, to draw over, as Revit's underlay. *One below* is the default; choose *None*, *One above* or any storey by name (a click on the row steps to the next choice). It is a setting of the view, kept with the model: each plan view has its own. The underlay's wall faces and corners are snap targets (end points, mid points, intersections, nearest), but a click never selects it, and it is left out of sheets, PDFs and exports.
 - **Crop region**: click a plan's crop frame to select it; drag its handles, or Tab / *Edit sketch* to give it any outline.
 - **Visibility/Graphics** (View > Visibility): a category tree by IFC class (walls and floors split into structural and non-structural) with overrides for shown, halftone, colour and line weight, inherited along the drawing types.
 - **3D view**: the status button at the bottom right shows GPU/CPU and frame rate (click for details); the display mode is one drop-down; the Sun panel sets a fixed angle or a place and time.
