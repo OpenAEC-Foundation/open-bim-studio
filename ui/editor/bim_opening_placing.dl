@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: MPL-2.0
+# Placing a door or window with the Door and Window tools, as Lapin and
+# Revit do it: while the pointer is over a wall, the plan previews the
+# opening at the pointer's place along the wall
+# (`ui/panels/bim_plan_panel.dl`), and the side of the wall's centreline the
+# pointer is on decides
+#
+# - for a door, the side its leaf opens to (its swing), and
+# - for a window, the face of the wall its frame stands flush with
+#   (exterior or interior).
+#
+# Space moves a door's hinges to the other jamb before the click, and the
+# choice stays for the doors that follow: the hinges stay at that jamb
+# whichever side the leaf opens to, as a door mirrored across its wall
+# keeps them. The click places the opening with that swing and hand (or
+# frame side) as its own settings, in the same edit; after placing, Flip
+# hand and Flip swing in the right-click menu and the floating toolbar
+# change them as before (`architectural/openings/bim_door_actions.dl`).
+import ui/editor/bim_editor_core.dl
+import units/editcore/below/architectural/openings/bim_opening_symbol.dl
+
+# Where and how the Door or Window tool would place its opening now:
+# `side` 1 when the pointer is on the wall's exterior side of its
+# centreline, -1 on the other; a door's `handCode` (1 right-handed, 0 left)
+# and `swingCode` (1 to the outdoor side, 0 indoors); a window's
+# `frameSide`. -1 for what does not apply.
+class:
+    patterns:
+        [a|] bim opening placing record
+    members:
+        valid as a boolean
+        hostId as a 64 bit integer
+        along as a 64 bit floating-point number
+        isDoor as a boolean
+        side as an integer
+        handCode as an integer
+        swingCode as an integer
+        frameSide as an integer
+
+local function no bim opening placing:
+    execute:
+        return @intrinsic("construct", a bim opening placing record, false, the bim refused id, 0.0, false, 0, -1, -1, -1)
+
+# Whether the Door or Window tool's opening type is a door.
+function bim editor places a door {bim editor record:editor}:
+    execute:
+        if editor's tool != bim opening tool:
+            return false
+        set typeFound to the bim opening type index of editor's openingTypeId in editor's documentValue's current
+        if typeFound's valid = false:
+            return false
+        return (the item at typeFound's position in (editor's documentValue's current's openingTypes's values))'s isDoor
+
+# The opening the Door or Window tool would place at the pointer: on the
+# wall under it (`hoverWall`), at the snapped point's place along it, as the
+# click places it.
+function the bim opening placing of {bim editor record:editor}:
+    execute:
+        if (editor's tool != bim opening tool) or (editor's hoverWall = the bim refused id):
+            return no bim opening placing
+        set modelValue to editor's documentValue's current
+        set hostFound to the bim wall index of editor's hoverWall in modelValue
+        set typeFound to the bim opening type index of editor's openingTypeId in modelValue
+        if (hostFound's valid = false) or (typeFound's valid = false):
+            return no bim opening placing
+        set host to the item at hostFound's position in (modelValue's walls's values)
+        set openingType to the item at typeFound's position in (modelValue's openingTypes's values)
+        set alongWall to the bim offset along host nearest editor's snap's point
+        set spanValue to the bim span of host at alongWall reaching ((the bim rough width of openingType) * 0.5)
+        set middle to a cad vector2 with x ((spanValue's left's x + spanValue's right's x) * 0.5) and y ((spanValue's left's y + spanValue's right's y) * 0.5)
+        set across to ((editor's pointerLocation's x - middle's x) * spanValue's normal's x) + ((editor's pointerLocation's y - middle's y) * spanValue's normal's y)
+        set pointerSide to 1
+        if across < 0.0:
+            set pointerSide to -1
+        set chosenPlace to no bim opening placing
+        set chosenPlace's valid to true
+        set chosenPlace's hostId to host's id
+        set chosenPlace's along to alongWall
+        set chosenPlace's side to pointerSide
+        set chosenPlace's isDoor to openingType's isDoor
+        if openingType's isDoor:
+            # The leaf opens to the pointer's side; the plan symbol counts
+            # a swing from the indoor side (`the bim plan symbol of
+            # opening`).
+            set indoorSign to -1
+            if (the bim outdoor side at spanValue beside host in modelValue) = -1:
+                set indoorSign to 1
+            set chosenPlace's swingCode to 0
+            if pointerSide != indoorSign:
+                set chosenPlace's swingCode to 1
+            # The hinges at the wall's finish end of the opening unless
+            # Space moved them; the hand follows from the jamb and the
+            # swing (seen from the side the leaf opens to, EN 12519).
+            set hingeAtFinish to (editor's modify's handFlipped) = false
+            set chosenPlace's handCode to 0
+            if hingeAtFinish = (pointerSide > 0):
+                set chosenPlace's handCode to 1
+        else:
+            set chosenPlace's frameSide to bim exterior frame side
+            if pointerSide < 0:
+                set chosenPlace's frameSide to bim interior frame side
+        return chosenPlace
+
+# Gives the opening `openingId` just placed the swing and hand (a door) or
+# frame side (a window) `placingValue` holds, as its own settings.
+function apply bim opening placing {bim opening placing record:placingValue} to {a 64 bit integer:openingId} in {a pointer to a bim model record:target}:
+    execute:
+        if placingValue's valid = false:
+            return nothing
+        if placingValue's isDoor:
+            set bim setting (bim door hand setting) of openingId to (1 as a 64 bit integer) keeping (placingValue's handCode = 1) in target
+            set bim setting (bim door swing setting) of openingId to (1 as a 64 bit integer) keeping (placingValue's swingCode = 1) in target
+            return nothing
+        set bim setting (bim frame side setting) of openingId to (placingValue's frameSide as a 64 bit integer) keeping true in target
+
+# What the Door or Window tool asks for.
+function the bim opening placing hint of {bim editor record:editor}:
+    execute:
+        if bim editor places a door editor:
+            return the string form of "Door: click on a wall; it opens to the side the pointer is on, Space moves its hinges to the other jamb"
+        return the string form of "Window: click on a wall; its frame stands at the face on the pointer's side"
+
+# Space with the Door tool: the hinges of the doors placed from now on at
+# the other jamb. Whether it was taken.
+function flip bim opening placing hand in {a pointer to a bim editor record:editor}:
+    execute:
+        if (bim editor places a door (@intrinsic("dereference", editor))) = false:
+            return false
+        set editor's modify's handFlipped to (editor's modify's handFlipped) = false
+        set editor's message to the string form of "Door: hinges at the other jamb (Space moves them back)"
+        return true
