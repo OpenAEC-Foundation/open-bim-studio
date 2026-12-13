@@ -1,0 +1,610 @@
+# SPDX-License-Identifier: MPL-2.0
+# Temporary dimensions, as Revit shows them: with one wall, opening, column,
+# beam or grid selected in the plan, light dimensions from it to its
+# neighbours, worked out afresh from the model on every frame (so they
+# follow a drag live), never stored and never printed (the plan panel draws
+# them over the screen only, `ui/panels/bim_plan_panel.dl`).
+#
+# - A straight wall: square across it to the nearest parallel wall or grid
+#   on either side (centreline to centreline, a wall counting where the two
+#   overlap along their length), and its length.
+# - A beam: the same to parallel beams and grids, and its length.
+# - A grid: to the nearest parallel grid on either side.
+# - An opening (door or window): along its wall, from its rough opening's
+#   edges to the wall's ends or the next opening on either side, and its
+#   width.
+# - A column: square to the nearest grid line on either side in each
+#   direction the grids run; without grids, to the nearest column centre in
+#   the same row along X and along Y.
+#
+# A click on a dimension's value opens it for typing, as a grid's name on
+# its bubble: the value in a field, all of it selected so that typing
+# replaces it (`ui/editor/bim_property_field.dl`; a sum such as 1200+300 is
+# read too). Enter moves the selected element so that the distance becomes
+# the value typed, its neighbour staying, as one undo step and with Move's
+# refusal rules (a locked element stays; an edit that leaves an opening
+# outside its wall is rolled back); a wall moves as a drag moves it, the
+# ends of the walls joined to it along. Typing a wall's or beam's own length
+# moves its finish along its axis, its start staying. An opening's width is
+# its type's and is shown only. Esc cancels; a click elsewhere cancels too.
+import ui/editor/bim_editor_core.dl
+
+# The property code a temporary dimension is typed as (`propertyCode`).
+function bim temporary dimension property:
+    replacement:
+        8990
+
+# What typing a temporary dimension's value does: move the element away from
+# or toward its neighbour, change the element's own length, or nothing (a
+# value only shown).
+function bim temporary move role:
+    replacement:
+        0
+function bim temporary length role:
+    replacement:
+        1
+function bim temporary fixed role:
+    replacement:
+        2
+
+# One temporary dimension: from `anchor` (on the selected element) to
+# `reach` (on its neighbour, or the element's other end), `value` metres
+# apart. Typed, the element moves along `push` (a unit vector) by the value
+# typed less `value` (`bim temporary move role`), or its finish does
+# (`bim temporary length role`). `side` is the unit vector the dimension
+# line is drawn out along, `lift` metres off its points (half a wall's
+# thickness) plus a little on screen when lifted at all.
+class:
+    patterns:
+        [a|] bim temporary dimension record
+    members:
+        anchor as a cad vector2
+        reach as a cad vector2
+        value as a 64 bit floating-point number
+        role as an integer
+        push as a cad vector2
+        side as a cad vector2
+        lift as a 64 bit floating-point number
+
+local function a bim temporary dimension from {cad vector2:anchorPoint} to {cad vector2:reachPoint} playing {integer:roleCode} pushing {cad vector2:pushHeading} drawn toward {cad vector2:sideHeading} lifted {a 64 bit floating-point number:liftAmount}:
+    execute:
+        return @intrinsic("construct", a bim temporary dimension record, anchorPoint, reachPoint, the cad distance from anchorPoint to reachPoint, roleCode, pushHeading, sideHeading, liftAmount)
+
+# The element temporary dimensions are shown for: the selected wall,
+# opening, linear element or grid of the plan's storey when it is the only
+# element selected and Select runs with nothing else under way; else the
+# refused id.
+function the bim temporary dimension element of {bim editor record:editor}:
+    execute:
+        if (editor's tool != bim select tool) or editor's editMode:
+            return the bim refused id
+        if editor's grabbing or (bim editor sketches a boundary editor):
+            return the bim refused id
+        set pickedKind to editor's selectionKind
+        if ((pickedKind != bim wall picked) and (pickedKind != bim opening picked)) and ((pickedKind != bim linear picked) and (pickedKind != bim grid picked)):
+            return the bim refused id
+        set chosenIds to the bim selection members of editor
+        set single to (the length of chosenIds) = 1
+        free chosenIds
+        if single = false:
+            return the bim refused id
+        if bim editor hides (editor's selectionId) in plan of editor:
+            return the bim refused id
+        return editor's selectionId
+
+# The unit vector from `fromPoint` to `toPoint`; (1, 0) when they meet.
+local function the bim temporary unit from {cad vector2:fromPoint} to {cad vector2:toPoint}:
+    execute:
+        set run to the cad distance from fromPoint to toPoint
+        if run <= 1e-12:
+            return a cad vector2 with x 1.0 and y 0.0
+        return a cad vector2 with x ((toPoint's x - fromPoint's x) / run) and y ((toPoint's y - fromPoint's y) / run)
+
+local function the bim temporary point {cad vector2:base} plus {cad vector2:heading} times {a 64 bit floating-point number:amount}:
+    execute:
+        return a cad vector2 with x (base's x + (heading's x * amount)) and y (base's y + (heading's y * amount))
+
+local function the bim temporary dot of {cad vector2:first} and {cad vector2:second}:
+    execute:
+        return (first's x * second's x) + (first's y * second's y)
+
+# The nearest parallel neighbours of a straight line on either side, as they
+# are gathered: the signed distance (along the line's right-hand normal) of
+# the nearest on the right and on the left, whether there is one, and the
+# station along the line, from its start, where the dimension to it stands.
+class:
+    patterns:
+        [a|] bim temporary neighbours record
+    members:
+        rightFound as a boolean
+        rightGap as a 64 bit floating-point number
+        rightStation as a 64 bit floating-point number
+        leftFound as a boolean
+        leftGap as a 64 bit floating-point number
+        leftStation as a 64 bit floating-point number
+
+local function no bim temporary neighbours:
+    execute:
+        return @intrinsic("construct", a bim temporary neighbours record, false, 0.0, 0.0, false, 0.0, 0.0)
+
+# Moves the stations of the neighbours gathered `amount` metres along their
+# line: away from the middle, where a length's value stands.
+local function stagger bim temporary neighbours {a pointer to a bim temporary neighbours record:gathered} by {a 64 bit floating-point number:amount}:
+    execute:
+        set gathered's rightStation to gathered's rightStation + amount
+        set gathered's leftStation to gathered's leftStation + amount
+
+# Weighs the line `otherStart`–`otherFinish` as a neighbour of the line from
+# `lineStart` of `lineLength` metres along `heading`: parallel to it, not on
+# it, and (unless `endless`, a grid) overlapping it along its length. The
+# dimension stands at the middle of the overlap.
+local function weigh bim temporary neighbour from {cad vector2:otherStart} to {cad vector2:otherFinish} endless {boolean:unbounded} beside {cad vector2:lineStart} along {cad vector2:heading} for {a 64 bit floating-point number:lineLength} into {a pointer to a bim temporary neighbours record:gathered}:
+    execute:
+        set otherHeading to the bim temporary unit from otherStart to otherFinish
+        set crossing to (heading's x * otherHeading's y) - (heading's y * otherHeading's x)
+        if (the absolute value of crossing) > 1e-4:
+            return nothing
+        set normal to a cad vector2 with x heading's y and y (0.0 - heading's x)
+        set gap to the bim temporary dot of (a cad vector2 with x (otherStart's x - lineStart's x) and y (otherStart's y - lineStart's y)) and normal
+        if (the absolute value of gap) <= 1e-4:
+            return nothing
+        set station to lineLength * 0.5
+        if unbounded = false:
+            set firstAlong to the bim temporary dot of (a cad vector2 with x (otherStart's x - lineStart's x) and y (otherStart's y - lineStart's y)) and heading
+            set secondAlong to the bim temporary dot of (a cad vector2 with x (otherFinish's x - lineStart's x) and y (otherFinish's y - lineStart's y)) and heading
+            set overlapLow to the maximum of 0.0 and (the minimum of firstAlong and secondAlong)
+            set overlapHigh to the minimum of lineLength and (the maximum of firstAlong and secondAlong)
+            if (overlapHigh - overlapLow) <= 1e-3:
+                return nothing
+            set station to (overlapLow + overlapHigh) * 0.5
+        if gap > 0.0:
+            if (gathered's rightFound = false) or (gap < gathered's rightGap):
+                set gathered's rightFound to true
+                set gathered's rightGap to gap
+                set gathered's rightStation to station
+        else:
+            if (gathered's leftFound = false) or (gap > gathered's leftGap):
+                set gathered's leftFound to true
+                set gathered's leftGap to gap
+                set gathered's leftStation to station
+
+# The dimensions square across a straight line to the neighbours gathered:
+# each from the line at its station to the neighbour, typed it moves the
+# element away from that neighbour.
+local function append bim temporary dimensions across {bim temporary neighbours record:gathered} of {cad vector2:lineStart} along {cad vector2:heading} into {a pointer to a list:dimensionList}:
+    execute:
+        set normal to a cad vector2 with x heading's y and y (0.0 - heading's x)
+        set awayRight to a cad vector2 with x (0.0 - normal's x) and y (0.0 - normal's y)
+        if gathered's rightFound:
+            set rightAnchor to the bim temporary point lineStart plus heading times gathered's rightStation
+            append (a bim temporary dimension from rightAnchor to (the bim temporary point rightAnchor plus normal times gathered's rightGap) playing (bim temporary move role) pushing awayRight drawn toward heading lifted 0.0) to dimensionList
+        if gathered's leftFound:
+            set leftAnchor to the bim temporary point lineStart plus heading times gathered's leftStation
+            append (a bim temporary dimension from leftAnchor to (the bim temporary point leftAnchor plus normal times gathered's leftGap) playing (bim temporary move role) pushing normal drawn toward heading lifted 0.0) to dimensionList
+
+# Whether linear element `linearValue` stands upright: a column (its two ends
+# over one point of the plan).
+local function bim temporary linear {bim linear record:linearValue} stands upright:
+    execute:
+        return (the cad distance from (a cad vector2 with x linearValue's start's x and y linearValue's start's y) to (a cad vector2 with x linearValue's finish's x and y linearValue's finish's y)) < 0.001
+
+# Gathers the grids parallel to the line from `lineStart` along `heading`
+# (every grid shown in the plan but `skippedId`).
+local function weigh bim temporary grids beside {cad vector2:lineStart} along {cad vector2:heading} for {a 64 bit floating-point number:lineLength} skipping {a 64 bit integer:skippedId} of {bim editor record:editor} into {a pointer to a bim temporary neighbours record:gathered}:
+    execute:
+        set modelValue to editor's documentValue's current
+        loop gridCursor from 0 to the length of (modelValue's grids's values):
+            set gridValue to the item at gridCursor in (modelValue's grids's values)
+            if (gridValue's id != skippedId) and ((bim editor hides (gridValue's id) in plan of editor) = false):
+                weigh bim temporary neighbour from gridValue's start to gridValue's finish endless true beside lineStart along heading for lineLength into gathered
+
+# The temporary dimensions of the element `the bim temporary dimension
+# element of` names, in plan metres; empty when there is none.
+function the bim temporary dimensions of {bim editor record:editor}:
+    execute:
+        set dimensionSet to a cad topology list of a bim temporary dimension record
+        set elementId to the bim temporary dimension element of editor
+        if elementId = the bim refused id:
+            return dimensionSet
+        set modelValue to editor's documentValue's current
+        set wallFound to the bim wall index of elementId in modelValue
+        if wallFound's valid:
+            set wallValue to the item at wallFound's position in (modelValue's walls's values)
+            set wallLength to the cad distance from wallValue's start to wallValue's finish
+            if ((wallValue's bulge != 0.0) or (wallLength <= 1e-6)) or (wallValue's levelId != editor's levelId):
+                return dimensionSet
+            set heading to the bim temporary unit from wallValue's start to wallValue's finish
+            set gathered to no bim temporary neighbours
+            loop wallCursor from 0 to the length of (modelValue's walls's values):
+                set otherWall to the item at wallCursor in (modelValue's walls's values)
+                if ((otherWall's id != elementId) and (otherWall's levelId = wallValue's levelId)) and (otherWall's bulge = 0.0):
+                    if (bim editor hides (otherWall's id) in plan of editor) = false:
+                        weigh bim temporary neighbour from otherWall's start to otherWall's finish endless false beside wallValue's start along heading for wallLength into (the address of gathered)
+            weigh bim temporary grids beside wallValue's start along heading for wallLength skipping (the bim refused id) of editor into (the address of gathered)
+            stagger bim temporary neighbours (the address of gathered) by (the minimum of (wallLength * 0.25) and (40.0 * (the bim temporary metres per pixel of editor)))
+            append bim temporary dimensions across gathered of wallValue's start along heading into (dimensionSet's values)
+            set normal to a cad vector2 with x heading's y and y (0.0 - heading's x)
+            append (a bim temporary dimension from wallValue's start to wallValue's finish playing (bim temporary length role) pushing heading drawn toward normal lifted ((the bim wall thickness of wallValue in modelValue) * 0.5)) to (dimensionSet's values)
+            return dimensionSet
+        set gridFound to the bim grid index of elementId in modelValue
+        if gridFound's valid:
+            set gridValue to the item at gridFound's position in (modelValue's grids's values)
+            set gridLength to the cad distance from gridValue's start to gridValue's finish
+            if gridLength <= 1e-6:
+                return dimensionSet
+            set heading to the bim temporary unit from gridValue's start to gridValue's finish
+            set gathered to no bim temporary neighbours
+            weigh bim temporary grids beside gridValue's start along heading for gridLength skipping elementId of editor into (the address of gathered)
+            append bim temporary dimensions across gathered of gridValue's start along heading into (dimensionSet's values)
+            return dimensionSet
+        set linearFound to the bim linear index of elementId in modelValue
+        if linearFound's valid:
+            set linearValue to the item at linearFound's position in (modelValue's linears's values)
+            if linearValue's levelId != editor's levelId:
+                return dimensionSet
+            set footing to a cad vector2 with x linearValue's start's x and y linearValue's start's y
+            if bim temporary linear linearValue stands upright:
+                append bim temporary dimensions of column at footing numbered elementId of editor into (dimensionSet's values)
+                return dimensionSet
+            set ending to a cad vector2 with x linearValue's finish's x and y linearValue's finish's y
+            set beamLength to the cad distance from footing to ending
+            set heading to the bim temporary unit from footing to ending
+            set gathered to no bim temporary neighbours
+            loop beamCursor from 0 to the length of (modelValue's linears's values):
+                set otherBeam to the item at beamCursor in (modelValue's linears's values)
+                if ((otherBeam's id != elementId) and (otherBeam's levelId = linearValue's levelId)) and ((bim temporary linear otherBeam stands upright) = false):
+                    if (bim editor hides (otherBeam's id) in plan of editor) = false:
+                        weigh bim temporary neighbour from (a cad vector2 with x otherBeam's start's x and y otherBeam's start's y) to (a cad vector2 with x otherBeam's finish's x and y otherBeam's finish's y) endless false beside footing along heading for beamLength into (the address of gathered)
+            weigh bim temporary grids beside footing along heading for beamLength skipping (the bim refused id) of editor into (the address of gathered)
+            stagger bim temporary neighbours (the address of gathered) by (the minimum of (beamLength * 0.25) and (40.0 * (the bim temporary metres per pixel of editor)))
+            append bim temporary dimensions across gathered of footing along heading into (dimensionSet's values)
+            append (a bim temporary dimension from footing to ending playing (bim temporary length role) pushing heading drawn toward (a cad vector2 with x heading's y and y (0.0 - heading's x)) lifted 0.0) to (dimensionSet's values)
+            return dimensionSet
+        set openingFound to the bim opening index of elementId in modelValue
+        if openingFound's valid:
+            append bim temporary dimensions of opening (the item at openingFound's position in (modelValue's openings's values)) of editor into (dimensionSet's values)
+        return dimensionSet
+
+# A column's: square to the nearest grid on either side for each of the two
+# directions grids run in (mostly along X, mostly along Y); a direction
+# without grids measures along the other axis to the nearest column centre
+# of the storey in the same row.
+local function append bim temporary dimensions of column at {cad vector2:footing} numbered {a 64 bit integer:columnId} of {bim editor record:editor} into {a pointer to a list:dimensionList}:
+    execute:
+        set modelValue to editor's documentValue's current
+        loop family from 0 to 2:
+            set gathered to no bim temporary neighbours
+            set familyHeading to a cad vector2 with x 1.0 and y 0.0
+            set familyFound to false
+            loop gridCursor from 0 to the length of (modelValue's grids's values):
+                set gridValue to the item at gridCursor in (modelValue's grids's values)
+                set gridHeading to the bim temporary unit from gridValue's start to gridValue's finish
+                set alongX to (the absolute value of gridHeading's x) >= (the absolute value of gridHeading's y)
+                set inFamily to (alongX and (family = 0)) or ((alongX = false) and (family = 1))
+                if inFamily and ((bim editor hides (gridValue's id) in plan of editor) = false):
+                    if familyFound = false:
+                        set familyHeading to gridHeading
+                        set familyFound to true
+                    # The grid's line through the column, run backwards to
+                    # where the column stands: a neighbour of it.
+                    weigh bim temporary neighbour from gridValue's start to gridValue's finish endless true beside footing along familyHeading for 0.0 into (the address of gathered)
+            if familyFound = false:
+                # No grid runs this way: the nearest column centres in the
+                # row, measured along the other axis.
+                set familyHeading to a cad vector2 with x 1.0 and y 0.0
+                if family = 1:
+                    set familyHeading to a cad vector2 with x 0.0 and y 1.0
+                set rowNormal to a cad vector2 with x familyHeading's y and y (0.0 - familyHeading's x)
+                loop columnCursor from 0 to the length of (modelValue's linears's values):
+                    set otherColumn to the item at columnCursor in (modelValue's linears's values)
+                    if ((otherColumn's id != columnId) and (otherColumn's levelId = editor's levelId)) and (bim temporary linear otherColumn stands upright):
+                        set otherSpot to a cad vector2 with x otherColumn's start's x and y otherColumn's start's y
+                        set offRow to the bim temporary dot of (a cad vector2 with x (otherSpot's x - footing's x) and y (otherSpot's y - footing's y)) and familyHeading
+                        if (the absolute value of offRow) <= 1e-3:
+                            set rowGap to the bim temporary dot of (a cad vector2 with x (otherSpot's x - footing's x) and y (otherSpot's y - footing's y)) and rowNormal
+                            if rowGap > 1e-4:
+                                if (gathered's rightFound = false) or (rowGap < gathered's rightGap):
+                                    set gathered's rightFound to true
+                                    set gathered's rightGap to rowGap
+                            if rowGap < -1e-4:
+                                if (gathered's leftFound = false) or (rowGap > gathered's leftGap):
+                                    set gathered's leftFound to true
+                                    set gathered's leftGap to rowGap
+            append bim temporary dimensions across gathered of footing along familyHeading into dimensionList
+
+# An opening's: along its wall, from the edges of its rough opening to the
+# next opening's edge or the wall's end on either side, and its width, all
+# on one line drawn on the wall's interior side.
+local function append bim temporary dimensions of opening {bim opening record:openingValue} of {bim editor record:editor} into {a pointer to a list:dimensionList}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set hostFound to the bim wall index of openingValue's hostId in modelValue
+        set typeFound to the bim opening type index of openingValue's typeId in modelValue
+        if (hostFound's valid = false) or (typeFound's valid = false):
+            return nothing
+        set hostValue to the item at hostFound's position in (modelValue's walls's values)
+        set wallLength to the cad distance from hostValue's start to hostValue's finish
+        if ((hostValue's bulge != 0.0) or (wallLength <= 1e-6)) or (hostValue's levelId != editor's levelId):
+            return nothing
+        set halfWidth to (the bim rough width of (the item at typeFound's position in (modelValue's openingTypes's values))) * 0.5
+        set lowEdge to openingValue's offset - halfWidth
+        set highEdge to openingValue's offset + halfWidth
+        set lowNeighbour to 0.0
+        set highNeighbour to wallLength
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set otherOpening to the item at openingCursor in (modelValue's openings's values)
+            if (otherOpening's hostId = hostValue's id) and (otherOpening's id != openingValue's id):
+                set otherType to the bim opening type index of otherOpening's typeId in modelValue
+                if otherType's valid:
+                    set otherHalf to (the bim rough width of (the item at otherType's position in (modelValue's openingTypes's values))) * 0.5
+                    set otherHigh to otherOpening's offset + otherHalf
+                    set otherLow to otherOpening's offset - otherHalf
+                    if (otherHigh <= (lowEdge + 1e-6)) and (otherHigh > lowNeighbour):
+                        set lowNeighbour to otherHigh
+                    if (otherLow >= (highEdge - 1e-6)) and (otherLow < highNeighbour):
+                        set highNeighbour to otherLow
+        set heading to the bim temporary unit from hostValue's start to hostValue's finish
+        set inward to a cad vector2 with x (0.0 - heading's y) and y heading's x
+        set backward to a cad vector2 with x (0.0 - heading's x) and y (0.0 - heading's y)
+        set liftAmount to (the bim wall thickness of hostValue in modelValue) * 0.5
+        set lowPoint to the bim temporary point hostValue's start plus heading times lowEdge
+        set highPoint to the bim temporary point hostValue's start plus heading times highEdge
+        if lowEdge > (lowNeighbour + 1e-6):
+            append (a bim temporary dimension from lowPoint to (the bim temporary point hostValue's start plus heading times lowNeighbour) playing (bim temporary move role) pushing heading drawn toward inward lifted liftAmount) to dimensionList
+        append (a bim temporary dimension from lowPoint to highPoint playing (bim temporary fixed role) pushing heading drawn toward inward lifted liftAmount) to dimensionList
+        if highNeighbour > (highEdge + 1e-6):
+            append (a bim temporary dimension from highPoint to (the bim temporary point hostValue's start plus heading times highNeighbour) playing (bim temporary move role) pushing backward drawn toward inward lifted liftAmount) to dimensionList
+
+# ---------------------------------------------------------------- where the values stand
+
+# How many plan metres the window's pick tolerance stands for, per pixel:
+# the tolerance is 8 pixels (`move bim editor pointer to`).
+local function the bim temporary metres per pixel of {bim editor record:editor}:
+    execute:
+        return editor's pickTolerance / 8.0
+
+# How far, in pixels, a lifted dimension line stands off beyond its lift,
+# and how far its value stands from its line.
+function the bim temporary line standoff:
+    replacement:
+        16.0
+function the bim temporary value standoff:
+    replacement:
+        9.0
+
+# Where dimension `dimensionValue`'s line runs: its two points moved out
+# along its side by its lift and, when lifted, the standoff.
+function the bim temporary line start of {bim temporary dimension record:dimensionValue} at {a 64 bit floating-point number:metresPerPixel}:
+    execute:
+        set outward to dimensionValue's lift
+        if outward > 0.0:
+            set outward to outward + ((the bim temporary line standoff) * metresPerPixel)
+        return the bim temporary point dimensionValue's anchor plus dimensionValue's side times outward
+
+function the bim temporary line finish of {bim temporary dimension record:dimensionValue} at {a 64 bit floating-point number:metresPerPixel}:
+    execute:
+        set outward to dimensionValue's lift
+        if outward > 0.0:
+            set outward to outward + ((the bim temporary line standoff) * metresPerPixel)
+        return the bim temporary point dimensionValue's reach plus dimensionValue's side times outward
+
+# The middle of dimension `dimensionValue`'s value, in plan metres: beside
+# the middle of its line, out along its side.
+function the bim temporary value spot of {bim temporary dimension record:dimensionValue} at {a 64 bit floating-point number:metresPerPixel}:
+    execute:
+        set lineFrom to the bim temporary line start of dimensionValue at metresPerPixel
+        set lineTo to the bim temporary line finish of dimensionValue at metresPerPixel
+        set middle to a cad vector2 with x ((lineFrom's x + lineTo's x) * 0.5) and y ((lineFrom's y + lineTo's y) * 0.5)
+        return the bim temporary point middle plus dimensionValue's side times ((the bim temporary value standoff) * metresPerPixel)
+
+# The value as the dimension shows it, in the project's length unit without
+# the unit's name: whole millimetres, centimetres to one decimal, metres to
+# two.
+function the bim temporary figure of {a 64 bit floating-point number:value} in units {integer:unitCode}:
+    execute:
+        set buffer to a new string buffer containing 40 bytes
+        set written to 0
+        if unitCode = bim millimetre unit:
+            set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 41 as a word sized unsigned integer, "%.0f", value * 1000.0)
+        else if unitCode = bim centimetre unit:
+            set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 41 as a word sized unsigned integer, "%.1f", value * 100.0)
+        else:
+            set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 41 as a word sized unsigned integer, "%.2f", value)
+        return the substring of buffer from 0 spanning written bytes
+
+# The temporary dimension whose value lies under `location`, -1 for none:
+# within about three characters' width of its middle along the line and
+# half a line's height across it.
+function the bim temporary dimension at {cad vector2:location} in {bim editor record:editor}:
+    execute:
+        set dimensionSet to the bim temporary dimensions of editor
+        set metresPerPixel to the bim temporary metres per pixel of editor
+        set hit to -1
+        loop dimensionCursor from 0 to the length of (dimensionSet's values):
+            set dimensionValue to the item at dimensionCursor in (dimensionSet's values)
+            set valueSpot to the bim temporary value spot of dimensionValue at metresPerPixel
+            set lineHeading to the bim temporary unit from dimensionValue's anchor to dimensionValue's reach
+            set offset to a cad vector2 with x (location's x - valueSpot's x) and y (location's y - valueSpot's y)
+            set alongGap to the absolute value of (the bim temporary dot of offset and lineHeading)
+            set acrossGap to the absolute value of (the bim temporary dot of offset and dimensionValue's side)
+            if (hit < 0) and ((alongGap <= (22.0 * metresPerPixel)) and (acrossGap <= (9.0 * metresPerPixel))):
+                set hit to dimensionCursor
+        return hit
+
+# ---------------------------------------------------------------- typing a value
+
+# Whether a temporary dimension's value is being typed.
+function bim editor types a temporary dimension {bim editor record:editor}:
+    execute:
+        return (editor's propertyCode = bim temporary dimension property) and (editor's modify's temporaryTyped >= 0)
+
+# The temporary dimension being typed (its record), valid false when none
+# is or the selection changed under it.
+class:
+    patterns:
+        [a|] bim temporary dimension found record
+    members:
+        valid as a boolean
+        dimension as a bim temporary dimension record
+
+function the bim typed temporary dimension of {bim editor record:editor}:
+    execute:
+        set origin to a cad vector2 with x 0.0 and y 0.0
+        set nothingFound to @intrinsic("construct", a bim temporary dimension found record, false, a bim temporary dimension from origin to origin playing (bim temporary fixed role) pushing origin drawn toward origin lifted 0.0)
+        if (bim editor types a temporary dimension editor) = false:
+            return nothingFound
+        set dimensionSet to the bim temporary dimensions of editor
+        if editor's modify's temporaryTyped >= (the length of (dimensionSet's values)):
+            return nothingFound
+        return @intrinsic("construct", a bim temporary dimension found record, true, the item at editor's modify's temporaryTyped in (dimensionSet's values))
+
+# Ends the typing of a temporary dimension, changing nothing.
+function close bim editor temporary dimension in {a pointer to a bim editor record:editor}:
+    execute:
+        if editor's propertyCode = bim temporary dimension property:
+            set editor's propertyCode to -1
+        set editor's modify's temporaryTyped to -1
+        set editor's headEditFresh to false
+        set editor's propertyCaret to -1
+
+# A press in Select on the value of one of the selection's temporary
+# dimensions opens it for typing; a press elsewhere while one is typed
+# cancels it. Whether the press was taken.
+function press bim editor temporary dimension in {a pointer to a bim editor record:editor}:
+    execute:
+        set wasTyping to bim editor types a temporary dimension (@intrinsic("dereference", editor))
+        set hit to the bim temporary dimension at editor's pointerLocation in (@intrinsic("dereference", editor))
+        if hit < 0:
+            if wasTyping:
+                close bim editor temporary dimension in editor
+                set editor's message to the string form of "Cancelled"
+            return false
+        set dimensionSet to the bim temporary dimensions of (@intrinsic("dereference", editor))
+        set dimensionValue to the item at hit in (dimensionSet's values)
+        if dimensionValue's role = bim temporary fixed role:
+            set editor's message to the string form of "Width: the opening's type sets it (Edit type)"
+            return true
+        set editor's propertyCode to bim temporary dimension property
+        set editor's modify's temporaryTyped to hit
+        set editor's propertyText to the bim temporary figure of dimensionValue's value in units editor's lengthUnit
+        set editor's headEditFresh to true
+        set editor's propertyCaret to -1
+        if dimensionValue's role = bim temporary length role:
+            set editor's message to (the string form of "Length: type it, Enter moves the end, Esc cancels (") + ((the bim name of unit editor's lengthUnit) + (the string form of ")"))
+        else:
+            set editor's message to (the string form of "Distance: type it, Enter moves the selected element, Esc cancels (") + ((the bim name of unit editor's lengthUnit) + (the string form of ")"))
+        return true
+
+# Keys while a temporary dimension is typed: the field's own keys (caret,
+# Backspace, Delete, Ctrl+A), digits, point and minus; Enter (or Tab)
+# applies, Esc cancels.
+function type bim temporary dimension key {integer:code} in {a pointer to a bim editor record:editor}:
+    execute:
+        if take bim property field key code in editor:
+            return nothing
+        if ((code >= 48) and (code <= 57)) or ((code = 46) or (code = 45)):
+            set digit to a new string buffer containing 1 bytes
+            store (code as a byte) into the data of digit at 0
+            insert bim property characters digit in editor
+            return nothing
+        if code = bim escape key code:
+            close bim editor temporary dimension in editor
+            set editor's message to the string form of "Cancelled"
+            return nothing
+        if (code = bim enter key code) or (code = 258):
+            apply bim editor temporary dimension in editor
+
+# The ends of walls that move with wall `wallId` (`the bim wall ends moving
+# with`), each moved by `shiftValue` from where `heldModel` had it, as a drag
+# moves them; a wall whose start moves keeps its openings where they stood.
+# False when a wall refuses its new ends.
+local function shift bim temporary wall {a 64 bit integer:wallId} by {cad vector2:shiftValue} from {bim model record:heldModel} in {a pointer to a bim editor record:editor}:
+    execute:
+        set movingEnds to the bim wall ends moving with wallId in (@intrinsic("dereference", editor))
+        set target to the address of (editor's documentValue's current)
+        set shifted to true
+        loop endCursor from 0 to the length of (movingEnds's values):
+            set endValue to the item at endCursor in (movingEnds's values)
+            set endFound to the bim wall index of endValue's wallId in (@intrinsic("dereference", target))
+            if endFound's valid:
+                set endWall to the item at endFound's position in (target's walls's values)
+                set placed to a cad vector2 with x (endValue's origin's x + shiftValue's x) and y (endValue's origin's y + shiftValue's y)
+                set newStart to endWall's start
+                set newFinish to endWall's finish
+                if endValue's atFinish:
+                    set newFinish to placed
+                else:
+                    set newStart to placed
+                if move bim wall endValue's wallId to newStart and newFinish in target:
+                    if endValue's atFinish = false:
+                        keep bim openings of wall endValue's wallId from its finish as heldModel had them in target
+                else:
+                    set shifted to false
+        return shifted
+
+# Enter on a temporary dimension being typed: the selected element moves
+# (or its finish does, for its own length) so that the dimension reads the
+# value typed, as one edit; a value that cannot be read, a negative one, or
+# an edit the element refuses leaves the model as it was.
+function apply bim editor temporary dimension in {a pointer to a bim editor record:editor}:
+    execute:
+        set typedFound to the bim typed temporary dimension of (@intrinsic("dereference", editor))
+        set typedText to editor's propertyText
+        close bim editor temporary dimension in editor
+        if typedFound's valid = false:
+            return nothing
+        set dimensionValue to typedFound's dimension
+        set reading to the bim scalar input of typedText
+        if reading's valid = false:
+            set editor's message to the string form of "Temporary dimension: type a length"
+            return nothing
+        set wanted to reading's value * (the bim metres per editor's lengthUnit)
+        if (wanted < 0.0) or ((dimensionValue's role = bim temporary length role) and (wanted <= 0.001)):
+            set editor's message to the string form of "Refused: the distance must be positive"
+            return nothing
+        set change to wanted - dimensionValue's value
+        if (the absolute value of change) <= 1e-9:
+            set editor's message to the string form of "Unchanged"
+            return nothing
+        if bim editor selection is locked (@intrinsic("dereference", editor)):
+            set editor's message to the string form of "Locked: UP unlocks the selection"
+            return nothing
+        set elementId to editor's selectionId
+        set moveBy to a cad vector2 with x (dimensionValue's push's x * change) and y (dimensionValue's push's y * change)
+        set editor's message to the string form of ""
+        begin bim transaction in (the address of (editor's documentValue))
+        set stack to editor's documentValue's undoStack's values
+        set heldModel to the item at ((the length of stack) - 1) in stack
+        set target to the address of (editor's documentValue's current)
+        set placed to false
+        set wallFound to the bim wall index of elementId in heldModel
+        set linearFound to the bim linear index of elementId in heldModel
+        set openingFound to the bim opening index of elementId in heldModel
+        if dimensionValue's role = bim temporary length role:
+            set newFinish to the bim temporary point dimensionValue's anchor plus dimensionValue's push times wanted
+            if wallFound's valid:
+                set heldWall to the item at wallFound's position in (heldModel's walls's values)
+                set placed to move bim wall elementId to heldWall's start and newFinish in target
+            else if linearFound's valid:
+                set heldLinear to the item at linearFound's position in (heldModel's linears's values)
+                set placed to move bim linear elementId to heldLinear's start and (a cad vector3 with x newFinish's x, y newFinish's y and z heldLinear's finish's z) turned heldLinear's angle in target
+        else if wallFound's valid:
+            set placed to shift bim temporary wall elementId by moveBy from heldModel in editor
+        else if openingFound's valid:
+            set heldOpening to the item at openingFound's position in (heldModel's openings's values)
+            set hostFound to the bim wall index of heldOpening's hostId in heldModel
+            if hostFound's valid:
+                set hostWall to the item at hostFound's position in (heldModel's walls's values)
+                set hostHeading to the bim temporary unit from hostWall's start to hostWall's finish
+                set placed to move bim opening elementId to (heldOpening's offset + (the bim temporary dot of moveBy and hostHeading)) in target
+        else:
+            set placed to place bim editor selection by (the bim shift transform by moveBy) in editor
+        if placed = false:
+            roll back bim transaction in (the address of (editor's documentValue))
+            if (the length of editor's message) = 0:
+                set editor's message to the string form of "Refused: the element cannot move there"
+            return nothing
+        set description to (the string form of "Moved: ") + (the bim length wanted in units editor's lengthUnit)
+        if dimensionValue's role = bim temporary length role:
+            set description to (the string form of "Length: ") + (the bim length wanted in units editor's lengthUnit)
+        ignore settle bim editor change in editor described description or refused as (the string form of "the element does not fit there")
