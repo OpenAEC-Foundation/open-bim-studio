@@ -1,0 +1,451 @@
+# SPDX-License-Identifier: MPL-2.0
+# Placing the structure on its grid, as Lapin and Revit do it:
+#
+# - the Column tool pulls the pointer to a grid crossing from further away
+#   than the other object snaps (`offer bim grid crossing snaps of`);
+# - At grids (command 2560, the Structural tab) puts a column of the Column
+#   tool's type on every crossing of the selected grids, or, with fewer than
+#   two grids selected, on every crossing inside a box of two clicks, as
+#   Revit's At Grids; a crossing that has a column on the storey already is
+#   passed over;
+# - Pad footing (command 2561) puts a pad footing under each selected
+#   column, or under the column clicked: a plate of the footing type,
+#   square round the column's foot, its top at the foot. The footing keeps
+#   its column's id (`bim footing column setting`) and follows it: a moved
+#   column takes its footing along (`keep bim pad footings under their
+#   columns in`, run when the editor sees the model changed).
+#
+# A beam drawn from column to column already stops at the columns' faces,
+# its axis running on to their centres (the automatic butt joins of
+# `the bim end cuts of parts`, `mep/common/bim_network.dl`).
+import ui/editor/bim_editor_base.dl
+
+function bim at grids command:
+    replacement:
+        2560
+
+function bim pad footing command:
+    replacement:
+        2561
+
+# The Pad footing tool, waiting for a click on a column.
+function bim pad footing tool:
+    replacement:
+        80
+
+# The column a pad footing stands under: an element setting of the
+# footing (a plate), its value the column's id.
+function bim footing column setting:
+    replacement:
+        2561000
+
+# The Column tool's stages while At grids waits for the box: its first
+# corner, then the opposite one (the first corner in `solidCorner`).
+function bim at grids first corner stage:
+    replacement:
+        11
+
+function bim at grids second corner stage:
+    replacement:
+        12
+
+# How much further than the snap aperture a grid crossing pulls the
+# pointer while the Column tool places a column.
+function bim grid crossing pull:
+    replacement:
+        2.5
+
+# The points where the grids `gridIds` cross one another within their
+# lengths, each once (within a millimetre), in the order found.
+function the bim grid crossings of {a pointer to a list:gridIds} in {bim model record:modelValue}:
+    execute:
+        set crossingList to a cad topology list of a cad vector2
+        set gridCount to the length of gridIds
+        loop firstCursor from 0 to gridCount:
+            set firstFound to the bim grid index of (the item at firstCursor in gridIds) in modelValue
+            if firstFound's valid:
+                set firstGrid to the item at firstFound's position in (modelValue's grids's values)
+                loop secondCursor from (firstCursor + 1) to gridCount:
+                    set secondFound to the bim grid index of (the item at secondCursor in gridIds) in modelValue
+                    if secondFound's valid:
+                        set secondGrid to the item at secondFound's position in (modelValue's grids's values)
+                        set ax to firstGrid's finish's x - firstGrid's start's x
+                        set ay to firstGrid's finish's y - firstGrid's start's y
+                        set cx to secondGrid's finish's x - secondGrid's start's x
+                        set cy to secondGrid's finish's y - secondGrid's start's y
+                        set denominator to (ax * cy) - (ay * cx)
+                        if (the absolute value of denominator) > 1e-12:
+                            set t to (((secondGrid's start's x - firstGrid's start's x) * cy) - ((secondGrid's start's y - firstGrid's start's y) * cx)) / denominator
+                            set u to (((secondGrid's start's x - firstGrid's start's x) * ay) - ((secondGrid's start's y - firstGrid's start's y) * ax)) / denominator
+                            if ((t >= -1e-9) and (t <= 1.000000001)) and ((u >= -1e-9) and (u <= 1.000000001)):
+                                set crossing to a cad vector2 with x (firstGrid's start's x + (t * ax)) and y (firstGrid's start's y + (t * ay))
+                                set known to false
+                                loop knownCursor from 0 to the length of (crossingList's values):
+                                    if (the cad distance from crossing to (the item at knownCursor in (crossingList's values))) < 0.001:
+                                        set known to true
+                                if known = false:
+                                    append crossing to (crossingList's values)
+        return crossingList
+
+# The ids of the grids the plan of `editor` shows.
+function the bim shown grid ids of {bim editor record:editor}:
+    execute:
+        set shownIds to an empty list of a 64 bit integer
+        if (bim category bim grid category is visible in editor's planRules) = false:
+            return shownIds
+        loop gridCursor from 0 to the length of (editor's documentValue's current's grids's values):
+            set shownGrid to the item at gridCursor in (editor's documentValue's current's grids's values)
+            if (bim editor hides (shownGrid's id) in plan of editor) = false:
+                append shownGrid's id to shownIds
+        return shownIds
+
+# Whether the tool places a standing element (a column or a pile), which
+# a grid crossing pulls.
+function bim editor places a column {bim editor record:editor}:
+    execute:
+        if editor's tool != bim linear tool:
+            return false
+        return (editor's linearRole = bim column role) or (editor's linearRole = bim pile role)
+
+# The crossings of the grids the plan shows offered as intersection snaps
+# within `bim grid crossing pull` times `tolerance` of `location`, while the
+# Column (or Pile) tool places one, so a column lands on its crossing from
+# further away than other points catch the pointer.
+function offer bim grid crossing snaps of {bim editor record:editor} near {cad vector2:location} within {a 64 bit floating-point number:tolerance} to {a pointer to a bim snap candidate record:best}:
+    execute:
+        if (bim editor places a column editor) = false:
+            return nothing
+        if editor's moveStage >= bim at grids first corner stage:
+            return nothing
+        set pullReach to tolerance * bim grid crossing pull
+        set shownIds to the bim shown grid ids of editor
+        set nearIds to an empty list of a 64 bit integer
+        loop shownCursor from 0 to the length of shownIds:
+            set nearFound to the bim grid index of (the item at shownCursor in shownIds) in editor's documentValue's current
+            set nearGrid to the item at nearFound's position in (editor's documentValue's current's grids's values)
+            if (the cad distance from location to the segment from nearGrid's start to nearGrid's finish) <= pullReach:
+                append nearGrid's id to nearIds
+        free shownIds
+        set crossingList to the bim grid crossings of nearIds in editor's documentValue's current
+        loop crossingCursor from 0 to the length of (crossingList's values):
+            offer bim snap (the item at crossingCursor in (crossingList's values)) labelled (the string form of "Intersection") ranked 2 near location within pullReach to best
+        free nearIds
+
+# The column of the active storey standing at `spot` (its foot within a
+# millimetre), else the refused id.
+function the bim column standing at {cad vector2:spot} in {bim editor record:editor}:
+    execute:
+        set modelValue to editor's documentValue's current
+        loop linearCursor from 0 to the length of (modelValue's linears's values):
+            set standingValue to the item at linearCursor in (modelValue's linears's values)
+            if standingValue's levelId = editor's levelId:
+                if (the bim type of linear standingValue in modelValue)'s role = bim column role:
+                    set foot to a cad vector2 with x standingValue's start's x and y standingValue's start's y
+                    if (the cad distance from foot to spot) < 0.001:
+                        return standingValue's id
+        return the bim refused id
+
+# What At grids did: the columns placed, and the crossings passed over for
+# a column standing there already.
+class:
+    patterns:
+        [a|] bim at grids result record
+    members:
+        placed as an integer
+        skipped as an integer
+
+# A column of the Column tool's type at each of `spots` on the active
+# storey, as one edit, reaching the level above as a clicked column does; a
+# spot with a column already is passed over. Nothing when the tool has no
+# column type.
+function place bim editor columns at {a pointer to a list:spots} in {a pointer to a bim editor record:editor}:
+    execute:
+        set outcome to @intrinsic("construct", a bim at grids result record, 0, 0)
+        set modelValue to editor's documentValue's current
+        set typeFound to the bim linear type index of editor's linearTypeId in modelValue
+        set levelFound to the bim level index of editor's levelId in modelValue
+        if (typeFound's valid = false) or (levelFound's valid = false):
+            return outcome
+        if (the item at typeFound's position in (modelValue's linearTypes's values))'s role != bim column role:
+            return outcome
+        set storeyHeight to (the item at levelFound's position in (modelValue's levels's values))'s height
+        set columnTypeId to editor's linearTypeId
+        set columnLevelId to editor's levelId
+        set wanted to an empty list of a cad vector2
+        loop spotCursor from 0 to the length of spots:
+            set spot to the item at spotCursor in spots
+            if (the bim column standing at spot in (@intrinsic("dereference", editor))) = the bim refused id:
+                append spot to wanted
+            else:
+                set outcome's skipped to outcome's skipped + 1
+        if (the length of wanted) = 0:
+            free wanted
+            return outcome
+        begin bim transaction in (the address of (editor's documentValue))
+        loop wantedCursor from 0 to the length of wanted:
+            set spot to the item at wantedCursor in wanted
+            set fresh to add bim linear typed columnTypeId on columnLevelId from (a cad vector3 with x spot's x, y spot's y and z 0.0) to (a cad vector3 with x spot's x, y spot's y and z storeyHeight) turned 0.0 to (the address of (editor's documentValue's current))
+            if fresh != the bim refused id:
+                ignore hold bim column fresh at the level above in (the address of (editor's documentValue's current))
+                set outcome's placed to outcome's placed + 1
+        free wanted
+        if outcome's placed = 0:
+            roll back bim transaction in (the address of (editor's documentValue))
+        else:
+            commit bim transaction in (the address of (editor's documentValue))
+        return outcome
+
+local function the bim at grids message of {bim at grids result record:outcome}:
+    execute:
+        set words to ((the string form of "At grids: ") + (the string form of outcome's placed)) + (the string form of " columns placed")
+        if outcome's skipped > 0:
+            set words to ((words + (the string form of ", ")) + (the string form of outcome's skipped)) + (the string form of " crossings had one already")
+        return words
+
+# At grids: the Column tool, then a column on every crossing of the grids
+# among `chosenIds` (the selection) when it holds two or more grids; else
+# the tool waits for a box round the crossings to fill.
+function start bim editor columns at grids among {a pointer to a list:chosenIds} in {a pointer to a bim editor record:editor}:
+    execute:
+        set gridIds to an empty list of a 64 bit integer
+        loop chosenCursor from 0 to the length of chosenIds:
+            if (the bim grid index of (the item at chosenCursor in chosenIds) in editor's documentValue's current)'s valid:
+                append (the item at chosenCursor in chosenIds) to gridIds
+        start bim editor linear tool for role bim column role in editor
+        if (the length of gridIds) >= 2:
+            set crossingList to the bim grid crossings of gridIds in editor's documentValue's current
+            set outcome to place bim editor columns at (crossingList's values) in editor
+            set editor's message to the bim at grids message of outcome
+            if (the length of (crossingList's values)) = 0:
+                set editor's message to the string form of "At grids: the selected grids do not cross"
+            free gridIds
+            return nothing
+        free gridIds
+        set editor's moveStage to bim at grids first corner stage
+        set editor's message to the string form of "At grids: click a corner of the box round the grid crossings (or select the grids first)"
+
+# A click of the Column tool while At grids waits for its box: the first
+# corner, then the opposite one, which places a column on every crossing of
+# the shown grids inside the box. False when At grids is not waiting.
+function take bim at grids click at {cad vector2:point} in {a pointer to a bim editor record:editor}:
+    execute:
+        if (editor's tool != bim linear tool) or (editor's moveStage < bim at grids first corner stage):
+            return false
+        if editor's moveStage = bim at grids first corner stage:
+            set editor's solidCorner to point
+            set editor's moveStage to bim at grids second corner stage
+            set editor's message to the string form of "At grids: click the opposite corner"
+            return true
+        set lowX to the minimum of editor's solidCorner's x and point's x
+        set highX to the maximum of editor's solidCorner's x and point's x
+        set lowY to the minimum of editor's solidCorner's y and point's y
+        set highY to the maximum of editor's solidCorner's y and point's y
+        set editor's moveStage to 0
+        set shownIds to the bim shown grid ids of (@intrinsic("dereference", editor))
+        set crossingList to the bim grid crossings of shownIds in editor's documentValue's current
+        free shownIds
+        set inside to an empty list of a cad vector2
+        loop crossingCursor from 0 to the length of (crossingList's values):
+            set crossing to the item at crossingCursor in (crossingList's values)
+            if ((crossing's x >= lowX) and (crossing's x <= highX)) and ((crossing's y >= lowY) and (crossing's y <= highY)):
+                append crossing to inside
+        if (the length of inside) = 0:
+            free inside
+            set editor's message to the string form of "At grids: no grid crossing in the box; Column: click where it stands"
+            return true
+        set outcome to place bim editor columns at inside in editor
+        free inside
+        set editor's message to the bim at grids message of outcome
+        return true
+
+# The grid crossings inside At grids' box from its first corner to
+# `point`, for the plan's preview; empty while no box is drawn.
+function the bim at grids preview of {bim editor record:editor} to {cad vector2:point}:
+    execute:
+        set inside to a cad topology list of a cad vector2
+        if (editor's tool != bim linear tool) or (editor's moveStage != bim at grids second corner stage):
+            return inside
+        set shownIds to the bim shown grid ids of editor
+        set crossingList to the bim grid crossings of shownIds in editor's documentValue's current
+        free shownIds
+        loop crossingCursor from 0 to the length of (crossingList's values):
+            set crossing to the item at crossingCursor in (crossingList's values)
+            set withinX to (crossing's x >= (the minimum of editor's solidCorner's x and point's x)) and (crossing's x <= (the maximum of editor's solidCorner's x and point's x))
+            set withinY to (crossing's y >= (the minimum of editor's solidCorner's y and point's y)) and (crossing's y <= (the maximum of editor's solidCorner's y and point's y))
+            if withinX and withinY:
+                append crossing to (inside's values)
+        return inside
+
+# ---------------------------------------------------------------- pad footings
+
+# The planar type pad footings are made of: the model's floor-role type of
+# one concrete layer 500 mm thick, added when it has none.
+function the bim pad footing type in {a pointer to a bim model record:target}:
+    execute:
+        loop typeCursor from 0 to the length of (target's wallTypes's values):
+            set candidate to the item at typeCursor in (target's wallTypes's values)
+            if (candidate's role = bim floor planar role) and ((the length of (candidate's layers's values)) = 1):
+                set onlyLayer to the item at 0 in (candidate's layers's values)
+                if (onlyLayer's material = (the string form of "concrete")) and ((the absolute value of (onlyLayer's thickness - 0.5)) < 1e-6):
+                    return candidate's id
+        set layerValues to an empty list of a bim layer record
+        append (@intrinsic("construct", a bim layer record, the string form of "concrete", 0.5)) to layerValues
+        set made to add bim planar type named (the string form of "Poer beton 500") as role bim floor planar role with layerValues to target
+        free layerValues
+        return made
+
+# The side of the square pad footing under a column of `columnType`: its
+# profile's larger side and 300 mm all round, at least 800 mm, in whole
+# 100 mm.
+function the bim pad footing side under {bim linear type record:columnType}:
+    execute:
+        set profileSide to the maximum of columnType's width and columnType's depth
+        set wanted to the maximum of 0.8 and (profileSide + 0.6)
+        return (the ceiling of ((wanted * 10.0) - 1e-9)) / 10.0
+
+# The pad footing standing under column `columnId`, else the refused id.
+function the bim pad footing under {a 64 bit integer:columnId} in {bim model record:modelValue}:
+    execute:
+        loop settingCursor from 0 to the length of (modelValue's settings's values):
+            set entry to the item at settingCursor in (modelValue's settings's values)
+            if (entry's code = bim footing column setting) and (entry's value = columnId):
+                if (the bim slab index of entry's elementId in modelValue)'s valid:
+                    return entry's elementId
+        return the bim refused id
+
+# The outline of a pad footing `side` wide centred on `centre`.
+local function the bim pad footing outline at {cad vector2:centre} sided {a 64 bit floating-point number:side}:
+    execute:
+        set half to side * 0.5
+        set corners to an empty list of a cad vector2
+        append (a cad vector2 with x (centre's x - half) and y (centre's y - half)) to corners
+        append (a cad vector2 with x (centre's x + half) and y (centre's y - half)) to corners
+        append (a cad vector2 with x (centre's x + half) and y (centre's y + half)) to corners
+        append (a cad vector2 with x (centre's x - half) and y (centre's y + half)) to corners
+        return corners
+
+# A pad footing under column `columnId`, within an edit the caller holds:
+# square round its foot, its top at the foot, on the column's storey, and
+# kept as that column's. The refused id when it is no column or has a
+# footing already.
+function add bim pad footing under {a 64 bit integer:columnId} to {a pointer to a bim model record:target}:
+    execute:
+        set columnFound to the bim linear index of columnId in (@intrinsic("dereference", target))
+        if columnFound's valid = false:
+            return the bim refused id
+        set columnValue to the item at columnFound's position in (target's linears's values)
+        set columnType to the bim type of linear columnValue in (@intrinsic("dereference", target))
+        if columnType's role != bim column role:
+            return the bim refused id
+        if (the bim pad footing under columnId in (@intrinsic("dereference", target))) != the bim refused id:
+            return the bim refused id
+        set footingTypeId to the bim pad footing type in target
+        if footingTypeId = the bim refused id:
+            return the bim refused id
+        set foot to a cad vector2 with x columnValue's start's x and y columnValue's start's y
+        set footHeight to the minimum of columnValue's start's z and columnValue's finish's z
+        set corners to the bim pad footing outline at foot sided (the bim pad footing side under columnType)
+        set placedFooting to add bim plate typed footingTypeId on columnValue's levelId around corners at top footHeight to target
+        free corners
+        if placedFooting != the bim refused id:
+            set bim setting (bim footing column setting) of placedFooting to columnId keeping true in target
+        return placedFooting
+
+# Pad footings under the columns among `chosenIds` (the selection), as one
+# edit. True when the selection held a column (placed or not).
+function place bim editor pad footings under {a pointer to a list:chosenIds} in {a pointer to a bim editor record:editor}:
+    execute:
+        set columnIds to an empty list of a 64 bit integer
+        set modelValue to editor's documentValue's current
+        loop chosenCursor from 0 to the length of chosenIds:
+            set chosenFound to the bim linear index of (the item at chosenCursor in chosenIds) in modelValue
+            if chosenFound's valid:
+                if (the bim type of linear (the item at chosenFound's position in (modelValue's linears's values)) in modelValue)'s role = bim column role:
+                    append (the item at chosenCursor in chosenIds) to columnIds
+        if (the length of columnIds) = 0:
+            free columnIds
+            return false
+        set made to 0
+        begin bim transaction in (the address of (editor's documentValue))
+        loop columnCursor from 0 to the length of columnIds:
+            if (add bim pad footing under (the item at columnCursor in columnIds) to (the address of (editor's documentValue's current))) != the bim refused id:
+                set made to made + 1
+        if made = 0:
+            roll back bim transaction in (the address of (editor's documentValue))
+        else:
+            commit bim transaction in (the address of (editor's documentValue))
+        set editor's message to ((the string form of "Pad footing: ") + (the string form of made)) + (the string form of " placed")
+        if made < (the length of columnIds):
+            set editor's message to ((editor's message + (the string form of ", ")) + (the string form of ((the length of columnIds) - made))) + (the string form of " columns had one already")
+        free columnIds
+        return true
+
+# Pad footing: under the selected columns, else the tool waits for a click
+# on a column.
+function start bim editor pad footing among {a pointer to a list:chosenIds} in {a pointer to a bim editor record:editor}:
+    execute:
+        if place bim editor pad footings under chosenIds in editor:
+            return nothing
+        set editor's tool to bim pad footing tool
+        set editor's moveStage to 0
+        set editor's chainActive to false
+        set editor's message to the string form of "Pad footing: click a column"
+
+# A click of the Pad footing tool: a footing under the column there.
+function place bim editor pad footing at {cad vector2:point} in {a pointer to a bim editor record:editor}:
+    execute:
+        set clicked to the bim linear at point in (@intrinsic("dereference", editor)) within editor's pickTolerance
+        set clickedIds to an empty list of a 64 bit integer
+        if clicked != the bim refused id:
+            append clicked to clickedIds
+        if (place bim editor pad footings under clickedIds in editor) = false:
+            set editor's message to the string form of "Pad footing: click a column"
+        else:
+            set editor's message to editor's message + (the string form of "; click the next column, Esc ends")
+        free clickedIds
+
+# Every pad footing back under its column, its top at the column's foot,
+# when the column moved (or was moved with it out of place): what makes a
+# footing follow its column. Footings whose column is gone stay. The
+# number of footings moved.
+function keep bim pad footings under their columns in {a pointer to a bim model record:target}:
+    execute:
+        set moved to 0
+        set footingIds to an empty list of a 64 bit integer
+        set columnIds to an empty list of a 64 bit integer
+        loop settingCursor from 0 to the length of (target's settings's values):
+            set entry to the item at settingCursor in (target's settings's values)
+            if entry's code = bim footing column setting:
+                append entry's elementId to footingIds
+                append entry's value to columnIds
+        loop footingCursor from 0 to the length of footingIds:
+            set footingFound to the bim slab index of (the item at footingCursor in footingIds) in (@intrinsic("dereference", target))
+            set columnFound to the bim linear index of (the item at footingCursor in columnIds) in (@intrinsic("dereference", target))
+            if footingFound's valid and columnFound's valid:
+                set footingValue to the item at footingFound's position in (target's slabs's values)
+                set columnValue to the item at columnFound's position in (target's linears's values)
+                set cornerCount to the length of (footingValue's outline's values)
+                if cornerCount > 0:
+                    set sumX to 0.0
+                    set sumY to 0.0
+                    loop cornerCursor from 0 to cornerCount:
+                        set sumX to sumX + (the item at cornerCursor in (footingValue's outline's values))'s x
+                        set sumY to sumY + (the item at cornerCursor in (footingValue's outline's values))'s y
+                    set shiftX to columnValue's start's x - (sumX / (cornerCount as a 64 bit floating-point number))
+                    set shiftY to columnValue's start's y - (sumY / (cornerCount as a 64 bit floating-point number))
+                    set footHeight to the minimum of columnValue's start's z and columnValue's finish's z
+                    set footingId to footingValue's id
+                    if ((the absolute value of shiftX) > 1e-9) or ((the absolute value of shiftY) > 1e-9):
+                        set shifted to an empty list of a cad vector2
+                        loop cornerCursor from 0 to cornerCount:
+                            set corner to the item at cornerCursor in (footingValue's outline's values)
+                            append (a cad vector2 with x (corner's x + shiftX) and y (corner's y + shiftY)) to shifted
+                        ignore set bim slab footingId outline to shifted in target
+                        free shifted
+                        set moved to moved + 1
+                    if (the absolute value of (footingValue's top - footHeight)) > 1e-9:
+                        ignore set bim plate footingId top to footHeight pitch footingValue's pitch heading footingValue's heading in target
+                        set moved to moved + 1
+        free footingIds
+        free columnIds
+        return moved
