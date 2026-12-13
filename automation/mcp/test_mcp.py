@@ -82,6 +82,15 @@ class ProtocolTests(unittest.TestCase):
                 request.assert_called_once_with(*expected)
 
 
+    def test_use_profile_takes_a_column_beam_or_pile_role(self):
+        for role in (0, 1, 8):
+            with self.subTest(role=role), patch.object(server.MODELLER, "request", return_value={"ok": True}) as request:
+                self.assertNotIn("error", self.call("use_profile", {"name": "HP 12x53", "role": role}))
+                request.assert_called_once_with("profile", "HP 12x53", role)
+        with patch.object(server.MODELLER, "request", return_value={"ok": True}) as request:
+            self.assertTrue(self.call("use_profile", {"name": "HP 12x53", "role": 3})["result"]["isError"])
+            request.assert_not_called()
+
     def test_run_sentence_forwards_one_line_to_native_editor(self):
         sentence = "set the name of the selected space to \"Küche\""
         with patch.object(server.MODELLER, "request", return_value={"ok": True, "message": "Name is now Küche"}) as request:

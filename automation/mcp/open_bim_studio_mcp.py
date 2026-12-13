@@ -549,8 +549,8 @@ def linear_type_tool(arguments: dict) -> dict:
 
 
 @tool("use_profile", "Make the catalogue profile `name` (such as 'HEB 220' or 'SHS 80x80x4') a linear type of "
-      "`role` (0 column, 1 beam) and the type `create_linear` draws; answers the type's id.",
-      {"name": {"type": "string"}, "role": {"type": "integer", "enum": [0, 1]}}, ["name"])
+      "`role` (0 column, 1 beam, 8 pile) and the type `create_linear` draws; answers the type's id.",
+      {"name": {"type": "string"}, "role": {"type": "integer", "enum": [0, 1, 8]}}, ["name"])
 def profile_tool(arguments: dict) -> dict:
     name = arguments["name"]
     if not isinstance(name, str) or not name.strip():
