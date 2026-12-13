@@ -1,0 +1,688 @@
+# SPDX-License-Identifier: MPL-2.0
+# Move and Copy in a section, and a selected element dragged there: a base
+# point and a destination taken with the plan's snaps (`ui/editor/
+# bim_segment_snaps.dl`) on what the section draws (the edges of what it
+# cuts and of what it sees beyond, the voids of openings, level lines and
+# grid lines), and the move applied in the section's plane: along its line
+# in the plan and up or down. `main.dl` calls these with the pointer's
+# pixel beside those of `bim_section_edit.dl`, whose record keeps the base
+# point between frames (`moveArmed`, `moveBase`).
+import ui/shell/bim_section_edit.dl
+
+# What a press in the section holds (`pressKind`): the selected element,
+# dragged from where it was pressed (`moveBase`).
+function bim section held element:
+    replacement:
+        8
+
+# ---------------------------------------------------------------- what moves
+
+# Whether the Move or the Copy tool works in the section: not Copy with a
+# level selected, which copies the level to the height clicked (`copy bim
+# editor selected level`).
+function bim section move tool is on for {bim editor record:editor}:
+    execute:
+        if editor's tool = bim move tool:
+            return true
+        return (editor's tool = bim copy tool) and (editor's selectionKind != bim level picked)
+
+# Whether a move in the section leaves the selection where it is and
+# places copies: the Copy tool, or Move with its Copy option (Tab).
+function bim section move copies for {bim editor record:editor}:
+    execute:
+        return (editor's tool = bim copy tool) or ((editor's tool = bim move tool) and editor's modify's copyMode)
+
+# The plan direction of the section's line (to the right in the section);
+# zero when there is no line.
+function the bim section heading of {bim editor record:editor}:
+    execute:
+        set lineRun to the cad distance from editor's sectionFirst to editor's sectionSecond
+        if lineRun <= 1e-9:
+            return a cad vector2 with x 0.0 and y 0.0
+        return a cad vector2 with x ((editor's sectionSecond's x - editor's sectionFirst's x) / lineRun) and y ((editor's sectionSecond's y - editor's sectionFirst's y) / lineRun)
+
+local function bim section id {a 64 bit integer:soughtId} is among {a pointer to a list:idList}:
+    execute:
+        loop idCursor from 0 to the length of idList:
+            if (the item at idCursor in idList) = soughtId:
+                return true
+        return false
+
+# The element whose edge beyond the cut passes within 5 pixels of
+# `pointerPixel` (a column, a beam, a wall seen in elevation): the nearest
+# such edge's element, or the refused id.
+function the bim section seen element at {cad vector2:pointerPixel} among {a pointer to a list:projectedEdges} through {bim drawing transform record:fitTransform} for {bim editor record:editor}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set hereSpot to the bim section spot under pointerPixel through fitTransform
+        set nearestGap to 5.0 / fitTransform's scale
+        set nearestId to the bim refused id
+        loop edgeCursor from 0 to the length of projectedEdges:
+            set seenEdge to the item at edgeCursor in projectedEdges
+            set edgeGap to the cad distance from hereSpot to the segment from seenEdge's start to seenEdge's finish
+            if edgeGap < nearestGap:
+                if (the bim selection kind of seenEdge's elementId in modelValue) != bim nothing picked:
+                    set nearestGap to edgeGap
+                    set nearestId to seenEdge's elementId
+        return nearestId
+
+# After a pick in the section at `pointerPixel` that took a grid: an
+# element whose edge beyond the cut lies within 3 pixels there, nearer
+# than the grid's line, is what was meant (a column stands on its grid).
+# Its id, or the refused id.
+function the bim section seen element before the grid at {cad vector2:pointerPixel} among {a pointer to a list:projectedEdges} through {bim drawing transform record:fitTransform} for {bim editor record:editor}:
+    execute:
+        if editor's selectionKind != bim grid picked:
+            return the bim refused id
+        set modelValue to editor's documentValue's current
+        set pickedFound to the bim grid index of editor's selectionId in modelValue
+        if pickedFound's valid = false:
+            return the bim refused id
+        set pickedLine to the bim section line of grid (the item at pickedFound's position in (modelValue's grids's values)) for editor
+        set hereSpot to the bim section spot under pointerPixel through fitTransform
+        set nearestGap to the minimum of (3.0 / fitTransform's scale) and (the absolute value of (hereSpot's x - pickedLine's along))
+        set nearestId to the bim refused id
+        loop edgeCursor from 0 to the length of projectedEdges:
+            set seenEdge to the item at edgeCursor in projectedEdges
+            set edgeGap to the cad distance from hereSpot to the segment from seenEdge's start to seenEdge's finish
+            if edgeGap < nearestGap:
+                if (the bim selection kind of seenEdge's elementId in modelValue) != bim nothing picked:
+                    set nearestGap to edgeGap
+                    set nearestId to seenEdge's elementId
+        return nearestId
+
+# ---------------------------------------------------------------- snapping
+
+local function append bim section piece from {cad vector2:pieceStart} to {cad vector2:pieceEnd} about {cad vector2:hereSpot} reaching {a 64 bit floating-point number:reachLength} into {a pointer to a list:pieces}:
+    execute:
+        if (the cad distance from hereSpot to the segment from pieceStart to pieceEnd) <= reachLength:
+            append pieceStart to pieces
+            append pieceEnd to pieces
+
+# The straight pieces of the section within `reachLength` of `hereSpot`
+# that a point can snap to, as pairs of points in the section's
+# coordinates: the edges of every cut, the voids of openings, the edges
+# seen beyond the cut (`projectedEdges`), the level lines and, where the
+# section shows grids, the grid lines. The elements `sparedIds` are left
+# out: what a move carries along does not catch on itself.
+function append bim section snap pieces of {bim editor record:editor} seeing {a pointer to a list:projectedEdges} fitted {bim section fit record:sectionFit} about {cad vector2:hereSpot} reaching {a 64 bit floating-point number:reachLength} sparing {a pointer to a list:sparedIds} into {a pointer to a list:pieces}:
+    execute:
+        set modelValue to editor's documentValue's current
+        loop sourceCursor from 0 to the length of (editor's section's sources's values):
+            set cutSource to the item at sourceCursor in (editor's section's sources's values)
+            if (bim section id cutSource's id is among sparedIds) = false:
+                loop polygonCursor from 0 to the length of (cutSource's polygons's values):
+                    set cutCorners to (the item at polygonCursor in (cutSource's polygons's values))'s points's values
+                    set cornerCount to the length of cutCorners
+                    loop cornerCursor from 0 to cornerCount:
+                        append bim section piece from (the item at cornerCursor in cutCorners) to (the item at (the remainder of (cornerCursor + 1) divided by cornerCount) in cutCorners) about hereSpot reaching reachLength into pieces
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at openingCursor in (modelValue's openings's values)
+            if (bim section id openingValue's id is among sparedIds) = false:
+                set voidBox to the bim section box of opening openingValue for editor
+                if voidBox's valid:
+                    set lowRight to a cad vector2 with x voidBox's high's x and y voidBox's low's y
+                    set highLeft to a cad vector2 with x voidBox's low's x and y voidBox's high's y
+                    append bim section piece from voidBox's low to lowRight about hereSpot reaching reachLength into pieces
+                    append bim section piece from lowRight to voidBox's high about hereSpot reaching reachLength into pieces
+                    append bim section piece from voidBox's high to highLeft about hereSpot reaching reachLength into pieces
+                    append bim section piece from highLeft to voidBox's low about hereSpot reaching reachLength into pieces
+        loop edgeCursor from 0 to the length of projectedEdges:
+            set seenEdge to the item at edgeCursor in projectedEdges
+            if (the cad distance from hereSpot to the segment from seenEdge's start to seenEdge's finish) <= reachLength:
+                if (bim section id seenEdge's elementId is among sparedIds) = false:
+                    append seenEdge's start to pieces
+                    append seenEdge's finish to pieces
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set levelValue to the item at levelCursor in (modelValue's levels's values)
+            if (bim section id levelValue's id is among sparedIds) = false:
+                append bim section piece from (a cad vector2 with x (sectionFit's low's x - 1.5) and y levelValue's elevation) to (a cad vector2 with x (sectionFit's high's x + 1.5) and y levelValue's elevation) about hereSpot reaching reachLength into pieces
+        if bim category bim grid category is visible in editor's sectionRules:
+            loop gridCursor from 0 to the length of (modelValue's grids's values):
+                set gridValue to the item at gridCursor in (modelValue's grids's values)
+                if (bim section id gridValue's id is among sparedIds) = false:
+                    set gridLine to the bim section line of grid gridValue for editor
+                    if gridLine's valid:
+                        append bim section piece from (a cad vector2 with x gridLine's along and y gridLine's foot) to (a cad vector2 with x gridLine's along and y gridLine's head) about hereSpot reaching reachLength into pieces
+
+# The snapped point of the pointer at `pointerPixel` in the section, in the
+# section's coordinates (metres along its line, height), as the plan's snap
+# finds it: an end point, mid point, intersection or perpendicular of what
+# the section draws; then a level's line or the top or underside of an
+# element cut (as a level dragged there lands, `the bim section snap at`)
+# and a grid's line; then nearest on an edge, an extension or parallel,
+# ortho or the polar rays from `tracker` (the base point; `found` false
+# before there is one) and the grid step. The snap kinds turned off in the
+# status bar are left out and F3 turns all of it off. With `carriesOwn` the
+# selection is not snapped to.
+function the bim section move snap at {cad vector2:pointerPixel} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} from {bim snap candidate record:tracker} carrying {boolean:carriesOwn} for {bim editor record:editor}:
+    execute:
+        set sectionFit to the bim section fit of editor in layout
+        if sectionFit's valid = false:
+            return the bim snap pointerPixel labelled "Free"
+        set hereSpot to the bim section spot under pointerPixel through sectionFit's transform
+        if editor's snapOff:
+            return the bim snap hereSpot labelled "Free"
+        set reachLength to (editor's snapAperture as a 64 bit floating-point number) / sectionFit's transform's scale
+        set sparedIds to an empty list of a 64 bit integer
+        set sparedOne to the bim refused id
+        if carriesOwn:
+            free sparedIds
+            set sparedIds to the bim selection members of editor
+            set sparedOne to editor's selectionId
+        set nearPieces to an empty list of a cad vector2
+        append bim section snap pieces of editor seeing projectedEdges fitted sectionFit about hereSpot reaching reachLength sparing sparedIds into nearPieces
+        set bestValue to @intrinsic("construct", a bim snap candidate record, hereSpot, the string form of "", 99, 0.0, false, editor's snapRefused)
+        offer bim object snaps of nearPieces from tracker near hereSpot within reachLength to (the address of bestValue)
+        if bestValue's found:
+            free nearPieces
+            free sparedIds
+            return the bim snap bestValue's point labelled bestValue's label
+        # The section's datums. With ortho the move keeps to one of its two
+        # directions, so only the datum across that direction holds it;
+        # without, a pointer near the base point's upright or level line
+        # stays on it.
+        set orthoKept to (editor's orthoOn or editor's orthoHeld) and tracker's found
+        set acrossWay to 0.0
+        set upWay to 0.0
+        if tracker's found:
+            set acrossWay to the absolute value of (hereSpot's x - tracker's point's x)
+            set upWay to the absolute value of (hereSpot's y - tracker's point's y)
+        set heightLanding to the bim section snap at pointerPixel's y through sectionFit's transform for editor leaving out sparedOne
+        if ((the length of heightLanding's label) > 0) and ((orthoKept = false) or (upWay > acrossWay)):
+            set landingAcross to hereSpot's x
+            if tracker's found and (orthoKept or (acrossWay < reachLength)):
+                set landingAcross to tracker's point's x
+            free nearPieces
+            free sparedIds
+            return the bim snap (a cad vector2 with x landingAcross and y heightLanding's height) labelled heightLanding's label
+        if (bim category bim grid category is visible in editor's sectionRules) and ((orthoKept = false) or (acrossWay >= upWay)):
+            set gridGap to reachLength
+            set gridAcross to 0.0
+            set gridName to the string form of ""
+            loop gridCursor from 0 to the length of (editor's documentValue's current's grids's values):
+                set gridValue to the item at gridCursor in (editor's documentValue's current's grids's values)
+                if (bim section id gridValue's id is among sparedIds) = false:
+                    set gridLine to the bim section line of grid gridValue for editor
+                    if gridLine's valid:
+                        if (the absolute value of (gridLine's along - hereSpot's x)) < gridGap:
+                            set gridGap to the absolute value of (gridLine's along - hereSpot's x)
+                            set gridAcross to gridLine's along
+                            set gridName to (the string form of "Grid ") + gridValue's name
+            if (the length of gridName) > 0:
+                set landingUp to hereSpot's y
+                if tracker's found and (orthoKept or (upWay < reachLength)):
+                    set landingUp to tracker's point's y
+                free nearPieces
+                free sparedIds
+                return the bim snap (a cad vector2 with x gridAcross and y landingUp) labelled gridName
+        offer bim nearest snaps of nearPieces near hereSpot within reachLength to (the address of bestValue)
+        free nearPieces
+        if bestValue's found:
+            free sparedIds
+            return the bim snap bestValue's point labelled bestValue's label
+        # Extension and parallel look further, as in the plan; ortho takes
+        # neither.
+        set farPieces to an empty list of a cad vector2
+        if (editor's orthoOn or editor's orthoHeld) = false:
+            append bim section snap pieces of editor seeing projectedEdges fitted sectionFit about hereSpot reaching (reachLength * 25.0) sparing sparedIds into farPieces
+        set trackedSnap to the bim tracking snap of hereSpot from tracker past farPieces in editor within reachLength
+        free farPieces
+        free sparedIds
+        return trackedSnap
+
+# The base point of the move under way as a tracking origin: found when
+# Move or Copy has its base point, or an element is being dragged.
+function the bim section move origin of {bim section edit record:state}:
+    execute:
+        set underWay to state's moveArmed or ((state's pressKind = bim section held element) and state's dragged)
+        return @intrinsic("construct", a bim snap candidate record, state's moveBase, the string form of "", 0, 0.0, underWay, 0)
+
+# What is typed for the move under way: for Move and Copy the editor's
+# typed input, as in the plan (digits reach it while those tools wait for
+# a point); for an element dragged the section's own typed distance.
+function the bim section move typed text of {bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if state's pressKind = bim section held element:
+            return state's typed
+        if state's moveArmed:
+            return editor's numeric
+        return the string form of ""
+
+# Where the move under way lands with the pointer at `pointerPixel`: its
+# snap, or, with something typed, the point that says ("Input"), read as
+# the plan reads it (`the bim point input of`): a distance from the base
+# point toward the pointer, or `x,y`, `@dx,dy` and `@distance<angle` in
+# the section's plane (across, up).
+function the bim section move landing at {cad vector2:pointerPixel} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} with {bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set carriesOwn to (bim section move copies for editor) = false
+        set pointerSnap to the bim section move snap at pointerPixel in layout seeing projectedEdges from (the bim section move origin of state) carrying carriesOwn for editor
+        set typedText to the bim section move typed text of state for editor
+        if (the length of typedText) = 0:
+            return pointerSnap
+        set parsed to the bim point input of typedText relative to state's moveBase along pointerSnap's point metres per unit (the bim metres per editor's lengthUnit)
+        if parsed's valid = false:
+            return pointerSnap
+        return the bim snap parsed's point labelled "Input"
+
+# ---------------------------------------------------------------- applying
+
+# Raises wall, floor or linear element `elementId` by `liftLength` (down
+# when negative): a wall's foot above its level (its base offset) with its
+# height kept, so a top held at a level is let go; a floor's top above its
+# storey; both ends of a column or beam. True when it is such an element
+# and rose.
+local function lift bim section element {a 64 bit integer:elementId} by {a 64 bit floating-point number:liftLength} in {a pointer to a bim model record:target}:
+    execute:
+        set wallFound to the bim wall index of elementId in (@intrinsic("dereference", target))
+        if wallFound's valid:
+            set wallValue to the item at wallFound's position in (target's walls's values)
+            set wallHeight to wallValue's height
+            set wallFoot to wallValue's baseOffset + liftLength
+            if wallValue's topLevelId != the bim refused id:
+                ignore (set bim wall elementId height to wallHeight in target)
+            return set bim wall elementId base to wallFoot and height to wallHeight in target
+        set slabFound to the bim slab index of elementId in (@intrinsic("dereference", target))
+        if slabFound's valid:
+            set slabValue to the item at slabFound's position in (target's slabs's values)
+            set slabTop to slabValue's top + liftLength
+            set slabPitch to slabValue's pitch
+            set slabHeading to slabValue's heading
+            return set bim plate elementId top to slabTop pitch slabPitch heading slabHeading in target
+        set linearFound to the bim linear index of elementId in (@intrinsic("dereference", target))
+        if linearFound's valid:
+            set linearValue to the item at linearFound's position in (target's linears's values)
+            set raisedStart to a cad vector3 with x linearValue's start's x, y linearValue's start's y and z (linearValue's start's z + liftLength)
+            set raisedFinish to a cad vector3 with x linearValue's finish's x, y linearValue's finish's y and z (linearValue's finish's z + liftLength)
+            set linearTurn to linearValue's angle
+            return move bim linear elementId to raisedStart and raisedFinish turned linearTurn in target
+        return false
+
+# Moves the selection by `sectionShift` in the section's plane (x metres
+# along its line, to the right in the section; y metres up), as one edit;
+# `asCopies` leaves it where it is and places copies there. Along the
+# line everything moves that the plan's Move moves, by that shift in the
+# plan. Upward a wall changes its base offset, a floor its top above its
+# storey, a column or beam the heights of its ends; a level moves to its
+# new height and a grid slides (`move bim section level`, `slide bim
+# section grid`); other elements keep their height. An opening stays: its
+# place is its host's and its sill its type's. True when something moved.
+function move bim section selection by {cad vector2:sectionShift} placing copies {boolean:asCopies} for {bim editor record:editor}:
+    execute:
+        set shiftAcross to sectionShift's x
+        set shiftUp to sectionShift's y
+        if ((the absolute value of shiftAcross) < 1e-9) and ((the absolute value of shiftUp) < 1e-9):
+            set editor's message to the string form of "Move: click away from the base point"
+            return false
+        set lineUnit to the bim section heading of editor
+        if editor's selectionKind = bim nothing picked:
+            return false
+        if (asCopies = false) and (editor's selectionKind = bim level picked):
+            set levelFound to the bim level index of editor's selectionId in editor's documentValue's current
+            if levelFound's valid = false:
+                return false
+            set levelHeight to (the item at levelFound's position in (editor's documentValue's current's levels's values))'s elevation + shiftUp
+            return move bim section level editor's selectionId to height levelHeight for editor
+        if (asCopies = false) and (editor's selectionKind = bim grid picked):
+            return slide bim section grid editor's selectionId along lineUnit by shiftAcross for editor
+        if editor's selectionKind = bim opening picked:
+            set editor's message to the string form of "Move: a window or door stays in its wall here; its sill and head are its type's (drag their handles)"
+            return false
+        if bim editor selection is locked editor:
+            set editor's message to the string form of "Locked: UP unlocks the selection"
+            return false
+        set planShift to a cad vector2 with x (lineUnit's x * shiftAcross) and y (lineUnit's y * shiftAcross)
+        set target to the address of (editor's documentValue's current)
+        set raisedIds to an empty list of a 64 bit integer
+        begin bim transaction in (the address of (editor's documentValue))
+        set firstFresh to editor's documentValue's current's nextId
+        set placed to true
+        if asCopies:
+            set copiedCount to copy bim editor selection changed by (the bim shift transform by planShift) committing false in (the address of editor)
+            set placed to copiedCount > 0
+            # What was copied: every wall, floor and linear element made
+            # since.
+            loop wallCursor from 0 to the length of (target's walls's values):
+                if (the item at wallCursor in (target's walls's values))'s id >= firstFresh:
+                    append (the item at wallCursor in (target's walls's values))'s id to raisedIds
+            loop slabCursor from 0 to the length of (target's slabs's values):
+                if (the item at slabCursor in (target's slabs's values))'s id >= firstFresh:
+                    append (the item at slabCursor in (target's slabs's values))'s id to raisedIds
+            loop linearCursor from 0 to the length of (target's linears's values):
+                if (the item at linearCursor in (target's linears's values))'s id >= firstFresh:
+                    append (the item at linearCursor in (target's linears's values))'s id to raisedIds
+        else:
+            if (the absolute value of shiftAcross) >= 1e-9:
+                set placed to place bim editor selection by (the bim shift transform by planShift) in (the address of editor)
+            free raisedIds
+            set raisedIds to the bim selection members of editor
+        set raisedCount to 0
+        if placed and ((the absolute value of shiftUp) >= 1e-9):
+            loop raisedCursor from 0 to the length of raisedIds:
+                if lift bim section element (the item at raisedCursor in raisedIds) by shiftUp in target:
+                    set raisedCount to raisedCount + 1
+        free raisedIds
+        if placed and (((the absolute value of shiftAcross) < 1e-9) and (raisedCount = 0)):
+            roll back bim transaction in (the address of (editor's documentValue))
+            set editor's message to the string form of "Move: this moves along the section only; its height is not its own"
+            return false
+        if placed = false:
+            roll back bim transaction in (the address of (editor's documentValue))
+            if (the length of editor's message) = 0:
+                set editor's message to the string form of "Move: the selection could not be moved"
+            return false
+        commit bim transaction in (the address of (editor's documentValue))
+        set verb to the string form of "Moved "
+        if asCopies:
+            set verb to the string form of "Copied "
+        set wayText to verb
+        if (the absolute value of shiftAcross) >= 1e-9:
+            set wayText to wayText + ((the bim length (the absolute value of shiftAcross) in units editor's lengthUnit) + (the string form of " along the section"))
+        if (the absolute value of shiftUp) >= 1e-9:
+            if (the absolute value of shiftAcross) >= 1e-9:
+                set wayText to wayText + (the string form of ", ")
+            if shiftUp > 0.0:
+                set wayText to wayText + ((the bim length shiftUp in units editor's lengthUnit) + (the string form of " up"))
+            else:
+                set wayText to wayText + ((the bim length (0.0 - shiftUp) in units editor's lengthUnit) + (the string form of " down"))
+            if raisedCount = 0:
+                set wayText to wayText + (the string form of " (what was selected keeps its height)")
+        set editor's message to wayText
+        if asCopies and (editor's modify's multiple = false):
+            select bim editor copies since firstFresh in (the address of editor)
+        return true
+
+# Ends the Move or Copy under way in the section after it was applied:
+# Copy with Multiple on keeps its base point for the next copy; else the
+# tool is Select again.
+local function end bim section move with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set state's typed to the string form of ""
+        set editor's numeric to the string form of ""
+        set editor's modify's typed to false
+        if (bim section move copies for editor) and editor's modify's multiple:
+            return nothing
+        set state's moveArmed to false
+        set editor's tool to bim select tool
+        set editor's moveStage to 0
+
+# ---------------------------------------------------------------- the pointer
+
+# A press in the section at `pointerPixel` with Move or Copy: true when the
+# tool took it. With nothing selected it selects what lies there (what the
+# section cuts, an opening, a level, a grid, else what it sees beyond the
+# cut); then the base point; then the destination, where the selection
+# moves or its copy is placed (`move bim section selection by`). Both
+# points are snapped (`the bim section move snap at`).
+function press bim section move at {cad vector2:pointerPixel} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if (bim section move tool is on for editor) = false:
+            set state's moveArmed to false
+            return false
+        set sectionFit to the bim section fit of editor in layout
+        if sectionFit's valid = false:
+            return false
+        # Its base point taken in the plan (or from the 3D cursor): the
+        # plan's Move goes on there.
+        if editor's moveStage > 1:
+            return false
+        set modelValue to editor's documentValue's current
+        set toolName to the string form of "Move"
+        if editor's tool = bim copy tool:
+            set toolName to the string form of "Copy"
+        if (editor's selectionKind = bim nothing picked) or (editor's moveStage = 0):
+            set state's moveArmed to false
+            pick bim section element of editor at pointerPixel in layout
+            set editor's propertyCode to -1
+            set seenId to the bim section seen element before the grid at pointerPixel among projectedEdges through sectionFit's transform for editor
+            if seenId != the bim refused id:
+                set seenKind to the bim selection kind of seenId in modelValue
+                select bim editor seenKind numbered seenId in (the address of editor)
+            if editor's selectionKind = bim nothing picked:
+                set seenId to the bim section seen element at pointerPixel among projectedEdges through sectionFit's transform for editor
+                if seenId != the bim refused id:
+                    set seenKind to the bim selection kind of seenId in modelValue
+                    select bim editor seenKind numbered seenId in (the address of editor)
+            if editor's selectionKind = bim nothing picked:
+                set editor's message to toolName + (the string form of ": click an element")
+                return true
+            if (editor's tool = bim copy tool) and (editor's selectionKind = bim level picked):
+                set editor's message to the string form of "Copy level: click its new height in the section"
+                return true
+            set editor's moveStage to 1
+            set editor's message to toolName + (the string form of ": click the base point")
+            return true
+        if state's moveArmed = false:
+            set noOrigin to @intrinsic("construct", a bim snap candidate record, pointerPixel, the string form of "", 0, 0.0, false, 0)
+            set baseSnap to the bim section move snap at pointerPixel in layout seeing projectedEdges from noOrigin carrying false for editor
+            set state's moveBase to baseSnap's point
+            set state's moveArmed to true
+            set state's nowPixel to pointerPixel
+            set state's typed to the string form of ""
+            set editor's message to toolName + (the string form of ": click the destination, or type a distance and press Enter (Esc cancels)")
+            return true
+        set landingSnap to the bim section move landing at pointerPixel in layout seeing projectedEdges with (@intrinsic("dereference", state)) for editor
+        set baseSpot to state's moveBase
+        if move bim section selection by (a cad vector2 with x (landingSnap's point's x - baseSpot's x) and y (landingSnap's point's y - baseSpot's y)) placing copies (bim section move copies for editor) for editor:
+            end bim section move with state for editor
+        return true
+
+# After a press of the select tool in the section that `press bim section
+# pointer` took (`toggleHeld`: with Shift or Ctrl): where it selected
+# nothing and would drag a box, an element seen beyond the cut under
+# `pointerPixel` is selected (also where it took a grid whose line such
+# an element's edge lies before); and a wall, floor or linear element selected
+# by the press is held, so that dragging it moves it (`release bim section
+# move`), from the snap of where it was pressed.
+function hold bim section element pressed at {cad vector2:pointerPixel} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} toggling {boolean:toggleHeld} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set sectionFit to the bim section fit of editor in layout
+        if ((editor's tool != bim select tool) or toggleHeld) or ((sectionFit's valid = false) or (editor's propertyCode >= 0)):
+            return nothing
+        set modelValue to editor's documentValue's current
+        if (state's pressKind = bim section held box) and (editor's selectionKind = bim nothing picked):
+            set seenId to the bim section seen element at pointerPixel among projectedEdges through sectionFit's transform for editor
+            if seenId != the bim refused id:
+                set seenKind to the bim selection kind of seenId in modelValue
+                select bim editor seenKind numbered seenId in (the address of editor)
+                set state's pressKind to bim section held nothing
+        if state's pressKind = bim section held grid line:
+            set standingId to the bim section seen element before the grid at pointerPixel among projectedEdges through sectionFit's transform for editor
+            if standingId != the bim refused id:
+                set standingKind to the bim selection kind of standingId in modelValue
+                select bim editor standingKind numbered standingId in (the address of editor)
+                set state's pressKind to bim section held nothing
+        if state's pressKind != bim section held nothing:
+            return nothing
+        set heldKind to editor's selectionKind
+        if ((heldKind = bim wall picked) or (heldKind = bim slab picked)) or (heldKind = bim linear picked):
+            set noOrigin to @intrinsic("construct", a bim snap candidate record, pointerPixel, the string form of "", 0, 0.0, false, 0)
+            set pressSnap to the bim section move snap at pointerPixel in layout seeing projectedEdges from noOrigin carrying false for editor
+            set state's moveBase to the bim section spot under pointerPixel through sectionFit's transform
+            # An end, a middle or a crossing under the press is the base
+            # point; else the place pressed itself.
+            if ((pressSnap's label = "End point") or (pressSnap's label = "Mid point")) or (pressSnap's label = "Intersection"):
+                set state's moveBase to pressSnap's point
+            set state's pressKind to bim section held element
+            set state's pressId to editor's selectionId
+            set state's moveArmed to false
+
+# Each frame, the pointer at `pointerPixel`: it is remembered while no
+# press holds anything (the place G moves from, and where a typed distance
+# points), and the base point of the Move or Copy under way in the section
+# is forgotten once the tool is another or took its base point in the plan.
+function follow bim section move to {cad vector2:pointerPixel} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if state's pressKind = bim section held nothing:
+            set state's nowPixel to pointerPixel
+        if state's moveArmed = false:
+            return nothing
+        if ((bim section move tool is on for editor) = false) or (editor's moveStage != 1):
+            set state's moveArmed to false
+            set state's typed to the string form of ""
+
+# The button let go after an element was held in the section (`hold bim
+# section element pressed`): dragged, or with a distance typed, it moves
+# from where it was pressed to the snap of where it was let go (with Ctrl,
+# `copyHeld`, a copy is placed there).
+function release bim section move in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} copying {boolean:copyHeld} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        if state's pressKind != bim section held element:
+            return nothing
+        set underWay to (state's dragged) or ((the length of state's typed) > 0)
+        if underWay:
+            set state's dragged to true
+            set landingSnap to the bim section move landing at state's nowPixel in layout seeing projectedEdges with (@intrinsic("dereference", state)) for editor
+            set baseSpot to state's moveBase
+            ignore (move bim section selection by (a cad vector2 with x (landingSnap's point's x - baseSpot's x) and y (landingSnap's point's y - baseSpot's y)) placing copies copyHeld for editor)
+        set state's pressKind to bim section held nothing
+        set state's dragged to false
+        set state's typed to the string form of ""
+
+# A key `code` for the section's Move: true when the move took it. G with
+# the pointer over the section (`pointerOver`) starts Move with its base
+# point under the pointer. While Move or Copy has its base point in the
+# section, Enter moves by what is typed (the editor's typed input) and Esc
+# forgets the base point; while an element is dragged there, figures and
+# the point type the distance from where it was pressed toward the
+# pointer, Backspace takes one back and Enter moves by it at once.
+function take bim section move key {integer:code} over section {boolean:pointerOver} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} with {a pointer to a bim section edit record:state} for {bim editor record:editor}:
+    execute:
+        set draggingElement to state's pressKind = bim section held element
+        # G with the pointer over the section: the selection moves from the
+        # snap under the pointer, as G does in the plan.
+        if ((code = 71) and pointerOver) and (((editor's tool = bim select tool) and (state's pressKind = bim section held nothing)) and (editor's propertyCode < 0)):
+            set movedKind to editor's selectionKind
+            if (movedKind = bim nothing picked) or (movedKind = bim opening picked):
+                return false
+            set editor's tool to bim move tool
+            set editor's modify's copyMode to false
+            set editor's moveStage to 1
+            set noOrigin to @intrinsic("construct", a bim snap candidate record, state's nowPixel, the string form of "", 0, 0.0, false, 0)
+            set grabSnap to the bim section move snap at state's nowPixel in layout seeing projectedEdges from noOrigin carrying false for editor
+            set state's moveBase to grabSnap's point
+            set state's moveArmed to true
+            set state's typed to the string form of ""
+            set editor's message to the string form of "Move: click the destination, or type a distance and press Enter (Esc cancels)"
+            return true
+        if (state's moveArmed = false) and (draggingElement = false):
+            return false
+        if code = 256:
+            if draggingElement:
+                set state's pressKind to bim section held nothing
+                set state's dragged to false
+            set state's moveArmed to false
+            set state's typed to the string form of ""
+            set editor's numeric to the string form of ""
+            set editor's modify's typed to false
+            set editor's message to the string form of "Move: cancelled; click the base point"
+            return true
+        set typedText to the bim section move typed text of (@intrinsic("dereference", state)) for editor
+        set typedBefore to the length of typedText
+        if (code = 257) or (code = 335):
+            if typedBefore > 0:
+                set landingSnap to the bim section move landing at state's nowPixel in layout seeing projectedEdges with (@intrinsic("dereference", state)) for editor
+                if landingSnap's label != "Input":
+                    set editor's message to the string form of "Enter a distance, x,y, @dx,dy or @distance<angle"
+                    return true
+                set baseSpot to state's moveBase
+                if draggingElement:
+                    ignore (move bim section selection by (a cad vector2 with x (landingSnap's point's x - baseSpot's x) and y (landingSnap's point's y - baseSpot's y)) placing copies false for editor)
+                    set state's pressKind to bim section held nothing
+                    set state's dragged to false
+                    set state's typed to the string form of ""
+                else if move bim section selection by (a cad vector2 with x (landingSnap's point's x - baseSpot's x) and y (landingSnap's point's y - baseSpot's y)) placing copies (bim section move copies for editor) for editor:
+                    end bim section move with state for editor
+            return true
+        # Move and Copy: the editor takes what is typed. An element
+        # dragged: the section does.
+        if draggingElement = false:
+            return false
+        set typedFigure to -1
+        if (code >= 48) and (code <= 57):
+            set typedFigure to code - 48
+        if (code >= 320) and (code <= 329):
+            set typedFigure to code - 320
+        if typedFigure >= 0:
+            set state's typed to state's typed + (the string form of typedFigure)
+        else if (code = 46) or (code = 330):
+            set state's typed to state's typed + (the string form of ".")
+        else if code = 259:
+            if typedBefore > 0:
+                set state's typed to the substring of state's typed from 0 spanning (typedBefore - 1) bytes
+        else:
+            return false
+        set editor's message to ((the string form of "Move by ") + state's typed) + (((the string form of " ") + (the bim name of unit editor's lengthUnit)) + (the string form of " toward the pointer (Enter or release applies, Esc cancels)"))
+        return true
+
+# ---------------------------------------------------------------- drawing
+
+# What Move and Copy show over the section, the pointer at `pointerPixel`:
+# while the tool waits for a point, the mark of the snap under the pointer
+# with its kind's name, as the plan draws it (`draw bim snap glyph`); once
+# the base point is taken (or an element is dragged), the line from the
+# base point to where the move lands, the outline of what moves there, and
+# the distance.
+function draw bim section move of {bim editor record:editor} in {bim screen layout record:layout} seeing {a pointer to a list:projectedEdges} with {bim section edit record:state} at {cad vector2:pointerPixel} viewed by {bim camera record:camera} using {bim text atlas record:typeface} in {graphics frame:frame}:
+    execute:
+        set sectionFit to the bim section fit of editor in layout
+        if sectionFit's valid = false:
+            return nothing
+        set draggingElement to (state's pressKind = bim section held element) and ((state's dragged) or ((the length of state's typed) > 0))
+        set toolWaits to ((bim section move tool is on for editor) and (editor's moveStage = 1)) and (editor's selectionKind != bim nothing picked)
+        if (toolWaits = false) and (draggingElement = false):
+            return nothing
+        set fitTransform to sectionFit's transform
+        set underWay to (state's moveArmed and toolWaits) or draggingElement
+        set shownSnap to the bim snap pointerPixel labelled "Free"
+        if underWay:
+            set shownSnap to the bim section move landing at pointerPixel in layout seeing projectedEdges with state for editor
+        else:
+            set noOrigin to @intrinsic("construct", a bim snap candidate record, pointerPixel, the string form of "", 0, 0.0, false, 0)
+            set shownSnap to the bim section move snap at pointerPixel in layout seeing projectedEdges from noOrigin carrying false for editor
+        set snapPixel to the bim pixel of shownSnap's point through fitTransform
+        if underWay:
+            set basePixel to the bim pixel of state's moveBase through fitTransform
+            set shiftPixels to a cad vector2 with x (snapPixel's x - basePixel's x) and y (snapPixel's y - basePixel's y)
+            set memberIds to the bim selection members of editor
+            start triangles in frame
+            use vertex color red 220, green 120 and blue 36 in frame
+            loop sourceCursor from 0 to the length of (editor's section's sources's values):
+                set cutSource to the item at sourceCursor in (editor's section's sources's values)
+                if bim section id cutSource's id is among memberIds:
+                    loop polygonCursor from 0 to the length of (cutSource's polygons's values):
+                        set cutCorners to (the item at polygonCursor in (cutSource's polygons's values))'s points's values
+                        set cornerCount to the length of cutCorners
+                        loop cornerCursor from 0 to cornerCount:
+                            set edgeFrom to the bim pixel of (the item at cornerCursor in cutCorners) through fitTransform
+                            set edgeTo to the bim pixel of (the item at (the remainder of (cornerCursor + 1) divided by cornerCount) in cutCorners) through fitTransform
+                            add bim stroke from (a cad vector2 with x (edgeFrom's x + shiftPixels's x) and y (edgeFrom's y + shiftPixels's y)) to (a cad vector2 with x (edgeTo's x + shiftPixels's x) and y (edgeTo's y + shiftPixels's y)) wide 1.5 in frame
+            loop edgeCursor from 0 to the length of projectedEdges:
+                set seenEdge to the item at edgeCursor in projectedEdges
+                if bim section id seenEdge's elementId is among memberIds:
+                    set edgeFrom to the bim pixel of seenEdge's start through fitTransform
+                    set edgeTo to the bim pixel of seenEdge's finish through fitTransform
+                    add bim stroke from (a cad vector2 with x (edgeFrom's x + shiftPixels's x) and y (edgeFrom's y + shiftPixels's y)) to (a cad vector2 with x (edgeTo's x + shiftPixels's x) and y (edgeTo's y + shiftPixels's y)) wide 1.0 in frame
+            add bim stroke from basePixel to snapPixel wide 1.5 in frame
+            add bim square at basePixel sized 5.0 in frame
+            finish triangles in frame
+            free memberIds
+            set wayText to the bim length (the cad distance from state's moveBase to shownSnap's point) in units editor's lengthUnit
+            set typedText to the bim section move typed text of state for editor
+            if (the length of typedText) > 0:
+                set wayText to (typedText + (the string form of " ")) + ((the bim name of unit editor's lengthUnit) + (the string form of " (typed)"))
+            draw bim label wayText at (snapPixel's x + 8.0) and (snapPixel's y + 22.0) using typeface in frame
+        set markedSnap to ((shownSnap's label != "Grid") and (shownSnap's label != "Free")) and ((the length of shownSnap's label) > 0)
+        if markedSnap:
+            set trackLabel to shownSnap's label
+            set tracked to ((trackLabel = "Horizontal") or (trackLabel = "Vertical")) or (((trackLabel has (the string form of "Polar ") at offset 0) or (trackLabel = "Extension")) or (trackLabel = "Parallel"))
+            if tracked:
+                set trackFrom to state's moveBase
+                if (trackLabel = "Extension") or ((trackLabel = "Parallel") and (underWay = false)):
+                    set trackFrom to shownSnap's origin
+                draw bim tracking line from (the bim pixel of trackFrom through fitTransform) to snapPixel coloured (the bim snap colour of trackLabel) in frame
+            # The plan's mark; the tracking line above stands for the one
+            # it draws from a point of the plan.
+            set noTracker to @intrinsic("construct", a bim snap candidate record, pointerPixel, the string form of "", 0, 0.0, false, 0)
+            draw bim snap glyph trackLabel at snapPixel from noTracker in layout with camera using typeface in frame
