@@ -10,6 +10,7 @@ Open BIM Studio is an [OpenAEC Foundation](https://github.com/OpenAEC-Foundation
 |---|---|
 | [User guide](User-guide.md) | How the program is organised: the ribbon and disciplines, modelling tools, sketches, views and sheets, properties and types |
 | [Automation API](Automation-API.md) | Driving the editor from a script or an AI assistant: the folder protocol, its verbs and the MCP server |
+| [Extensions](Extensions.md) | Programs of a third party behind ribbon buttons: the extensions folder, the manifest, the Extensions manager, what an extension can and cannot do, and how to write one |
 | [Development](Development.md) | Building from source, the module layout, tests and how changes reach `main` |
 | [Status](Status.md) | Where the project stands now: what was finished recently, what is open, what is in progress |
 

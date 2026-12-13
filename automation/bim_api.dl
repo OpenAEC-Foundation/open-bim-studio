@@ -70,6 +70,15 @@
 #     typedelete TAB ID             unused types only
 #     options                       tool, numeric, ortho, modify and snap state
 #     undo, redo                    one step
+#     tag ID X Y                    a tag of element ID, placed at X, Y (metres)
+#     tags                          the model's tags: id, element and place
+#     message TEXT                  TEXT on the status line
+#     begin [NAME]                  opens an edit group: every change until
+#                                   `commit` is one undo step together
+#     commit                        closes the group, its changes kept
+#     rollback                      closes the group, its changes taken back
+#                                   (the three need a session: `the bim api session
+#                                   answer to ... within`)
 #     fit, tab N                    (the window's: fit the views, ribbon tab)
 #     run SENTENCE                  a sentence of the command line, such as
 #                                   "draw a wall from (0, 0) to (5, 0)"
@@ -92,6 +101,26 @@ class:
         verb as a string
         number as an integer
         text as a string
+
+# What outlasts a request: the edit group a client opened with `begin`.
+# While it is open (`grouping`) the document's undo stack stays `depth`
+# deep, its top the model as it was at `begin` (the document's revision
+# then `baseRevision`): the steps the group's requests add are folded away
+# after each, so that the whole group is one step. `said` notes that a
+# client put a text on the status line.
+class:
+    patterns:
+        [a|] bim api session record
+    members:
+        grouping as a boolean
+        depth as an integer
+        baseRevision as a 64 bit integer
+        title as a string
+        said as a boolean
+
+function a new bim api session:
+    execute:
+        return @intrinsic("construct", a bim api session record, false, 0, 0 as a 64 bit integer, the string form of "", false)
 
 # What `open NAME` names: a plan (1), section (2) or sheet (3) and its id;
 # kind 0 when nothing is so named.
@@ -806,6 +835,8 @@ local function bim api verb {a string:verb} needs an idle model:
             return true
         if ((verb = (the string form of "grid")) or (verb = (the string form of "gridrepeat"))) or (verb = (the string form of "placeview")):
             return true
+        if verb = (the string form of "tag"):
+            return true
         return (((verb = (the string form of "typeadd")) or (verb = (the string form of "typeduplicate"))) or (verb = (the string form of "typeset"))) or ((verb = (the string form of "typeapply")) or (verb = (the string form of "typedelete")))
 
 # The answer to request `content` (its lines as above), the editor driven
@@ -1151,6 +1182,50 @@ function the bim api answer to {a string:content} for {a pointer to a bim editor
                 type bim editor key 89 in editor
             refresh bim editor editor
             set reply to the bim api state of (@intrinsic("dereference", editor))
+        # `tag ID X Y`: a tag of that element at that place of the plan.
+        if verb = (the string form of "tag"):
+            if numeric and ((the length of numbers) = 3):
+                begin bim transaction in (the address of (editor's documentValue))
+                set madeTag to add bim tag of ((the item at 0 in numbers) as a 64 bit integer) at (a cad vector2 with x (the item at 1 in numbers) and y (the item at 2 in numbers)) to modelTarget
+                if madeTag = the bim refused id:
+                    roll back bim transaction in (the address of (editor's documentValue))
+                    set reply to the bim api failure saying (the string form of "no element of that id that can be tagged")
+                else:
+                    commit bim transaction in (the address of (editor's documentValue))
+                    refresh bim editor editor
+                    set members to an empty list of a string
+                    append (the bim json member (the string form of "id") as (the string form of madeTag)) to members
+                    set reply to the bim api success with members
+                    free members
+            else:
+                set reply to the bim api failure saying (the string form of "give ID X Y: the element and the tag's place in metres")
+        if verb = (the string form of "tags"):
+            set listed to an empty list of a string
+            loop cursor from 0 to the length of (editor's documentValue's current's tags's values):
+                set tagValue to the item at cursor in (editor's documentValue's current's tags's values)
+                set fields to an empty list of a string
+                append (the bim json member (the string form of "id") as (the string form of tagValue's id)) to fields
+                append (the bim json member (the string form of "element") as (the string form of tagValue's elementId)) to fields
+                append (the bim json member (the string form of "at") as (the bim json point of tagValue's place)) to fields
+                append (the bim json object of fields) to listed
+                free fields
+            set members to an empty list of a string
+            append (the bim json member (the string form of "tags") as (the bim json array of listed)) to members
+            set reply to the bim api success with members
+            free members
+            free listed
+        # `message TEXT`: the status line says TEXT (its first 200 bytes).
+        if verb = (the string form of "message"):
+            if (the length of arguments) >= 1:
+                set saidText to arguments joined with " "
+                if (the length of saidText) > 200:
+                    set saidText to the substring of saidText from 0 spanning 200 bytes
+                set editor's message to saidText
+                set members to an empty list of a string
+                set reply to the bim api success with members
+                free members
+            else:
+                set reply to the bim api failure saying (the string form of "give the text for the status line")
         if verb = (the string form of "open"):
             set openTarget to the bim api opened target named (arguments joined with " ") in editor's documentValue's current
             if openTarget's kind = 0:
@@ -1177,6 +1252,108 @@ function the bim api answer to {a string:content} for {a pointer to a bim editor
             free members
         free numbers
         free arguments
+        return reply
+
+# ---------------------------------------------------------------- edit groups
+# `begin` opens a group, `commit` and `rollback` close it. Each request in
+# between still makes its own transaction; the steps those add to the undo
+# stack are removed after the request (`fold bim api group`), so that the
+# stack's top stays the model as it was at `begin`: one Undo takes the whole
+# group back.
+
+# The undo steps made since the group of `session` began, removed.
+local function fold bim api group of {a pointer to a bim api session record:session} in {a pointer to a bim editor record:editor}:
+    execute:
+        if session's grouping = false:
+            return nothing
+        loop while (the length of (editor's documentValue's undoStack's values)) > session's depth:
+            remove item ((the length of (editor's documentValue's undoStack's values)) - 1) from (editor's documentValue's undoStack's values)
+
+# Opens an edit group named `groupTitle`: the answer to `begin`.
+local function the bim api group opened as {a string:groupTitle} in {a pointer to a bim api session record:session} for {a pointer to a bim editor record:editor}:
+    execute:
+        if session's grouping:
+            return the bim api failure saying (the string form of "an edit group is open already; commit or rollback it first")
+        if bim editor (@intrinsic("dereference", editor)) edits continuously:
+            return the bim api failure saying (the string form of "editor has an active provisional gesture; finish or cancel it before an edit group")
+        # Room for the steps one request may add before they are folded
+        # away: the stack is never trimmed while the group is open.
+        loop while (the length of (editor's documentValue's undoStack's values)) > ((the bim undo depth) - 20):
+            remove item 0 from (editor's documentValue's undoStack's values)
+        begin bim transaction in (the address of (editor's documentValue))
+        set session's grouping to true
+        set session's depth to the length of (editor's documentValue's undoStack's values)
+        set session's baseRevision to editor's documentValue's revision
+        set session's title to groupTitle
+        set members to an empty list of a string
+        append (the bim json member (the string form of "group") as (the bim json text of groupTitle)) to members
+        set answer to the bim api success with members
+        free members
+        return answer
+
+# Closes the edit group of `session`, its changes kept as one undo step
+# (`kept`) or taken back. 0 when no group was open, 1 when it had changed
+# nothing, 2 when it had.
+function close bim api group in {a pointer to a bim api session record:session} for {a pointer to a bim editor record:editor} keeping {boolean:kept}:
+    execute:
+        if session's grouping = false:
+            return 0
+        fold bim api group of session in editor
+        set stackLength to the length of (editor's documentValue's undoStack's values)
+        set altered to (editor's documentValue's revision) != (session's baseRevision)
+        set session's grouping to false
+        # The step of `begin` is still the stack's top unless the user
+        # undid it in the window meanwhile.
+        if (stackLength = session's depth) and (stackLength > 0):
+            if kept:
+                if altered = false:
+                    remove item (stackLength - 1) from (editor's documentValue's undoStack's values)
+            else:
+                roll back bim transaction in (the address of (editor's documentValue))
+                if altered:
+                    set editor's documentValue's revision to editor's documentValue's revision + (1 as a 64 bit integer)
+                refresh bim editor editor
+        if altered:
+            return 2
+        return 1
+
+# The answer to request `content` as `the bim api answer to` gives it, with
+# the edit groups of `session`: `begin [NAME]`, `commit` and `rollback`,
+# and undo and redo refused while a group is open.
+function the bim api grouped answer to {a string:content} for {a pointer to a bim editor record:editor} within {a pointer to a bim api session record:session}:
+    execute:
+        set lines to content split at "\n"
+        set verb to the string form of ""
+        set firstArgument to the string form of ""
+        if (the length of lines) > 1:
+            set verb to the lowercase form of ((the item at 1 in lines) with "\r" replaced by "")
+        if (the length of lines) > 2:
+            set firstArgument to (the item at 2 in lines) with "\r" replaced by ""
+        free lines
+        if verb = (the string form of "begin"):
+            return the bim api group opened as firstArgument in session for editor
+        if (verb = (the string form of "commit")) or (verb = (the string form of "rollback")):
+            if session's grouping = false:
+                return the bim api failure saying (the string form of "no edit group is open")
+            set closed to close bim api group in session for editor keeping (verb = (the string form of "commit"))
+            set members to an empty list of a string
+            if closed = 2:
+                append (the bim json member (the string form of "changed") as (the string form of "true")) to members
+            else:
+                append (the bim json member (the string form of "changed") as (the string form of "false")) to members
+            set groupReply to the bim api success with members
+            free members
+            return groupReply
+        if session's grouping:
+            set undoing to (verb = (the string form of "undo")) or (verb = (the string form of "redo"))
+            if (verb = (the string form of "key")) and ((firstArgument = (the string form of "90")) or (firstArgument = (the string form of "89"))):
+                set undoing to true
+            if undoing:
+                return the bim api failure saying (the string form of "undo and redo are refused inside an edit group; commit or rollback it")
+        if verb = (the string form of "message"):
+            set session's said to true
+        set reply to the bim api answer to content for editor
+        fold bim api group of session in editor
         return reply
 
 # What the window does for request `content`: `fit` or `tab` (and its
@@ -1311,6 +1488,13 @@ function bim api has a request in {a string:folder}:
 # window part of`); an empty verb when nothing waited.
 function serve bim api in {a string:folder} for {a pointer to a bim editor record:editor}:
     execute:
+        set lone to a new bim api session
+        return serve grouped bim api in folder for editor within (the address of lone)
+
+# The same with the edit groups of `session` (`begin`, `commit`,
+# `rollback`), which outlast a request.
+function serve grouped bim api in {a string:folder} for {a pointer to a bim editor record:editor} within {a pointer to a bim api session record:session}:
+    execute:
         set requestPath to folder + (the string form of "/request")
         set reading to the bim file content at requestPath
         if reading's valid = false:
@@ -1335,7 +1519,7 @@ function serve bim api in {a string:folder} for {a pointer to a bim editor recor
             set answer to the bim api reply of sentence outcome
             set windowPart to outcome's windowPart
         else:
-            set answer to the bim api answer to content for editor
+            set answer to the bim api grouped answer to content for editor within session
             set windowPart to the bim api window part of content
         set temporaryPath to folder + (the string form of "/response.tmp")
         set responsePath to folder + (the string form of "/response")
