@@ -3,7 +3,7 @@
 **Decision question:** Which concrete behaviours and features of other BIM modellers should Open
 BIM Studio adopt next, and in what order?
 
-**Status:** draft
+**Status:** under review
 **Author:** research agent, for the maintainers
 **Last updated:** 2026-12-13
 **Serves:** the UI improvement list worked through in December 2026; the product roadmap's
@@ -40,10 +40,11 @@ Evidence labels follow [`../README.md`](../README.md):
 - **measured** — none. No program was installed or run, and no file was downloaded.
 
 Documentation versions read: Lapin user guide as served on 2026-12-12/13 (its pages state their
-pictures are from build `6d7e6d761`, 2026-12-12); Revit help 2023–2026; Archicad help 21 and 30;
-BricsCAD BIM help (current, unversioned URL); Vectorworks help 2024–2025; Bonsai documentation
-(stable); AEC Magazine articles for Qonic, Arcol, Snaptrude and Motif where no public manual was
-found.
+pictures are from build `6d7e6d761`, 2026-12-12); Revit help 2014–2026 (the page cited names its
+year in the URL); Archicad help 21; BricsCAD BIM help (current, unversioned URL); Vectorworks help
+2024–2025; Bonsai documentation (stable); the FreeCAD wiki through a third-party HTML mirror, as
+the wiki itself refused the page reader; Rayon documentation; AEC Magazine articles for Qonic and
+Motif, for which no public manual was found.
 
 ## Lapin
 
@@ -66,7 +67,7 @@ The maintainer named Lapin, so it gets its own section.
 MIT; which features sit in paid editions (MEP Pro is the only one seen) was not established. The
 application at `lapin.ciuntucbimstudio.ro` shows only a loading screen to a page reader, so nothing
 was tried. The repository was not read, so the split between the TypeScript front end and the C#
-kernel, and how much of the guide is implemented as described, is unknown. Six guide pages are
+kernel, and how much of the guide is implemented as described, is unknown. Five guide pages are
 longer than the reader's limit (interface, walls, drafting, views, import-export) and were read to
 about 100 000 characters; their tails are unread. Of the 66 pages, 17 were read.
 
@@ -227,39 +228,49 @@ One or two things per product that are worth the reading; **claimed** unless mar
 | Product | Notably well or different | Source |
 |---|---|---|
 | **Revit** | Temporary dimensions appear on placing and on selecting, to the nearest element; witness lines can be moved to another reference; a snap increment governs dragging | [About temporary dimensions](https://help.autodesk.com/cloudhelp/2023/ENU/Revit-DocumentPresent/files/GUID-74FFB00B-FB29-44B7-8FEA-613DBE010AD4.htm) |
+| | Tab on a highlighted wall or line highlights the chain connected to it; a click then selects the whole chain; further Tab presses step between part and whole | [Select chains of walls and lines](https://help.autodesk.com/cloudhelp/2017/ENU/Revit-GetStarted/files/GUID-86A50B39-334D-4EE2-B2B8-F28DC6C2D26C.htm), [Select part of a chain](https://help.autodesk.com/cloudhelp/2015/ENU/Revit-Model/files/GUID-5384787E-CB0B-4749-A6EF-23A48B70801A.htm) |
+| | Underlay: a plan view's *Range: Base Level* shows another level in halftone; the top level follows as one above | [About underlays](https://help.autodesk.com/cloudhelp/2023/ENU/Revit-DocumentPresent/files/GUID-F03617DC-541D-49CF-B40C-B2537175F561.htm) |
 | | Align: pick the reference, then one or more elements; *Multiple Alignment*; *Prefer* wall faces, centrelines, faces of core or centre of core; a padlock turns the alignment into a constraint | [Align elements](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-Model/files/GUID-9C867721-1970-4ECC-90F1-3C112B9EC2E6.htm) |
 | | View templates: *applying* copies the settings once, *assigning* links the view so template edits flow to it | [About view templates](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-Customize/files/GUID-C3B5FB82-3247-48F6-82F0-73011A0F8027.htm) |
-| **Archicad** | A family of on-screen input aids documented as one chapter: Tracker (numbers at the cursor), Magic Wand (trace an outline from existing elements), Guide Lines, Snap Guides, Gravity | [On-screen input aids](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-43.htm) |
+| **Archicad** | Magic Wand: with the tool for the new element active, press Space and click; it "saves you work by finding and tracing a linear or polygon shape from among existing elements", and a click in empty space traces the closed area formed by the nearest elements | [Magic Wand](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-60.htm) |
+| | Tracker: values at the cursor, "dynamic feedback on such values as edited lengths, angles", in every editable window; relative to the edit origin by default | [Tracker](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-45.htm) |
+| | Input aids documented as one chapter: Guide Lines, Snap Guides, Gravity, Mouse Constraints | [On-screen input aids](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-43.htm) |
 | | Favorites palette: saved settings per tool, applied to new or existing elements; Trace & Reference shows a second view under the active one | [Favorites palette](https://helpcenter.graphisoft.com/user-guide/127929), [Trace & Reference](https://helpcenter.graphisoft.com/?p=76416) |
 | **BricsCAD BIM** | BIMIFY "automatically classifies 3D solids to building elements", assigns storeys, detects spaces and can create a plan section per floor: model freely first, classify after | [Using Bimify](https://help.bricsys.com/en-us/document/bricscad-bim/design-assistance/using-bimify) |
+| | Propagate: define a detail once (a connection between solids) and map it to every similar situation in the model; variants for planar elements and for edges (railings, gutters, wall caps) | [BIMPROPAGATE](https://help.bricsys.com/en-us/document/command-reference/b/bimpropagate-command), [Using propagate](https://help.bricsys.com/en-us/document/bricscad-bim/design-assistance/using-propagate) |
 | **Vectorworks** | Data tags as styles: a tag style defines fields and layout once; tags align to walls; viewports carry class overrides, or a viewport style that holds them | [Data tags](https://app-help.vectorworks.net/2025/eng/VW2025_Guide/Annotation2/Concept__Data_tags.htm), [Viewport styles](https://app-help.vectorworks.net/2024/eng/VW2024_Guide/Viewports1/Viewport_styles.htm) |
-| **Bonsai** | Tool hotkeys are shown in the interface while a tool is active; only global ones are in the manual. Drawings are SVG, finished in Inkscape | [Hotkeys](https://docs.bonsaibim.org/reference/hotkeys.html), [Drawings](https://docs-unstable.bonsaibim.org/guides/drawings/index.html) |
+| **Bonsai** | Walls start at the 3D cursor (Shift+A); with a wall selected, Shift+E extends it to another face, Shift+T butts, Shift+F flips, Shift+R turns 90°: one modifier plus a letter per wall verb. Tool hotkeys are shown in the interface while a tool is active. Drawings are SVG, finished in Inkscape | [Creating walls](https://docs.bonsaibim.org/studio/guides/authoring/basic_modeling/creating_walls.html), [Hotkeys](https://docs.bonsaibim.org/reference/hotkeys.html), [Drawings](https://docs-unstable.bonsaibim.org/guides/drawings/index.html) |
+| **FreeCAD BIM** | *BIM Setup* sets the common preferences in one dialog and *Setup Project* asks for basic project data; an in-application tutorial; *Preflight Checks* before IFC export; an IFC Explorer to inspect a file before importing; Nudge commands for small moves | third-party mirror of the wiki: [BIM Workbench](https://reqrefusion.github.io/FreeCAD-Documentation-html/wiki/BIM_Workbench.html) |
+| **Rayon** (2D) | Two input modes, shortcut mode and command-line mode, and a choice between its own key set and an AutoCAD-like one in the user settings | [Shortcuts](https://docs.rayon.design/documentation/design/shortcuts) |
 | **Qonic** | Browser modeller; windows "tied to sills, reveals, lintels, casings, and the thickness of the host wall", updated by procedures when an opening moves; a project-wide issues view | third party: [AEC Magazine, 22 Oct 2026](https://aecmag.com/bim/qonic-edges-towards-bim-authoring/) |
 | **Arcol** | Revit export through an add-in: building geometry as levels, floors, ceilings and generic walls, the rest as mass or DirectShape | [Exporting to Revit](https://intercom.help/arcol/en/articles/10448031-exporting-to-revit) |
 | **Snaptrude** | Two-way Revit link through a plugin that reconciles changes back into the Revit model | [Revit interoperability](https://help.snaptrude.com/en/collections/9889956-snaptrude-revit-interoperability) |
 | **Motif** | Imported objects can be mapped to native ones, kept in their Revit or IFC schema, or held in several schemas at once | third party: [AEC Magazine](https://aecmag.com/bim/inside-motif-the-agent-native-bim-platform/) |
 
-Not covered, with the reason: **FreeCAD BIM** (the wiki refused the page reader); **Hypar**,
-**Rayon**, **BIMRocket** and **That Open Engine**-based modellers (no public user documentation
-found in the time available). See *Missing evidence*.
+Not covered, with the reason: **Hypar**, **BIMRocket** and **That Open Engine**-based modellers
+(no public user documentation was found by search). Arcol and Snaptrude were read only for their
+Revit exchange. See *Missing evidence*.
 
 ## Comparison
 
-"OBS today" is **inferred** from the user guide and a text search at `10a2cf43`.
+"OBS today" is **inferred** from the user guide and a text search at `10a2cf43`. In the Revit and
+Archicad columns "—" and "(not read)" both mean that no documentation page was read for that
+cell; neither means the product lacks the behaviour.
 
 | Behaviour | Lapin | Revit | Archicad | OBS today |
 |---|---|---|---|---|
 | Temporary dimensions that move the element | yes | yes | Tracker | not found |
-| Tab cycles overlapping elements | yes, with list | (not read) | (not read) | not found; Tab opens a sketch |
+| Tab cycles overlapping elements | yes, with list | Tab steps to the connected chain | (not read) | not found; Tab opens a sketch |
 | Shortcut dialog, presets, import/export | yes | (not read) | (not read) | fixed two-letter keys |
 | Command palette of all tools | Ctrl K | — | — | sentence line (`start the … tool`) |
 | Flip side with Space while placing | walls, doors | (not read) | — | toolbar *Location line*; door flips after placing |
 | Backspace / Close in a wall chain | yes | — | — | not found |
 | Rule-based view filters | yes | (not read) | (not read) | category overrides only |
 | View settings shared, with per-view break-away | styles and sets | templates: assign or apply | — | drawing types inherit; break-away not described |
-| Underlay of another storey | yes | (not read) | Trace & Reference | not described |
+| Underlay of another storey | yes | yes, halftone | Trace & Reference | not described |
 | Copy to storeys | yes | (not read) | — | not found |
 | Slab edge editing on the element | edge palette | — | (pet palette, not read) | only inside the sketch |
+| One-click outline from existing elements | Inside walls, From room, Trace building | — | Magic Wand | Pick walls, From space (inside the sketch) |
 | Roof with eave/gable per edge | yes | (not read) | — | roof by sketch |
 | Align with reference preference / lock | — | yes / yes | — | Align exists; options not described |
 | Publish sets | yes | — | (Publisher, not read) | one PDF per sheet book |
@@ -278,11 +289,11 @@ weighs how often the gesture occurs, whether it serves the structural-plan MVP, 
 | # | Improvement | In the other modeller | Here today | Why | Kind, size | Source |
 |---|---|---|---|---|---|---|
 | 1 | **Temporary dimensions** on a selected wall, opening, column or grid; typing a value moves the element | Lapin: Across / Along / Length, value typed moves the wall in one undo step, reference choice is a setting. Revit: shown on placing and selecting, witness lines movable | Not found; exact placing needs Move with a typed distance or the properties | The most frequent precise edit in both references; makes exactness a by-product of selecting | feature, M–L | [Lapin walls](https://lapin.ciuntucbimstudio.ro/docs/walls.html), [Revit](https://help.autodesk.com/cloudhelp/2023/ENU/Revit-DocumentPresent/files/GUID-74FFB00B-FB29-44B7-8FEA-613DBE010AD4.htm) |
-| 2 | **Tab cycles** what lies under the pointer; hold for a list | Lapin | Not found; spaces need a click near their edge, joins a click on the icon | Removes the workarounds the guide now documents for overlapping picks | polish, S–M | [Lapin interface](https://lapin.ciuntucbimstudio.ro/docs/interface.html) |
+| 2 | **Tab cycles** what lies under the pointer; hold for a list; on a wall, Tab takes the connected chain | Lapin (cycle and list); Revit (chain) | Not found; spaces need a click near their edge, joins a click on the icon | Removes the workarounds the guide now documents for overlapping picks | polish, S–M | [Lapin interface](https://lapin.ciuntucbimstudio.ro/docs/interface.html), [Revit chains](https://help.autodesk.com/cloudhelp/2017/ENU/Revit-GetStarted/files/GUID-86A50B39-334D-4EE2-B2B8-F28DC6C2D26C.htm) |
 | 3 | **Chain keys in Wall** (and Beam, Pipe): Backspace drops the last segment, `C` closes, a Close marker at the first point, Space flips the side | Lapin | Shift keeps straight; side via the toolbar | Four keys, each saving a cancel-and-redo | polish, S | [Lapin walls](https://lapin.ciuntucbimstudio.ro/docs/walls.html) |
 | 4 | **Door/window placing**: side from the pointer's side of the wall, Space for the hinge side before the click | Lapin | Placed, then *Flip hand* / *Flip swing* from the menu | Two decisions folded into the click | polish, S | [Lapin doors](https://lapin.ciuntucbimstudio.ro/docs/doors-windows.html) |
 | 5 | **Keyboard shortcuts dialog**: search, conflict choice, presets (Revit-style), export/import | Lapin | Keys are fixed | Navigation styles are already selectable; keys are the other half of feeling at home | feature, M | [Lapin interface](https://lapin.ciuntucbimstudio.ro/docs/interface.html) |
-| 6 | **Underlay** of another storey in a plan: faded, snappable, not selectable, not printed | Lapin | Not described | Structural plans are drawn over the storey below or above | feature, M | [Lapin levels](https://lapin.ciuntucbimstudio.ro/docs/levels.html) |
+| 6 | **Underlay** of another storey in a plan: faded, snappable, not selectable, not printed | Lapin; Revit (halftone, by base level) | Not described | Structural plans are drawn over the storey below or above | feature, M | [Lapin levels](https://lapin.ciuntucbimstudio.ro/docs/levels.html), [Revit underlays](https://help.autodesk.com/cloudhelp/2023/ENU/Revit-DocumentPresent/files/GUID-F03617DC-541D-49CF-B40C-B2537175F561.htm) |
 | 7 | **Copy to storeys** (relative or absolute, hosted elements too, skip duplicates) | Lapin | Not found | Repeating a storey is the commonest bulk edit in a building | feature, M | [Lapin levels](https://lapin.ciuntucbimstudio.ro/docs/levels.html) |
 | 8 | **Columns at grid crossings; beams stop at column faces; pad footing snaps under a column** | Lapin | Structural tab has Grid, Column, Beam; these behaviours not described | Directly the MVP drawing | feature, S–M | [Lapin structure](https://lapin.ciuntucbimstudio.ro/docs/structure.html) |
 | 9 | **View filters**: rules over class, type, material, storey, phase or parameter, with overrides, first match wins | Lapin | Visibility/Graphics overrides by category only | "Load-bearing walls heavy, the rest halftone" needs a rule, not a category | feature, M | [Lapin views](https://lapin.ciuntucbimstudio.ro/docs/views.html) |
@@ -305,6 +316,8 @@ weighs how often the gesture occurs, whether it serves the structural-plan MVP, 
 | 26 | **Stair checks** against the type's rules, green or red; third click for the turn | Lapin | Stairs in progress (winders generated) | Fits the Dutch rules the project wants to encode | feature, M | [Lapin stairs](https://lapin.ciuntucbimstudio.ro/docs/stairs.html) |
 | 27 | **Undo tooltips that name the step**; a model-health count in the status bar | Lapin | Not described | Small trust-builders | polish, S | [Lapin interface](https://lapin.ciuntucbimstudio.ro/docs/interface.html) |
 | 28 | **DXF/DWG export profiles** and layer maps | Lapin | DWG/DXF export exists; profiles not described | Every receiving office has a layer standard | feature, M | [Lapin import and export](https://lapin.ciuntucbimstudio.ro/docs/import-export.html) |
+| 29 | **Preflight check before IFC export**, and a first-run setup dialog for units, navigation and key preset | FreeCAD BIM (Preflight, BIM Setup); Lapin (first-launch interface style) | Checks group has Decimals and Round to mm; settings spread over Settings and Project settings | Catches export faults where they are cheap; a first run that asks three questions | feature, S–M | [FreeCAD BIM (mirror)](https://reqrefusion.github.io/FreeCAD-Documentation-html/wiki/BIM_Workbench.html), [Lapin getting started](https://lapin.ciuntucbimstudio.ro/docs/getting-started.html) |
+| 30 | **Floor by one click inside walls**, outside the sketch | Lapin (Inside walls, Trace building); Archicad (Magic Wand with Space) | With a space selected the floor follows it; otherwise a sketch with Pick walls | Removes the sketch for the common case where no space exists yet | polish, S–M | [Lapin floors](https://lapin.ciuntucbimstudio.ro/docs/floors-roofs.html), [Archicad Magic Wand](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-60.htm) |
 
 Deliberately not on the list: live multi-user sharing, an extension store, point clouds and
 splats, analysis, cost and planning. They are real in Lapin's guide but are products in
@@ -313,8 +326,9 @@ improvements — was about.
 
 ### Polish versus feature
 
-- **Polish** (2, 3, 4, 10, 11, 12, 13, 15, 16, 18, 19, 27): no new data in the model. Most are S.
-- **Feature** (1, 5, 6, 7, 8, 9, 14, 17, 20–26, 28): new state, new views of state, or new element
+- **Polish** (2, 3, 4, 10, 11, 12, 13, 15, 16, 18, 19, 27, 30): no new data in the model. Most
+  are S.
+- **Feature** (1, 5, 6, 7, 8, 9, 14, 17, 20–26, 28, 29): new state, new views of state, or new element
   behaviour.
 
 ## Risks
@@ -323,7 +337,7 @@ improvements — was about.
   author about a program at version 0.1; how well each flow works was not tried.
 - **"Not found" may be wrong.** The user guide says of itself that it is "not a complete manual".
   Before any item is started, check the running application.
-- **Lapin-weighting.** Twenty-two of the twenty-eight rows lean on Lapin because its guide was the
+- **Lapin-weighting.** Most of the thirty rows lean on Lapin because its guide was the
   only one readable in depth. Revit and Archicad almost certainly have the same behaviours, often
   as the original; the row sources understate that.
 - **Temporary dimensions touch R-13.** They refer to faces and centrelines of neighbours; they
@@ -357,11 +371,16 @@ This is a **provisional** verdict: the ranking rests on documentation only.
 - **Lapin's unread pages**: the tails of interface, walls, drafting, views and import-export, and
   the pages on sketch constraints, schedules, shop drawings, steel, rebar, extensions, MCP and
   Python.
-- **Revit help pages not read**: Tab selection of chains, selection filter, paste aligned to
-  levels, view range, keyboard shortcuts, filters, underlay. They would move sources from Lapin to
+- **Revit help pages not read**: selection filter, paste aligned to levels, view range, keyboard
+  shortcuts, view filters, match type properties. They would move sources from Lapin to
   the reference the maintainer names.
-- **Archicad's Pet Palette, Publisher and Graphic Overrides** pages, and all of **FreeCAD BIM**,
-  **Hypar**, **Rayon**, **BIMRocket** and **That Open Engine** modellers.
+- **Archicad's Pet Palette, Publisher and Graphic Overrides** pages (no help page for the pet
+  palette was found by search; Lapin's guide names it as the model for its drawing-methods
+  palette); the **FreeCAD wiki** itself rather than a mirror; **Hypar**, **BIMRocket** and **That
+  Open Engine** modellers; the manuals of **Qonic** and **Motif**, known here only through the
+  trade press.
+- **A BricsCAD "Quickdraw" command** is named in a vendor blog found by search but not in the help
+  pages found; it is left out of the note.
 
 ## Sources
 
@@ -373,12 +392,22 @@ This is a **provisional** verdict: the ranking rests on documentation only.
 - [Revit: About temporary dimensions](https://help.autodesk.com/cloudhelp/2023/ENU/Revit-DocumentPresent/files/GUID-74FFB00B-FB29-44B7-8FEA-613DBE010AD4.htm)
 - [Revit: Align elements](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-Model/files/GUID-9C867721-1970-4ECC-90F1-3C112B9EC2E6.htm)
 - [Revit: About view templates](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-Customize/files/GUID-C3B5FB82-3247-48F6-82F0-73011A0F8027.htm)
+- [Revit: Select chains of walls and lines](https://help.autodesk.com/cloudhelp/2017/ENU/Revit-GetStarted/files/GUID-86A50B39-334D-4EE2-B2B8-F28DC6C2D26C.htm)
+- [Revit: Select part of a chain](https://help.autodesk.com/cloudhelp/2015/ENU/Revit-Model/files/GUID-5384787E-CB0B-4749-A6EF-23A48B70801A.htm)
+- [Revit: About underlays](https://help.autodesk.com/cloudhelp/2023/ENU/Revit-DocumentPresent/files/GUID-F03617DC-541D-49CF-B40C-B2537175F561.htm)
+- [Archicad 21: Magic Wand](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-60.htm)
+- [Archicad 21: Tracker](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-45.htm)
 - [Archicad 21: On-screen input aids](https://help.graphisoft.com/AC/21/INT/AC21Help/02_Interaction/02_Interaction-43.htm)
 - [Archicad: Favorites palette](https://helpcenter.graphisoft.com/user-guide/127929)
 - [Archicad: Trace & Reference](https://helpcenter.graphisoft.com/?p=76416)
 - [BricsCAD BIM: Using Bimify](https://help.bricsys.com/en-us/document/bricscad-bim/design-assistance/using-bimify)
+- [BricsCAD: BIMPROPAGATE command](https://help.bricsys.com/en-us/document/command-reference/b/bimpropagate-command)
+- [BricsCAD BIM: Using propagate](https://help.bricsys.com/en-us/document/bricscad-bim/design-assistance/using-propagate)
 - [Vectorworks: Concept: Data tags](https://app-help.vectorworks.net/2025/eng/VW2025_Guide/Annotation2/Concept__Data_tags.htm)
 - [Vectorworks: Viewport styles](https://app-help.vectorworks.net/2024/eng/VW2024_Guide/Viewports1/Viewport_styles.htm)
+- [Bonsai: Creating walls](https://docs.bonsaibim.org/studio/guides/authoring/basic_modeling/creating_walls.html)
+- [FreeCAD BIM Workbench, third-party mirror of the wiki](https://reqrefusion.github.io/FreeCAD-Documentation-html/wiki/BIM_Workbench.html)
+- [Rayon: Shortcuts](https://docs.rayon.design/documentation/design/shortcuts)
 - [Bonsai: Hotkeys](https://docs.bonsaibim.org/reference/hotkeys.html)
 - [Bonsai: Drawings and documents](https://docs-unstable.bonsaibim.org/guides/drawings/index.html)
 - [AEC Magazine: Qonic edges towards BIM authoring](https://aecmag.com/bim/qonic-edges-towards-bim-authoring/)
