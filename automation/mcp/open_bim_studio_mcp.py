@@ -648,7 +648,10 @@ def grid_tool(arguments: dict) -> dict:
 
 @tool("place_view", "Place the plan, section or elevation named `view` on the sheet `sheet` (its number such as "
       "'A-101', or its name), centred x, y millimetres from the sheet's lower left corner. A view sits on one "
-      "sheet; returns how many viewports the sheet then has.",
+      "sheet. `view` may also name a schedule as the project browser does ('Doors and windows', 'Spaces', "
+      "'Quantities'), which may stand on several sheets. Placed again on a sheet it stands on, a view or schedule "
+      "moves there. Returns how many "
+      "viewports the sheet then has.",
       {"sheet": {"type": "string"}, "view": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}},
       ["sheet", "view", "x", "y"])
 def place_view_tool(arguments: dict) -> dict:
