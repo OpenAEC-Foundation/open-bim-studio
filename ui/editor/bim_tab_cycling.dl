@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: MPL-2.0
+# Tab cycling in the plan, as in Revit and Lapin: with the pointer over
+# several overlapping or adjacent elements (a wall under a grid line, an
+# opening in its wall, a floor under walls), Tab highlights the next of them
+# and Shift+Tab the one before, the status line naming it, and a click then
+# selects the one highlighted. Over a wall, the chain of walls joined to it
+# end to end is one more candidate, which a click selects whole.
+#
+# The candidates under the pointer, in the order a plain click prefers
+# them: a grid line, a dimension, a tag, a column or beam, an opening of the
+# wall under the pointer, the walls (nearest first), the wall chain, the
+# floors and other slabs (under the pointer or with an edge at it).
+#
+# Tab's meanings are told apart by the selection: Tab cycles only while
+# NOTHING is selected and nothing is edited (Select runs; no sketch, edit
+# mode, grab, drag or typed value). With an element selected Tab keeps its
+# meaning: it opens the element's sketch or its points, or steps through a
+# group or a building system's grid lines; Tab in a sketch finishes it. So
+# Esc (which clears the selection) and then Tab over the plan cycles. A
+# cycle lasts while the pointer stays within twice the pick tolerance of
+# where it began; moving further, or a click, ends it.
+import ui/editor/bim_editor_core.dl
+import units/editcore/below/ui/editor/bim_groups.dl
+
+# Shift+Tab, as the window sends it (`ui/shell/main.dl`).
+function bim shift tab command:
+    replacement:
+        2259
+
+# A candidate under the pointer: an element picked as `kind`, or (`chain`)
+# the walls `memberIds` joined end to end.
+class:
+    patterns:
+        [a|] bim cycle candidate record
+    members:
+        kind as an integer
+        id as a 64 bit integer
+        chain as a boolean
+        memberIds as the type of (a cad topology list of a 64 bit integer)
+
+local function a bim cycle candidate of kind {integer:kindCode} numbered {a 64 bit integer:elementId}:
+    execute:
+        set alone to a cad topology list of a 64 bit integer
+        append elementId to (alone's values)
+        return @intrinsic("construct", a bim cycle candidate record, kindCode, elementId, false, alone)
+
+local function append bim cycle candidate {bim cycle candidate record:offered} to {a pointer to a list:candidateList}:
+    execute:
+        loop candidateCursor from 0 to the length of candidateList:
+            set listed to the item at candidateCursor in candidateList
+            if (listed's id = offered's id) and (listed's chain = offered's chain):
+                return nothing
+        append offered to candidateList
+
+# The walls joined to wall `wallId` end to end on its storey: from each of
+# its ends on along the one other wall that ends there, until an end meets
+# no wall, two or more (a branch), or the chain closes.
+function the bim wall chain of {a 64 bit integer:wallId} in {bim editor record:editor}:
+    execute:
+        set chainIds to a cad topology list of a 64 bit integer
+        set modelValue to editor's documentValue's current
+        set firstFound to the bim wall index of wallId in modelValue
+        if firstFound's valid = false:
+            return chainIds
+        set firstWall to the item at firstFound's position in (modelValue's walls's values)
+        append wallId to (chainIds's values)
+        loop direction from 0 to 2:
+            set currentId to wallId
+            set loose to firstWall's finish
+            if direction = 1:
+                set loose to firstWall's start
+            set walking to true
+            loop while walking:
+                set metId to the bim refused id
+                set metCount to 0
+                set metLoose to loose
+                loop wallCursor from 0 to the length of (modelValue's walls's values):
+                    set otherWall to the item at wallCursor in (modelValue's walls's values)
+                    if ((otherWall's id != currentId) and (otherWall's levelId = firstWall's levelId)) and ((bim editor hides (otherWall's id) in plan of editor) = false):
+                        if (the cad distance from otherWall's start to loose) <= the bim join tolerance:
+                            set metId to otherWall's id
+                            set metCount to metCount + 1
+                            set metLoose to otherWall's finish
+                        else if (the cad distance from otherWall's finish to loose) <= the bim join tolerance:
+                            set metId to otherWall's id
+                            set metCount to metCount + 1
+                            set metLoose to otherWall's start
+                set listedAlready to false
+                loop listedCursor from 0 to the length of (chainIds's values):
+                    if (the item at listedCursor in (chainIds's values)) = metId:
+                        set listedAlready to true
+                if ((metCount != 1) or listedAlready) or ((the length of (chainIds's values)) > 500):
+                    set walking to false
+                else:
+                    append metId to (chainIds's values)
+                    set currentId to metId
+                    set loose to metLoose
+        return chainIds
+
+# The candidates under `location` (see above), within the pick tolerance.
+function the bim cycle candidates at {cad vector2:location} in {bim editor record:editor}:
+    execute:
+        set candidateSet to a cad topology list of a bim cycle candidate record
+        set modelValue to editor's documentValue's current
+        set reach to editor's pickTolerance
+        set gridId to the bim grid near location in editor within reach
+        if gridId != the bim refused id:
+            append bim cycle candidate (a bim cycle candidate of kind (bim grid picked) numbered gridId) to (candidateSet's values)
+        set dimensionId to the bim dimension near location in editor within reach
+        if dimensionId != the bim refused id:
+            append bim cycle candidate (a bim cycle candidate of kind (bim dimension picked) numbered dimensionId) to (candidateSet's values)
+        set tagId to the bim tag near location in editor within (reach * 0.5)
+        if tagId != the bim refused id:
+            append bim cycle candidate (a bim cycle candidate of kind (bim tag picked) numbered tagId) to (candidateSet's values)
+        set linearId to the bim linear at location in editor within reach
+        if linearId != the bim refused id:
+            append bim cycle candidate (a bim cycle candidate of kind (bim linear picked) numbered linearId) to (candidateSet's values)
+        # The walls under the pointer, nearest first, each after the
+        # openings it holds there.
+        set wallIds to an empty list of a 64 bit integer
+        set wallGaps to an empty list of a 64 bit floating-point number
+        if bim category bim wall category is visible in editor's planRules:
+            loop wallCursor from 0 to the length of (modelValue's walls's values):
+                set wallValue to the item at wallCursor in (modelValue's walls's values)
+                if (wallValue's levelId = editor's levelId) and ((bim editor hides (wallValue's id) in plan of editor) = false):
+                    set gap to the bim distance from location to the centreline of wallValue
+                    set beyond to gap - ((the bim wall thickness of wallValue in modelValue) * 0.5)
+                    if beyond <= reach:
+                        set slot to the length of wallIds
+                        loop gapCursor from 0 to the length of wallGaps:
+                            if (slot = (the length of wallIds)) and (gap < (the item at gapCursor in wallGaps)):
+                                set slot to gapCursor
+                        insert wallValue's id into wallIds at index slot
+                        insert gap into wallGaps at index slot
+        loop wallCursor from 0 to the length of wallIds:
+            set hostFound to the bim wall index of (the item at wallCursor in wallIds) in modelValue
+            set host to the item at hostFound's position in (modelValue's walls's values)
+            set alongWall to the bim offset along host nearest location
+            loop openingCursor from 0 to the length of (modelValue's openings's values):
+                set openingValue to the item at openingCursor in (modelValue's openings's values)
+                if (openingValue's hostId = host's id) and ((bim editor hides (openingValue's id) in plan of editor) = false):
+                    set typeFound to the bim opening type index of openingValue's typeId in modelValue
+                    if typeFound's valid:
+                        set halfWidth to (the bim rough width of (the item at typeFound's position in (modelValue's openingTypes's values))) * 0.5
+                        if (the absolute value of (alongWall - openingValue's offset)) <= halfWidth:
+                            append bim cycle candidate (a bim cycle candidate of kind (bim opening picked) numbered openingValue's id) to (candidateSet's values)
+            append bim cycle candidate (a bim cycle candidate of kind (bim wall picked) numbered host's id) to (candidateSet's values)
+        if (the length of wallIds) > 0:
+            set chainIds to the bim wall chain of (the item at 0 in wallIds) in editor
+            if (the length of (chainIds's values)) >= 2:
+                append bim cycle candidate (@intrinsic("construct", a bim cycle candidate record, bim wall picked, the item at 0 in wallIds, true, chainIds)) to (candidateSet's values)
+        free wallIds
+        free wallGaps
+        loop slabCursor from 0 to the length of (modelValue's slabs's values):
+            set slabValue to the item at slabCursor in (modelValue's slabs's values)
+            if (slabValue's levelId = editor's levelId) and ((bim editor hides (slabValue's id) in plan of editor) = false):
+                if bim category (the bim category of element slabValue's id in modelValue) is visible in editor's planRules:
+                    set underneath to bim plate point location is inside (slabValue's outline's values)
+                    if underneath or (bim slab slabValue has an edge near location within reach):
+                        append bim cycle candidate (a bim cycle candidate of kind (bim slab picked) numbered slabValue's id) to (candidateSet's values)
+        return candidateSet
+
+# Whether Tab cycles now: in Select with nothing selected and nothing being
+# edited, typed or dragged.
+function bim editor may cycle candidates {bim editor record:editor}:
+    execute:
+        if (editor's tool != bim select tool) or (editor's selectionKind != bim nothing picked):
+            return false
+        if (editor's editMode or editor's grabbing) or (editor's dragging or editor's textActive):
+            return false
+        if (editor's propertyCode >= 0) or ((the length of editor's numeric) > 0):
+            return false
+        return (bim editor sketches a boundary editor) = false
+
+# Whether a cycle runs: one was begun, the pointer is still near where it
+# began, and Tab may still cycle.
+function bim editor cycles candidates {bim editor record:editor}:
+    execute:
+        if editor's modify's hoverCycle < 0:
+            return false
+        if (the cad distance from editor's pointerLocation to editor's modify's hoverSpot) > (editor's pickTolerance * 2.0):
+            return false
+        return bim editor may cycle candidates editor
+
+# The candidate highlighted, valid false when no cycle runs or the
+# candidates changed under it.
+class:
+    patterns:
+        [a|] bim cycled candidate record
+    members:
+        valid as a boolean
+        candidate as a bim cycle candidate record
+        available as an integer
+
+function the bim cycled candidate of {bim editor record:editor}:
+    execute:
+        set noneFound to @intrinsic("construct", a bim cycled candidate record, false, a bim cycle candidate of kind (bim nothing picked) numbered (the bim refused id), 0)
+        if (bim editor cycles candidates editor) = false:
+            return noneFound
+        set candidateSet to the bim cycle candidates at editor's modify's hoverSpot in editor
+        set total to the length of (candidateSet's values)
+        if editor's modify's hoverCycle >= total:
+            return noneFound
+        return @intrinsic("construct", a bim cycled candidate record, true, the item at editor's modify's hoverCycle in (candidateSet's values), total)
+
+# What the status line calls candidate `candidate`.
+function the bim name of cycle candidate {bim cycle candidate record:namedOne} in {bim editor record:editor}:
+    execute:
+        if namedOne's chain:
+            return ((the string form of "Chain of ") + (the string form of (the length of (namedOne's memberIds's values)))) + (the string form of " walls")
+        set shownEditor to editor
+        set shownEditor's selectionKind to namedOne's kind
+        set shownEditor's selectionId to namedOne's id
+        set shownEditor's chosenSketches to a cad topology list of a 64 bit integer
+        return the bim selection description of shownEditor
+
+# Tab (`goingBack` false) or Shift+Tab over the plan: the next candidate under
+# the pointer highlighted, or the one before; the first Tab of a cycle takes
+# the one after the candidate a click takes anyway. Whether it was taken:
+# false, and nothing changed, when Tab may not cycle or nothing lies under
+# the pointer.
+function cycle bim editor candidates backward {boolean:goingBack} in {a pointer to a bim editor record:editor}:
+    execute:
+        if (bim editor may cycle candidates (@intrinsic("dereference", editor))) = false:
+            return false
+        set running to bim editor cycles candidates (@intrinsic("dereference", editor))
+        set spot to editor's pointerLocation
+        if running:
+            set spot to editor's modify's hoverSpot
+        set candidateSet to the bim cycle candidates at spot in (@intrinsic("dereference", editor))
+        set total to the length of (candidateSet's values)
+        if total = 0:
+            set editor's modify's hoverCycle to -1
+            return false
+        set chosenSlot to 0
+        if running:
+            set chosenSlot to editor's modify's hoverCycle + 1
+            if goingBack:
+                set chosenSlot to editor's modify's hoverCycle - 1
+        else:
+            set editor's modify's hoverSpot to spot
+            if total > 1:
+                set chosenSlot to 1
+                if goingBack:
+                    set chosenSlot to total - 1
+        if chosenSlot >= total:
+            set chosenSlot to 0
+        if chosenSlot < 0:
+            set chosenSlot to total - 1
+        set editor's modify's hoverCycle to chosenSlot
+        set chosen to the item at chosenSlot in (candidateSet's values)
+        set editor's message to (((((the string form of "Tab ") + (the string form of (chosenSlot + 1))) + (the string form of "/")) + (the string form of total)) + (the string form of ": ")) + ((the bim name of cycle candidate chosen in (@intrinsic("dereference", editor))) + (the string form of " (click selects it; Shift+Tab back)"))
+        return true
+
+# A press while a cycle runs selects the candidate highlighted (a chain
+# every wall of it) and ends the cycle; whether it was taken. A press with
+# Shift or Ctrl, or with no cycle running, is the plain click's.
+function press bim editor tab highlight in {a pointer to a bim editor record:editor}:
+    execute:
+        set cycled to the bim cycled candidate of (@intrinsic("dereference", editor))
+        set editor's modify's hoverCycle to -1
+        if (cycled's valid = false) or editor's extending:
+            return false
+        set chosen to cycled's candidate
+        if chosen's chain:
+            select bim editor members (chosen's memberIds's values) together in editor
+            set editor's message to ((the string form of "Selected ") + (the string form of (the length of (chosen's memberIds's values)))) + (the string form of " walls (a chain)")
+            return true
+        select bim editor chosen's kind numbered chosen's id in editor
+        set editor's message to the bim selection description of (@intrinsic("dereference", editor))
+        return true

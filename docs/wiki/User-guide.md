@@ -126,6 +126,8 @@ The menu always opens wholly inside the window and is as wide as its longest row
 
 Tab on a floor, roof, ceiling, wall profile, building system or crop region opens its outline as a sketch. Tab again finishes it (one undo step).
 
+**Tab cycling** (plan, Select, nothing selected): with the pointer over several elements, Tab highlights the next of them and Shift+Tab the one before, and the status line names it (`Tab 2/5: Wall 181 …`); a click then selects the one highlighted. The candidates, in the order a plain click prefers them: a grid line, a dimension, a tag, a column or beam, the opening of the wall under the pointer, the walls (nearest first), the **chain** of walls joined to that wall end to end (a click selects every wall of it), and the floors under the pointer or with an edge at it. The first Tab skips the candidate a plain click takes anyway. Moving the pointer away (more than twice the pick distance) or a click ends the cycle. Tab's meanings are told apart by the selection: with nothing selected Tab cycles; with an element selected Tab keeps its meaning (it opens the sketch or the points of the selected element, steps through a group or a building system's grid lines), and Tab in a sketch finishes it. So press Esc first to cycle over a selected element.
+
 - Draw: line, rectangle (R), circle (C), ellipse (E), arc by start–end–radius (D), arc by centre (O), tangent arc (N).
 - Type a value while drawing (digits, Enter): a length, a radius, the ellipse's semi-axes, a rectangle's width then height.
 - Trim/Extend to a corner (T): click two lines on the parts to keep.
