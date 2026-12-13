@@ -13,6 +13,7 @@
 #define _XOPEN_SOURCE 700
 #endif
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -425,10 +426,11 @@ int64_t obs_platform_join_thread(int64_t handle) {
 #endif
 }
 
-/* The names of the folders inside folder `path`, sorted, one a line, written
- * to `buffer` of `size` bytes with a terminating zero: the text's length, or
- * -1 when the folder cannot be read or the names do not fit. Names starting
- * with a dot are left out. */
+/* The names of the folders (`wantFolders` 1) or of the plain files (0)
+ * inside folder `path`, sorted, one a line, written to `buffer` of `size`
+ * bytes with a terminating zero: the text's length, or -1 when the folder
+ * cannot be read or the names do not fit. Names starting with a dot are left
+ * out. */
 #ifndef _WIN32
 #include <dirent.h>
 #include <fcntl.h>
@@ -440,7 +442,7 @@ static int obs_platform_compare_names(const void *left, const void *right) {
 	return strcmp(*(const char *const *)left, *(const char *const *)right);
 }
 
-int64_t obs_platform_list_folders(const char *path, char *buffer, int64_t size) {
+static int64_t obs_platform_list_entries(const char *path, int wantFolders, char *buffer, int64_t size) {
 	if (size <= 0)
 		return -1;
 	char **names = NULL;
@@ -463,7 +465,8 @@ int64_t obs_platform_list_folders(const char *path, char *buffer, int64_t size) 
 	if (search == INVALID_HANDLE_VALUE)
 		return -1;
 	do {
-		if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || found.cFileName[0] == L'.')
+		int isFolder = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		if (isFolder != wantFolders || found.cFileName[0] == L'.')
 			continue;
 		int needed = WideCharToMultiByte(CP_UTF8, 0, found.cFileName, -1, NULL, 0, NULL, NULL);
 		char *name = needed > 0 ? (char *)malloc((size_t)needed) : NULL;
@@ -503,9 +506,10 @@ int64_t obs_platform_list_folders(const char *path, char *buffer, int64_t size) 
 		whole[pathLength] = '/';
 		memcpy(whole + pathLength + 1, entry->d_name, nameLength + 1);
 		struct stat status;
-		int isFolder = stat(whole, &status) == 0 && S_ISDIR(status.st_mode);
+		int known = stat(whole, &status) == 0;
+		int wanted = known && (wantFolders ? S_ISDIR(status.st_mode) : S_ISREG(status.st_mode));
 		free(whole);
-		if (!isFolder)
+		if (!wanted)
 			continue;
 		char *name = (char *)malloc(nameLength + 1);
 		if (name == NULL) {
@@ -549,6 +553,35 @@ int64_t obs_platform_list_folders(const char *path, char *buffer, int64_t size) 
 		return -1;
 	buffer[written] = 0;
 	return written;
+}
+
+int64_t obs_platform_list_folders(const char *path, char *buffer, int64_t size) {
+	return obs_platform_list_entries(path, 1, buffer, size);
+}
+
+int64_t obs_platform_list_files(const char *path, char *buffer, int64_t size) {
+	return obs_platform_list_entries(path, 0, buffer, size);
+}
+
+/* Whether a process with id `processId` runs now (1) or not (0), for
+ * scratch files named after the process that wrote them: one whose process
+ * is gone is left over. A process of another user counts as running. */
+int64_t obs_platform_process_running(int64_t processId) {
+	if (processId <= 0)
+		return 0;
+#ifdef _WIN32
+	HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)processId);
+	if (process == NULL)
+		return GetLastError() == ERROR_ACCESS_DENIED ? 1 : 0;
+	DWORD code = 0;
+	BOOL read = GetExitCodeProcess(process, &code);
+	CloseHandle(process);
+	return (!read || code == STILL_ACTIVE) ? 1 : 0;
+#else
+	if (kill((pid_t)processId, 0) == 0)
+		return 1;
+	return errno == EPERM ? 1 : 0;
+#endif
 }
 
 /* Starts a program of its own: `arguments` are its command line, one

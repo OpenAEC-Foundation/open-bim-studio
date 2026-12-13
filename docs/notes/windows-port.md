@@ -125,6 +125,15 @@ cut off by a kill can leave the scratch file behind. Not run on Windows
 yet: the `platform` test checks the replace over an existing file there.
 On POSIX a target that is a symbolic link has its target file replaced and
 the new file takes the old one's permissions; on Windows neither is done.
+Opening or saving a model removes the scratch files in its folder whose
+process no longer runs (`remove stale bim saving files beside …`): the
+folder's plain files come from `obs_platform_list_files` (`readdir` /
+`FindFirstFileW`) and `obs_platform_process_running` asks whether the
+process lives (`kill(pid, 0)`, EPERM counting as running / `OpenProcess`
+with `PROCESS_QUERY_LIMITED_INFORMATION` and `GetExitCodeProcess`, access
+denied counting as running). A process number reused since leaves the
+scratch file in place until that process ends. The Windows branches are
+not built or run yet.
 
 Tests that still call POSIX directly run on Linux only: `app_files`,
 `api`, `steel_library`, `large_model`, `fast_timing`, `fast_differential`.
