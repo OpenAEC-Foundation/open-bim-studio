@@ -31,6 +31,8 @@ used (`add bim catalogue profile`), keeping the profile's catalogue key at setti
 | 26 | Cw | steel | 22 | Open FEM Studio, app table |
 | 27 | Strip | steel | 97 | Open FEM Studio, steel-profiles table |
 | 28 | RD | steel | 17 | Open FEM Studio, steel-profiles table |
+| 29 | AASHTO | precast concrete | 6 | AASHTO-PCI I-girders Types I to VI as drawn outlines. Inch dimensions as commonly tabulated, converted here; Type VI's depth, flange widths and web agree with the FHWA PSC girder design example (https://www.fhwa.dot.gov/bridge/lrfd/pscus02.cfm, read 2026-12-12); the other sizes are **not checked against the standard** |
+| 30 | HP | steel | 11 | American H-piles (ASTM A6 HP shapes), inch dimensions as commonly tabulated, converted here, fillets left out; **not checked against the standard** |
 
 ### Series and sizes from Open FEM Studio
 
@@ -75,13 +77,20 @@ What the conversion did and did not do:
 
 A series file holds `code`, `series` (short name), `title`, `standard`, `material`,
 `profile` (the IFC profile kind: Rectangle, Circle, IShape, LShape, UShape, TShape,
-CShape, ZShape, RectangleHollow, CircleHollow, Ellipse, Trapezium, or `by profile` with
-a `profile` field per row), `column` (whether its profiles are columns too),
+CShape, ZShape, RectangleHollow, CircleHollow, Ellipse, Trapezium, `Outline`, or
+`by profile` with a `profile` field per row), `column` (whether its profiles are columns too),
 `type_name` (`catalogue`: a type made from it keeps the profile's name; `rules`, the
 default: the naming rules name it), `units` (mm) and `profiles`, one array each in the
 order of `fields`: `name`, then `h` depth, `b` width, `tw` web or wall thickness, `tf`
 flange thickness (a hollow section's outer corner radius), `r` fillet radius, `fourth`
 (a C shape's lip, a trapezium's top width), or `d` for a diameter.
+
+A series whose profile is `Outline` draws each profile: its rows hold `name`, `h`, `b`
+and `outline`, the `[x, y]` points of the section counter-clockwise in millimetres, whose
+box must be `b` by `h`. The generator writes the outlines, moved to the middle of that
+box, to `elements/linear/bim_profile_catalogue_outlines.dl` (the catalogue's own compile
+unit; the records stay in the model's), and a type made from such a profile gets an
+arbitrary profile (`IfcArbitraryClosedProfileDef`) about its axis.
 
 The steel series keep the codes of `bim steel series setting` (1 IPE to 13 CHS, 18
 HEAA to 28 RD), so types from before the catalogue are recognised by series and size.
