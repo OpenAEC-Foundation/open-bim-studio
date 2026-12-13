@@ -25,13 +25,16 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERIES_DIR = ROOT / "elements/linear/profiles"
 GENERATED = ROOT / "elements/linear/bim_profile_catalogue_data.dl"
+# The outlines of the drawn profiles (series whose profile is "Outline"), kept
+# apart from the records so that only the catalogue's own unit carries them.
+OUTLINES = ROOT / "elements/linear/bim_profile_catalogue_outlines.dl"
 
 # IFC profile kinds and their codes in elements/linear/bim_profiles.dl; a
 # Rectangle and a Circle are a plain type (code 0), a Circle with round set.
 KINDS = {
     "Rectangle": 0, "Circle": 0, "IShape": 1, "LShape": 2, "UShape": 3,
     "TShape": 4, "CShape": 5, "ZShape": 6, "RectangleHollow": 7,
-    "CircleHollow": 8, "Ellipse": 9, "Trapezium": 10,
+    "CircleHollow": 8, "Ellipse": 9, "Trapezium": 10, "Outline": 11,
 }
 DIMENSIONS = ("h", "b", "tw", "tf", "r", "fourth")
 # Records per string literal in the generated file.
@@ -89,6 +92,8 @@ def records_of(entry):
         dims = [float(values.get(key, 0)) for key in DIMENSIONS]
         if dims[0] <= 0 or dims[1] <= 0:
             raise SystemExit("%s: %r needs a depth and a width" % (entry["_file"], row))
+        if kind_name == "Outline":
+            outline_of(entry, values)
         nominal = 0
         match = re.fullmatch(re.escape(entry["series"]) + r" (\d+)", name)
         if match:
@@ -100,6 +105,48 @@ def records_of(entry):
         fields_out += [str(column_flag), str(round_flag), name]
         records.append(",".join(fields_out))
     return records
+
+
+def outline_of(entry, values):
+    """A drawn profile's outline as the generated table keeps it: "x y x y ..." in
+    millimetres from the middle of its box, which must be its depth by its width."""
+    points = values.get("outline")
+    if not isinstance(points, list) or len(points) < 3:
+        raise SystemExit("%s: %r needs an outline of at least three [x, y] points" % (entry["_file"], values["name"]))
+    xs = [float(point[0]) for point in points]
+    ys = [float(point[1]) for point in points]
+    middle_x = (min(xs) + max(xs)) / 2.0
+    middle_y = (min(ys) + max(ys)) / 2.0
+    if abs((max(xs) - min(xs)) - float(values["b"])) > 0.01 or abs((max(ys) - min(ys)) - float(values["h"])) > 0.01:
+        raise SystemExit("%s: the outline of %r is not its width by its depth" % (entry["_file"], values["name"]))
+    return " ".join("%s %s" % (number_text(x - middle_x), number_text(y - middle_y)) for x, y in zip(xs, ys))
+
+
+def outlines_text(series):
+    lines = [
+        "# SPDX-License-Identifier: MPL-2.0",
+        "# Written by tools/profile_catalogue.py from elements/linear/profiles/*.json;",
+        "# do not edit: change a series file and run `python3 -I",
+        "# tools/profile_catalogue.py generate`.",
+        "#",
+        "# The outline of the drawn profile at `position` of series `seriesCode`:",
+        "# \"x y x y ...\" in millimetres from the middle of its box, counter-clockwise;",
+        "# empty for a profile that is not drawn (`bim_profile_catalogue.dl` reads it).",
+        "import lib/std.dl",
+        "import lib/string.dl",
+        "",
+        "function the bim profile catalogue outline of series {integer:seriesCode} at {integer:position}:",
+        "    execute:",
+    ]
+    for entry in series:
+        fields = entry["fields"]
+        for position, row in enumerate(entry["profiles"]):
+            values = dict(zip(fields, row))
+            if values.get("profile", entry["profile"]) == "Outline":
+                lines.append("        if (seriesCode = %d) and (position = %d):" % (entry["code"], position))
+                lines.append('            return the string form of "%s"' % outline_of(entry, values))
+    lines.append('        return the string form of ""')
+    return "\n".join(lines) + "\n"
 
 
 def generated_text(series):
@@ -149,16 +196,21 @@ def main():
     generate = sub.add_parser("generate")
     generate.add_argument("--check", action="store_true")
     arguments = parser.parse_args()
-    text = generated_text(read_series())
+    series = read_series()
+    written = ((GENERATED, generated_text(series)), (OUTLINES, outlines_text(series)))
     if arguments.check:
-        current = GENERATED.read_text(encoding="utf-8") if GENERATED.exists() else ""
-        if current != text:
-            print("%s is not current: run tools/profile_catalogue.py generate" % GENERATED.relative_to(ROOT))
-            return 1
-        print("%s is current" % GENERATED.relative_to(ROOT))
-        return 0
-    GENERATED.write_text(text, encoding="utf-8")
-    print("wrote %s" % GENERATED.relative_to(ROOT))
+        stale = 0
+        for path, text in written:
+            current = path.read_text(encoding="utf-8") if path.exists() else ""
+            if current != text:
+                print("%s is not current: run tools/profile_catalogue.py generate" % path.relative_to(ROOT))
+                stale = 1
+            else:
+                print("%s is current" % path.relative_to(ROOT))
+        return stale
+    for path, text in written:
+        path.write_text(text, encoding="utf-8")
+        print("wrote %s" % path.relative_to(ROOT))
     return 0
 
 
