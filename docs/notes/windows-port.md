@@ -113,6 +113,19 @@ PowerShell on Windows; scratch files go to %TEMP%; the drawing import runs
 `ci/windows-compiler.yml` and `ci/windows-app.yml` build them on
 `windows-latest` once copied to `.github/workflows`.
 
+Saving is safe on both (2026-12-13): `write bim text … to file` and
+`write bim compressed text …` write a scratch file `<file>.saving-<pid>`
+next to the target, flush it (`obs_platform_sync_file`: `fsync`, on
+Windows `FlushFileBuffers`) and put it in the target's place in one step
+(`obs_platform_replace_file`: `rename`, then an `fsync` of the folder; on
+Windows `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING |
+MOVEFILE_WRITE_THROUGH`, since the UCRT's `rename` refuses an existing
+target). A failed or interrupted save leaves the old file whole; a save
+cut off by a kill can leave the scratch file behind. Not run on Windows
+yet: the `platform` test checks the replace over an existing file there.
+On POSIX a target that is a symbolic link has its target file replaced and
+the new file takes the old one's permissions; on Windows neither is done.
+
 Tests that still call POSIX directly run on Linux only: `app_files`,
 `api`, `steel_library`, `large_model`, `fast_timing`, `fast_differential`.
 Files are opened with `fopen`, so paths outside the ANSI code page do not

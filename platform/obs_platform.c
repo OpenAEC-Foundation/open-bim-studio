@@ -25,6 +25,7 @@
 #include <direct.h>
 #include <process.h>
 #else
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -268,6 +269,101 @@ int64_t obs_platform_file_size(FILE *handle) {
 		return -1;
 #endif
 	return size;
+}
+
+/* Saving a file safely: the content goes to a scratch file in the target's
+ * folder, which is flushed to the disk (`obs_platform_sync_file`) and only
+ * then put in the target's place in one step (`obs_platform_replace_file`).
+ * A save that fails or is cut short leaves the old file as it was. */
+
+/* Flushes the closed file at `path` to the disk (fsync, FlushFileBuffers on
+ * Windows): 0 when its content is on the disk, -1 when it cannot be. */
+int64_t obs_platform_sync_file(const char *path) {
+#ifdef _WIN32
+	wchar_t *wide = obs_platform_wide(path);
+	if (wide == NULL)
+		return -1;
+	HANDLE file = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	free(wide);
+	if (file == INVALID_HANDLE_VALUE)
+		return -1;
+	BOOL flushed = FlushFileBuffers(file);
+	CloseHandle(file);
+	return flushed ? 0 : -1;
+#else
+	int descriptor = open(path, O_RDONLY);
+	if (descriptor < 0)
+		return -1;
+	int synced = fsync(descriptor);
+	int closed = close(descriptor);
+	return (synced == 0 && closed == 0) ? 0 : -1;
+#endif
+}
+
+/* Puts the file `from` in the place of the file `to` in one step, replacing
+ * it when it is there (rename; MoveFileExW with MOVEFILE_REPLACE_EXISTING
+ * and MOVEFILE_WRITE_THROUGH on Windows): a reader sees the old file or the
+ * new one, never a part. Both lie in the same folder. On POSIX a `to` that
+ * is a symbolic link has its target replaced (the link stays), the new file
+ * takes the old one's permissions, and the folder is flushed after, so that
+ * the rename itself survives a power loss. 0 when it was replaced. */
+int64_t obs_platform_replace_file(const char *from, const char *to) {
+#ifdef _WIN32
+	wchar_t *wideFrom = obs_platform_wide(from);
+	wchar_t *wideTo = obs_platform_wide(to);
+	BOOL moved = FALSE;
+	if (wideFrom != NULL && wideTo != NULL)
+		moved = MoveFileExW(wideFrom, wideTo, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+	free(wideFrom);
+	free(wideTo);
+	return moved ? 0 : -1;
+#else
+	char *resolved = NULL;
+	struct stat linkStatus;
+	if (lstat(to, &linkStatus) == 0 && S_ISLNK(linkStatus.st_mode))
+		resolved = realpath(to, NULL);
+	const char *target = resolved != NULL ? resolved : to;
+	struct stat targetStatus;
+	if (stat(target, &targetStatus) == 0 && S_ISREG(targetStatus.st_mode))
+		chmod(from, targetStatus.st_mode & 07777);
+	int renamed = rename(from, target);
+	if (renamed == 0) {
+		/* The folder that holds the new name. */
+		const char *slash = strrchr(target, '/');
+		char *folder = NULL;
+		if (slash == NULL)
+			folder = strdup(".");
+		else if (slash == target)
+			folder = strdup("/");
+		else
+			folder = strndup(target, (size_t)(slash - target));
+		if (folder != NULL) {
+			int descriptor = open(folder, O_RDONLY);
+			if (descriptor >= 0) {
+				fsync(descriptor);
+				close(descriptor);
+			}
+			free(folder);
+		}
+	}
+	free(resolved);
+	return renamed == 0 ? 0 : -1;
+#endif
+}
+
+/* Removes the file at `path` (never a folder): 0 when it was removed. */
+int64_t obs_platform_remove_file(const char *path) {
+#ifdef _WIN32
+	wchar_t *wide = obs_platform_wide(path);
+	if (wide == NULL)
+		return -1;
+	BOOL removed = DeleteFileW(wide);
+	free(wide);
+	return removed ? 0 : -1;
+#else
+	return unlink(path) == 0 ? 0 : -1;
+#endif
 }
 
 /* A thread of its own running `entry` with `argument`, its stack
