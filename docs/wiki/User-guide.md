@@ -42,7 +42,7 @@ The Discipline menu chooses which tabs the ribbon shows; the choice is remembere
 | **Structural** | Piles (Pile, Pile tip level) · Pile plan, Drawing Rules · Frame (Grid, Column, Beam, At grids, Pad footing, Structural plan) |
 | **IFC** | File (Open IFC, Export IFC) · Model (Expand all, Collapse all) · Structure (3D, IFCX JSON) · Selection (Hide in view, Box from selection); while this tab is open the window shows the model as IfcX, see below |
 
-Buttons with a key can also be typed, for example `PI` for Pile, `CV` for Crop, `DV` for Duplicate view. Zooming (`ZR`, `ZP`), Fit (`F`) and storey up/down (Page Up/Page Down) are keys only.
+Buttons with a key can also be typed, for example `PI` for Pile, `CV` for Crop, `DV` for Duplicate view. Zooming (`ZR`, `ZP`), Fit (`F`) and storey up/down (Page Up/Page Down) are keys only. The keys can be changed, or set as in Revit, under [Keyboard shortcuts](#keyboard-shortcuts).
 
 ## The command line
 
@@ -93,6 +93,31 @@ the active tool's prompt, as before.
 The same sentences run through the automation API (`run SENTENCE`) and the MCP
 server (`run_sentence`). A line starting with `>` is kept for real DynLex code,
 which needs a JIT that is not built yet.
+
+## Keyboard shortcuts
+
+**File > Settings > Keyboard**, or `KS`, lists every command with its keys and where it is found (ribbon tab and group, the right-click menu, or the keyboard alone), after Revit's and Lapin's Keyboard Shortcuts dialogs.
+
+- **Search** by name, key or place: type while the page shows (Backspace shortens, Esc clears). The list beside the search filters by ribbon tab.
+- Click a command (or move with Up/Down) to see its keys as chips; the x on a chip removes that key. **Add key** (or Enter) waits for new keys: two letters, or Ctrl or Alt with a letter; Esc gives up. Keys another command has are named first ("WA is used by Wall"): **Replace** (or Enter) moves them, **Cancel** (or Esc) keeps them. **Default keys** gives the command the program's own keys back. A letter a command is the letter's own (S for Select) is shown first and is fixed.
+- **Presets**: *Open BIM Studio default* (the program's keys) and *Revit-like* (Revit's standard keys given to the commands that exist here, see below).
+- **Import...** and **Export...**: a text file, one line a key, `KEYS COMMAND Name` (`WA 87 Wall`). Importing a file gives exactly the keys it lists.
+- Changes take effect at once and are kept per user in `shortcuts.txt` in the application's folder (`~/.config/open-bim-studio`, or `%APPDATA%/Open BIM Studio`), never in a model. The two-letter keys, Ctrl and Alt with a letter, the ribbon's tooltips and the right-click menu all follow them.
+
+The **Revit-like** preset binds, where the program's own key meant something else, Revit's meaning:
+
+| Keys | Command here |
+|---|---|
+| `WA`, `DR`, `WN`, `CL`, `BM`, `GR`, `LL`, `RM`, `SB` | Wall, Door, Window, Column, Beam, Grid, Level, Space (room), Floor |
+| `DI`, `TG`, `TX`, `DL`, `LI` | Aligned dimension, Tag, Text, Line (detail and model line) |
+| `MV`, `CO`/`CC`, `RO`, `MM`/`DM`, `AL`, `TR`, `OF`, `SL`, `AR`, `RE`, `SF` | Move, Copy, Rotate, Mirror, Align, Trim, Offset, Split, Array, Scale, Split face |
+| `PN`, `UP`, `DE`, `GP`, `UG`, `CS`, `RC`, `PP` | Lock, Unlock, Delete, Group, Ungroup, Create similar, Repeat last command, Properties |
+| `MA`, `SA` | Match properties, Select all instances in entire project |
+| `HH`/`EH`, `HC`/`VH`, `HI`, `IC`, `HR`/`EU` | Hide in view, Hide category, Isolate element, Isolate category, Reset temporary hide/isolate |
+| `VV`/`VG`, `TL`, `WT` | Visibility, Thin lines, Tile views |
+| `ZA`, `ZF`/`ZE`/`ZX`, `ZR`/`ZZ`, `ZP`/`ZC`, `KS` | Zoom to fit, Zoom region, Zoom previous, Keyboard shortcuts |
+
+Revit keys without a counterpart here keep the program's meaning or none: `RP` (reference plane; here Ramp), `EL` (spot elevation; here Ellipse), `CM` (place component), `RT` (tag room), `MD` (modify; here Select), `WF`/`HL`/`SD` (visual styles), `RR` (render), `SU` (sun settings), `ER` (editing requests), `CG` (cancel; Esc), `RW`/`RL` (reload latest; here `RL` is Railing), `WC` (cascade windows), `ZO`/`ZV`/`ZS` (zoom out, sheet size), `BR`, `BS`, `FT` (brace, beam system, wall foundation) and the snap overrides (`SE`, `SM`, `SI`, `SC` and on).
 
 ## The right-click menu
 
