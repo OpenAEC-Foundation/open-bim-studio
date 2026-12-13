@@ -52,7 +52,8 @@ every symbol must exist in the CRT or the link fails.
 ## Blockers in the slice (run time)
 
 - **File dialogs** run `zenity` through `system` and read the answer from
-  `/tmp/open-bim-studio-pick.txt` (`bim_editor.dl`). On Windows: a
+  `open-bim-studio-pick-PID.txt` in the scratch folder, one per process
+  (`bim_editor.dl`). On Windows: a
   PowerShell `System.Windows.Forms.OpenFileDialog` command, its answer in
   `%TEMP%`.
 - **Drawing import** runs `python3` on `import/drawing_to_lines.py`. Python

@@ -41,6 +41,16 @@ int64_t obs_platform_is_windows(void) {
 #endif
 }
 
+/* This process's id, for scratch files that must not be shared with other
+   running instances. */
+int64_t obs_platform_process_id(void) {
+#ifdef _WIN32
+	return (int64_t)GetCurrentProcessId();
+#else
+	return (int64_t)getpid();
+#endif
+}
+
 #ifdef _WIN32
 /* `text` (UTF-8) as a new UTF-16 string, or NULL; free it after. */
 static wchar_t *obs_platform_wide(const char *text) {
