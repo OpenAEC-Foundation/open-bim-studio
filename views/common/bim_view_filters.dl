@@ -1,0 +1,736 @@
+# SPDX-License-Identifier: MPL-2.0
+# View filters, as Revit's (the Filters tab of Visibility/Graphics) and
+# Lapin's: a filter is a named rule set the model keeps; a drawing type, or
+# a view that keeps its own rules, applies filters in order, each shown or
+# hidden and with graphic overrides. The first filter that takes an element
+# draws it (`the bim node of element … by …`, bim_category_tree.dl), over
+# what its category (or its part) says; plans, sections, elevations, the 3D
+# view and the sheets (and so their PDF, SVG and DXF) all read it there.
+#
+# A filter takes the elements of its categories (all of them when it names
+# none) that meet all its conditions, or any of them. A condition reads one
+# thing of an element - its type's name, its IFC class, its material,
+# whether it bears load, its phase, its storey or any property - and
+# compares it: equals, does not equal, contains, greater or less (as
+# numbers when both read as numbers). A property is written "Set.Name"
+# ("Pset_WallCommon.LoadBearing") or "Name" for that name in any set; the
+# element's own value comes first, then its type's.
+#
+# Storage, in the properties every file format keeps:
+# - a filter is the property set "View filter <n>" of element 0, the
+#   project (as title block types are): Name, Categories (codes, "0,1"),
+#   Match ("all" or "any") and one property per condition, "C0001" on,
+#   "field|operator|property|value";
+# - the filters an owner (a drawing type or a view) applies are its set
+#   "View filters": one property per filter in order, "F0001" on,
+#   "number|visible|halftone|projection colour|projection weight|cut
+#   colour|cut weight|line pattern|fill colour|fill pattern|transparency".
+# Filters 1 and 2, "Load-bearing" and "Not load-bearing", are built in: a
+# model that stores no filter of that number has them as defined here, and
+# stores them once edited (`the bim built in view filter`).
+import views/common/bim_category_tree.dl
+import lib/string.dl
+import lib/text.dl
+
+# ---------------------------------------------------------------- conditions
+
+# What a condition reads of an element.
+function bim filter type name field:
+    replacement:
+        0
+function bim filter ifc class field:
+    replacement:
+        1
+function bim filter material field:
+    replacement:
+        2
+function bim filter load bearing field:
+    replacement:
+        3
+function bim filter phase field:
+    replacement:
+        4
+function bim filter storey field:
+    replacement:
+        5
+function bim filter property field:
+    replacement:
+        6
+function the bim filter field count:
+    replacement:
+        7
+
+# How a condition compares.
+function bim filter equals:
+    replacement:
+        0
+function bim filter differs:
+    replacement:
+        1
+function bim filter contains:
+    replacement:
+        2
+function bim filter greater:
+    replacement:
+        3
+function bim filter less:
+    replacement:
+        4
+function the bim filter operator count:
+    replacement:
+        5
+
+# A cut fill a filter can give: none (left empty), solid in its colour, or
+# a diagonal or crossed hatch over its colour.
+function bim filter no fill:
+    replacement:
+        0
+function bim filter solid fill:
+    replacement:
+        1
+function bim filter diagonal fill:
+    replacement:
+        2
+function bim filter crossed fill:
+    replacement:
+        3
+function the bim filter fill count:
+    replacement:
+        4
+
+function the bim name of filter field {integer:fieldCode}:
+    execute:
+        if fieldCode = bim filter type name field:
+            return the string form of "Type name"
+        if fieldCode = bim filter ifc class field:
+            return the string form of "IFC class"
+        if fieldCode = bim filter material field:
+            return the string form of "Material"
+        if fieldCode = bim filter load bearing field:
+            return the string form of "Load-bearing"
+        if fieldCode = bim filter phase field:
+            return the string form of "Phase"
+        if fieldCode = bim filter storey field:
+            return the string form of "Storey"
+        return the string form of "Property"
+
+function the bim name of filter operator {integer:operatorCode}:
+    execute:
+        if operatorCode = bim filter differs:
+            return the string form of "does not equal"
+        if operatorCode = bim filter contains:
+            return the string form of "contains"
+        if operatorCode = bim filter greater:
+            return the string form of "is greater than"
+        if operatorCode = bim filter less:
+            return the string form of "is less than"
+        return the string form of "equals"
+
+function the bim name of filter fill {integer:fillCode}:
+    execute:
+        if fillCode = bim filter no fill:
+            return the string form of "None"
+        if fillCode = bim filter solid fill:
+            return the string form of "Solid"
+        if fillCode = bim filter diagonal fill:
+            return the string form of "Diagonal"
+        if fillCode = bim filter crossed fill:
+            return the string form of "Crossed"
+        return the string form of "Default"
+
+function the bim name of filter line pattern {integer:patternCode}:
+    execute:
+        if patternCode = 0:
+            return the string form of "Solid"
+        if patternCode = bim dashed line:
+            return the string form of "Dashed"
+        if patternCode = bim chain line:
+            return the string form of "Dash-dot"
+        return the string form of "Default"
+
+function a bim filter condition on {integer:fieldCode} {integer:operatorCode} {a string:valueText} reading {a string:propertyText}:
+    execute:
+        return @intrinsic("construct", a bim filter condition record, fieldCode, operatorCode, propertyText, valueText)
+
+# A filter named `title` of no category and no condition, matching all.
+function a bim view filter numbered {integer:filterNumber} named {a string:title}:
+    execute:
+        return @intrinsic("construct", a bim view filter record, filterNumber, title, a cad topology list of an integer, true, a cad topology list of a bim filter condition record)
+
+# `filterValue` applied, shown, with no override.
+function a bim filter use of {bim view filter record:filterValue}:
+    execute:
+        set none to (-1) as a 64 bit integer
+        return @intrinsic("construct", a bim filter use record, filterValue, true, false, none, none, none, none, -1, none, -1, -1)
+
+# ---------------------------------------------------------------- reading elements
+
+# `written` as a number when it reads as one (`valid`).
+local function the bim filter reading of {a string:written}:
+    execute:
+        set trimmedText to written trimmed
+        set byteCount to the length of trimmedText
+        if (byteCount = 0) or (byteCount > 60):
+            return a cad vector2 with x 0.0 and y 0.0
+        loop cursor from 0 to byteCount:
+            set readByte to ((the character at cursor in trimmedText) as an integer) bitwise and 255
+            set allowed to ((readByte >= 48) and (readByte <= 57)) or (((readByte = 43) or (readByte = 45)) or (((readByte = 46) or (readByte = 101)) or (readByte = 69)))
+            if allowed = false:
+                return a cad vector2 with x 0.0 and y 0.0
+        set terminated to a new string buffer containing byteCount bytes
+        copy trimmedText into (the data of terminated) at offset 0
+        store (0 as a byte) into the data of terminated at byteCount
+        set ending to (0 as a pointer to a byte)
+        set parsed to @intrinsic("call", "libc", "strtod", a 64 bit floating-point number, the data of terminated, the address of ending)
+        if ending != ((the data of terminated) + byteCount):
+            return a cad vector2 with x 0.0 and y 0.0
+        return a cad vector2 with x 1.0 and y parsed
+
+# The category a filter takes element `elementId` in: its view category,
+# or for a linear element its role's (columns, beams and piles their own,
+# the others as other elements, as the scene shows them); -1 for none.
+function the bim filter category of element {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        set categoryCode to the bim category of element elementId in modelValue
+        if categoryCode >= 0:
+            return categoryCode
+        set linearFound to the bim linear index of elementId in modelValue
+        if linearFound's valid = false:
+            return -1
+        set roleCode to (the bim type of linear (the item at linearFound's position in (modelValue's linears's values)) in modelValue)'s role
+        if roleCode = bim column role:
+            return bim column category
+        if roleCode = bim beam role:
+            return bim beam category
+        if roleCode = bim pile role:
+            return bim pile category
+        return bim other category
+
+# The type of element `elementId`: the id of its wall, plate, linear or
+# opening type, or the refused id.
+local function the bim filter type of element {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        set wallFound to the bim wall index of elementId in modelValue
+        if wallFound's valid:
+            return (the item at wallFound's position in (modelValue's walls's values))'s typeId
+        set slabFound to the bim slab index of elementId in modelValue
+        if slabFound's valid:
+            return (the item at slabFound's position in (modelValue's slabs's values))'s typeId
+        set linearFound to the bim linear index of elementId in modelValue
+        if linearFound's valid:
+            return (the item at linearFound's position in (modelValue's linears's values))'s typeId
+        set openingFound to the bim opening index of elementId in modelValue
+        if openingFound's valid:
+            return (the item at openingFound's position in (modelValue's openings's values))'s typeId
+        return the bim refused id
+
+# The value of property `propertyText` ("Set.Name", or "Name" in any set) of
+# `ownerId`; empty when it has none.
+local function the bim filter property {a string:propertyText} of {a 64 bit integer:ownerId} in {bim model record:modelValue}:
+    execute:
+        set dot to the index of "." in propertyText
+        set setName to the string form of ""
+        set propertyName to propertyText
+        if dot > 0:
+            set setName to the substring of propertyText from 0 spanning dot bytes
+            set propertyName to the substring of propertyText from (dot + 1) spanning (((the length of propertyText) - dot) - 1) bytes
+        loop cursor from 0 to the length of (modelValue's properties's values):
+            set entry to the item at cursor in (modelValue's properties's values)
+            if (entry's elementId = ownerId) and (entry's name = propertyName):
+                if (dot <= 0) or (entry's setName = setName):
+                    return entry's value
+        return the string form of ""
+
+# What condition field `fieldCode` reads of element `elementId` of category
+# `categoryCode`: one text, or for a material each layer's. The caller
+# frees the list.
+function the bim filter values of field {integer:fieldCode} reading {a string:propertyText} for element {a 64 bit integer:elementId} of category {integer:categoryCode} in {bim model record:modelValue}:
+    execute:
+        set found to an empty list of a string
+        set typeId to the bim filter type of element elementId in modelValue
+        if fieldCode = bim filter type name field:
+            set planarFound to the bim wall type index of typeId in modelValue
+            set linearFound to the bim linear index of elementId in modelValue
+            set openingTypeFound to the bim opening type index of typeId in modelValue
+            if linearFound's valid:
+                append (the bim type of linear (the item at linearFound's position in (modelValue's linears's values)) in modelValue)'s name to found
+            else if planarFound's valid:
+                append (the item at planarFound's position in (modelValue's wallTypes's values))'s name to found
+            else if openingTypeFound's valid:
+                append (the item at openingTypeFound's position in (modelValue's openingTypes's values))'s name to found
+            return found
+        if fieldCode = bim filter ifc class field:
+            append (the bim ifc class of category categoryCode) to found
+            return found
+        if fieldCode = bim filter material field:
+            set slabFound to the bim slab index of elementId in modelValue
+            set linearFound to the bim linear index of elementId in modelValue
+            set planarFound to the bim wall type index of typeId in modelValue
+            if slabFound's valid:
+                append (the bim material of plate (the item at slabFound's position in (modelValue's slabs's values)) in modelValue) to found
+            else if linearFound's valid:
+                append (the bim type of linear (the item at linearFound's position in (modelValue's linears's values)) in modelValue)'s material to found
+            else if planarFound's valid:
+                set layerList to (the item at planarFound's position in (modelValue's wallTypes's values))'s layers's values
+                loop layerCursor from 0 to the length of layerList:
+                    append (the item at layerCursor in layerList)'s material to found
+            return found
+        if fieldCode = bim filter load bearing field:
+            set carries to bim element elementId bears load in modelValue
+            if (categoryCode = bim column category) or ((categoryCode = bim beam category) or (categoryCode = bim pile category)):
+                set carries to true
+            if carries:
+                append (the string form of "Yes") to found
+            else:
+                append (the string form of "No") to found
+            return found
+        if fieldCode = bim filter phase field:
+            set phaseOf to the bim phasing of element elementId in modelValue
+            set phaseName to the string form of ""
+            loop phaseCursor from 0 to the length of (modelValue's phases's values):
+                set phaseValue to the item at phaseCursor in (modelValue's phases's values)
+                if (phaseValue's id = phaseOf's createdId) or ((phaseOf's createdId = the bim refused id) and (phaseCursor = ((the length of (modelValue's phases's values)) - 1))):
+                    set phaseName to phaseValue's name
+            append phaseName to found
+            return found
+        if fieldCode = bim filter storey field:
+            set levelFound to the bim level index of (the bim level of element elementId in modelValue) in modelValue
+            if levelFound's valid:
+                append (the item at levelFound's position in (modelValue's levels's values))'s name to found
+            else:
+                append (the string form of "") to found
+            return found
+        set own to the bim filter property propertyText of elementId in modelValue
+        if ((the length of own) = 0) and (typeId != the bim refused id):
+            set own to the bim filter property propertyText of typeId in modelValue
+        append own to found
+        return found
+
+# Whether `seen` compares with `wanted` as `operatorCode` says: text in
+# either case; greater and less as numbers when both read as numbers, else
+# as text.
+local function bim filter text {a string:seen} compares {integer:operatorCode} with {a string:wanted}:
+    execute:
+        set seenLower to the lowercase form of (seen trimmed)
+        set wantedLower to the lowercase form of (wanted trimmed)
+        if operatorCode = bim filter equals:
+            return seenLower = wantedLower
+        if operatorCode = bim filter differs:
+            return seenLower != wantedLower
+        if operatorCode = bim filter contains:
+            return seenLower contains wantedLower
+        set seenNumber to the bim filter reading of seen
+        set wantedNumber to the bim filter reading of wanted
+        if (seenNumber's x > 0.5) and (wantedNumber's x > 0.5):
+            if operatorCode = bim filter greater:
+                return seenNumber's y > wantedNumber's y
+            return seenNumber's y < wantedNumber's y
+        if (the length of seenLower) = 0:
+            return false
+        if operatorCode = bim filter greater:
+            return (the bim filter order of seenLower against wantedLower) > 0
+        return (the bim filter order of seenLower against wantedLower) < 0
+
+# The order of two texts by their bytes: below 0, 0 or above 0.
+local function the bim filter order of {a string:first} against {a string:second}:
+    execute:
+        set shorter to the minimum of (the length of first) and (the length of second)
+        loop cursor from 0 to shorter:
+            set firstByte to ((the character at cursor in first) as an integer) bitwise and 255
+            set secondByte to ((the character at cursor in second) as an integer) bitwise and 255
+            if firstByte != secondByte:
+                return firstByte - secondByte
+        return (the length of first) - (the length of second)
+
+# Whether element `elementId` of category `categoryCode` meets `condition`:
+# any of the values its field reads compares (for "does not equal": none
+# equals).
+function bim filter condition {bim filter condition record:tested} holds for element {a 64 bit integer:elementId} of category {integer:categoryCode} in {bim model record:modelValue}:
+    execute:
+        set seenValues to the bim filter values of field tested's field reading tested's property for element elementId of category categoryCode in modelValue
+        set meets to false
+        if tested's operator = bim filter differs:
+            set meets to true
+        loop cursor from 0 to the length of seenValues:
+            set seenText to the item at cursor in seenValues
+            if tested's operator = bim filter differs:
+                if (bim filter text seenText compares (bim filter equals) with tested's value):
+                    set meets to false
+            else if bim filter text seenText compares tested's operator with tested's value:
+                set meets to true
+        free seenValues
+        return meets
+
+# Whether `filterValue` takes element `elementId` of category
+# `categoryCode`: one of its categories (any when it names none), and all
+# its conditions met, or any of them.
+function bim view filter {bim view filter record:filterValue} takes element {a 64 bit integer:elementId} of category {integer:categoryCode} in {bim model record:modelValue}:
+    execute:
+        if (the length of (filterValue's categories's values)) > 0:
+            set listed to false
+            loop cursor from 0 to the length of (filterValue's categories's values):
+                if (the item at cursor in (filterValue's categories's values)) = categoryCode:
+                    set listed to true
+            if listed = false:
+                return false
+        set conditionCount to the length of (filterValue's conditions's values)
+        if conditionCount = 0:
+            return true
+        loop cursor from 0 to conditionCount:
+            set met to bim filter condition (the item at cursor in (filterValue's conditions's values)) holds for element elementId of category categoryCode in modelValue
+            if met and (filterValue's matchAll = false):
+                return true
+            if (met = false) and filterValue's matchAll:
+                return false
+        return filterValue's matchAll
+
+# `node` (how element `elementId` of category `categoryCode` is drawn by
+# its category) as the first filter of `viewRules` that takes it draws it:
+# hidden when the filter hides it, halftone when it says so, and each
+# override it sets in place of the node's.
+function the bim node {bim category node record:categoryNode} filtered for element {a 64 bit integer:elementId} of category {integer:categoryCode} by {bim view rules record:viewRules} in {bim model record:modelValue}:
+    execute:
+        set drawn to categoryNode
+        loop cursor from 0 to the length of (viewRules's filters's values):
+            set applied to the item at cursor in (viewRules's filters's values)
+            if bim view filter applied's definition takes element elementId of category categoryCode in modelValue:
+                set drawn's visible to categoryNode's visible and applied's visible
+                set drawn's halftone to categoryNode's halftone or applied's halftone
+                if applied's projectionColour >= (0 as a 64 bit integer):
+                    set drawn's projectionColour to applied's projectionColour
+                if applied's projectionWeight >= (0 as a 64 bit integer):
+                    set drawn's projectionWeight to applied's projectionWeight
+                if applied's cutColour >= (0 as a 64 bit integer):
+                    set drawn's cutColour to applied's cutColour
+                if applied's cutWeight >= (0 as a 64 bit integer):
+                    set drawn's cutWeight to applied's cutWeight
+                set drawn's linePattern to applied's linePattern
+                set drawn's fillColour to applied's fillColour
+                set drawn's fillPattern to applied's fillPattern
+                set drawn's transparency to applied's transparency
+                return drawn
+        return drawn
+
+# How the view filters of `viewRules` alone draw element `elementId`: as
+# the drawing's own look unless one takes it (the 3D view, whose categories
+# its own rules show and fade).
+function the bim filter look of element {a 64 bit integer:elementId} by {bim view rules record:viewRules} in {bim model record:modelValue}:
+    execute:
+        set none to (-1) as a 64 bit integer
+        set plainLook to @intrinsic("construct", a bim category node record, -1, true, false, none, none, none, none, -1, none, -1, -1)
+        if (the length of (viewRules's filters's values)) = 0:
+            return plainLook
+        set categoryCode to the bim filter category of element elementId in modelValue
+        if categoryCode < 0:
+            return plainLook
+        return the bim node plainLook filtered for element elementId of category categoryCode by viewRules in modelValue
+
+# Whether a node draws as the drawing's own lines and fills would: no
+# override of colour, weight, pattern or fill.
+function bim node {bim category node record:lookNode} keeps its own look:
+    execute:
+        set none to (-1) as a 64 bit integer
+        set ownLines to ((lookNode's projectionColour = none) and (lookNode's projectionWeight = none)) and ((lookNode's cutColour = none) and (lookNode's cutWeight = none))
+        return (ownLines and (lookNode's linePattern < 0)) and ((lookNode's fillColour = none) and (lookNode's fillPattern < 0))
+
+# ---------------------------------------------------------------- storage
+
+function the bim view filter set of {integer:filterNumber}:
+    execute:
+        return (the string form of "View filter ") + (the string form of filterNumber)
+
+function the bim filter uses set:
+    execute:
+        return the string form of "View filters"
+
+# The ordinal as a property name sorts: "C0007".
+local function the bim filter item name {a string:prefix} {integer:ordinal}:
+    execute:
+        set digits to the string form of ordinal
+        loop while (the length of digits) < 4:
+            set digits to (the string form of "0") + digits
+        return prefix + digits
+
+# The whole number `digitsText` writes ("-12"), `fallback` for anything else.
+function the bim filter whole of {a string:digitsText} failing {integer:fallback}:
+    execute:
+        set total to 0
+        set negative to false
+        if (the length of digitsText) = 0:
+            return fallback
+        loop cursor from 0 to the length of digitsText:
+            set symbol to ((the character at cursor in digitsText) as an integer) bitwise and 255
+            if (symbol = 45) and (cursor = 0):
+                set negative to true
+            else if (symbol >= 48) and (symbol <= 57):
+                set total to (total * 10) + (symbol - 48)
+            else:
+                return fallback
+        if negative:
+            return 0 - total
+        return total
+
+# The built-in filters (1 and 2): load-bearing walls, floors, columns and
+# beams, and the walls and floors that bear no load.
+function the bim built in view filter {integer:filterNumber}:
+    execute:
+        if filterNumber = 1:
+            set carrying to a bim view filter numbered 1 named (the string form of "Load-bearing")
+            append bim wall category to (carrying's categories's values)
+            append bim slab category to (carrying's categories's values)
+            append bim column category to (carrying's categories's values)
+            append bim beam category to (carrying's categories's values)
+            append (a bim filter condition on (bim filter load bearing field) (bim filter equals) (the string form of "Yes") reading (the string form of "")) to (carrying's conditions's values)
+            return carrying
+        if filterNumber = 2:
+            set resting to a bim view filter numbered 2 named (the string form of "Not load-bearing")
+            append bim wall category to (resting's categories's values)
+            append bim slab category to (resting's categories's values)
+            append (a bim filter condition on (bim filter load bearing field) (bim filter equals) (the string form of "No") reading (the string form of "")) to (resting's conditions's values)
+            return resting
+        return a bim view filter numbered 0 named (the string form of "")
+
+function the bim built in view filter count:
+    replacement:
+        2
+
+# The numbers of the filters `modelValue` has, the built-in ones first, in
+# the order they were made. The caller frees the list.
+function the bim view filter numbers of {bim model record:modelValue}:
+    execute:
+        set numberList to an empty list of an integer
+        loop builtIn from 1 to ((the bim built in view filter count) + 1):
+            append builtIn to numberList
+        set prefix to the string form of "View filter "
+        set nameText to the string form of "Name"
+        loop cursor from 0 to the length of (modelValue's properties's values):
+            set entry to the item at cursor in (modelValue's properties's values)
+            if (entry's elementId = (0 as a 64 bit integer)) and (entry's name = nameText):
+                if ((the length of entry's setName) > (the length of prefix)) and (entry's setName has prefix at offset 0):
+                    set held to the bim filter whole of (the substring of entry's setName from (the length of prefix) spanning ((the length of entry's setName) - (the length of prefix)) bytes) failing 0
+                    if held > (the bim built in view filter count):
+                        append held to numberList
+        return numberList
+
+# Filter `filterNumber` of `modelValue`: as stored, else built in; number 0
+# and no name when there is none.
+function the bim view filter {integer:filterNumber} of {bim model record:modelValue}:
+    execute:
+        set wantedSet to the bim view filter set of filterNumber
+        set made to a bim view filter numbered filterNumber named (the string form of "")
+        set stored to false
+        loop cursor from 0 to the length of (modelValue's properties's values):
+            set entry to the item at cursor in (modelValue's properties's values)
+            if (entry's elementId = (0 as a 64 bit integer)) and (entry's setName = wantedSet):
+                set stored to true
+                if entry's name = (the string form of "Name"):
+                    set made's name to entry's value
+                else if entry's name = (the string form of "Categories"):
+                    set codes to entry's value split at ","
+                    loop codeCursor from 0 to the length of codes:
+                        set code to the bim filter whole of (the item at codeCursor in codes) failing -1
+                        if (code >= 0) and (code < the bim category count):
+                            append code to (made's categories's values)
+                    free codes
+                else if entry's name = (the string form of "Match"):
+                    set made's matchAll to entry's value != (the string form of "any")
+                else:
+                    set pieces to entry's value split at "|"
+                    if (the length of pieces) >= 4:
+                        set rest to the item at 3 in pieces
+                        loop pieceCursor from 4 to the length of pieces:
+                            set rest to (rest + (the string form of "|")) + (the item at pieceCursor in pieces)
+                        append (a bim filter condition on (the bim filter whole of (the item at 0 in pieces) failing 0) (the bim filter whole of (the item at 1 in pieces) failing 0) rest reading (the item at 2 in pieces)) to (made's conditions's values)
+                    free pieces
+        if stored:
+            return made
+        return the bim built in view filter filterNumber
+
+# `written` without the bars that separate a stored item's fields.
+local function the bim filter field text of {a string:written}:
+    execute:
+        if (the index of "|" in written) < 0:
+            return written
+        set pieces to written split at "|"
+        set cleaned to pieces joined with "/"
+        free pieces
+        return cleaned
+
+# The entries of set `wantedSet` of `ownerId` replaced by `fresh`, where the
+# set stood among the properties (or at their end).
+local function replace bim filter set {a string:wantedSet} of {a 64 bit integer:ownerId} with {a pointer to a list:fresh} in {a pointer to a bim model record:target}:
+    execute:
+        set firstPlace to -1
+        set cursor to (the length of (target's properties's values)) - 1
+        loop while cursor >= 0:
+            set entry to the item at cursor in (target's properties's values)
+            if (entry's elementId = ownerId) and (entry's setName = wantedSet):
+                remove item cursor from (target's properties's values)
+                set firstPlace to cursor
+            set cursor to cursor - 1
+        loop freshCursor from 0 to the length of fresh:
+            if firstPlace < 0:
+                append (the item at freshCursor in fresh) to (target's properties's values)
+            else:
+                insert (the item at freshCursor in fresh) into (target's properties's values) at index (firstPlace + freshCursor)
+        note bim change of ownerId in target
+
+# `kept` stored as filter `kept's number`, in place of what was stored
+# under that number.
+function keep bim view filter {bim view filter record:kept} in {a pointer to a bim model record:target}:
+    execute:
+        if kept's number <= 0:
+            return nothing
+        set wantedSet to the bim view filter set of kept's number
+        set projectId to 0 as a 64 bit integer
+        set labelType to the string form of "IFCLABEL"
+        set fresh to an empty list of a bim pset entry record
+        append (@intrinsic("construct", a bim pset entry record, projectId, wantedSet, the string form of "Name", labelType, kept's name)) to fresh
+        set codeTexts to an empty list of a string
+        loop cursor from 0 to the length of (kept's categories's values):
+            append (the string form of (the item at cursor in (kept's categories's values))) to codeTexts
+        append (@intrinsic("construct", a bim pset entry record, projectId, wantedSet, the string form of "Categories", labelType, codeTexts joined with ",")) to fresh
+        free codeTexts
+        set matchText to the string form of "all"
+        if kept's matchAll = false:
+            set matchText to the string form of "any"
+        append (@intrinsic("construct", a bim pset entry record, projectId, wantedSet, the string form of "Match", labelType, matchText)) to fresh
+        set bar to the string form of "|"
+        loop cursor from 0 to the length of (kept's conditions's values):
+            set condition to the item at cursor in (kept's conditions's values)
+            set packed to (((the string form of condition's field) + bar) + ((the string form of condition's operator) + bar)) + (((the bim filter field text of condition's property) + bar) + condition's value)
+            append (@intrinsic("construct", a bim pset entry record, projectId, wantedSet, the bim filter item name (the string form of "C") (cursor + 1), labelType, packed)) to fresh
+        replace bim filter set wantedSet of projectId with fresh in target
+        free fresh
+
+# A new filter named `title` with no category and no condition; its number.
+function add bim view filter named {a string:title} to {a pointer to a bim model record:target}:
+    execute:
+        set highest to the bim built in view filter count
+        set numberList to the bim view filter numbers of (@intrinsic("dereference", target))
+        loop cursor from 0 to the length of numberList:
+            set highest to the maximum of highest and (the item at cursor in numberList)
+        free numberList
+        keep bim view filter (a bim view filter numbered (highest + 1) named title) in target
+        return highest + 1
+
+# A use as its property holds it.
+local function the bim filter use text of {bim filter use record:written}:
+    execute:
+        set bar to the string form of "|"
+        set visibleText to the string form of "0"
+        if written's visible:
+            set visibleText to the string form of "1"
+        set halftoneText to the string form of "0"
+        if written's halftone:
+            set halftoneText to the string form of "1"
+        set packed to (((the string form of written's definition's number) + bar) + (visibleText + bar)) + (halftoneText + bar)
+        set packed to packed + ((((the string form of written's projectionColour) + bar) + ((the string form of written's projectionWeight) + bar)) + (((the string form of written's cutColour) + bar) + ((the string form of written's cutWeight) + bar)))
+        set packed to packed + ((((the string form of written's linePattern) + bar) + ((the string form of written's fillColour) + bar)) + (((the string form of written's fillPattern) + bar) + (the string form of written's transparency)))
+        return packed
+
+# The filters `ownerId` (a drawing type or a view) itself applies, in
+# order, each with its filter as `modelValue` defines it; a use of a filter
+# the model lacks is left out.
+function the bim filter uses of owner {a 64 bit integer:ownerId} in {bim model record:modelValue}:
+    execute:
+        set ownerUses to a cad topology list of a bim filter use record
+        set wantedSet to the bim filter uses set
+        loop cursor from 0 to the length of (modelValue's properties's values):
+            set entry to the item at cursor in (modelValue's properties's values)
+            if (entry's elementId = ownerId) and (entry's setName = wantedSet):
+                set pieces to entry's value split at "|"
+                if (the length of pieces) >= 11:
+                    set definition to the bim view filter (the bim filter whole of (the item at 0 in pieces) failing 0) of modelValue
+                    if definition's number > 0:
+                        set made to a bim filter use of definition
+                        set made's visible to (the item at 1 in pieces) != (the string form of "0")
+                        set made's halftone to (the item at 2 in pieces) = (the string form of "1")
+                        set made's projectionColour to (the bim filter whole of (the item at 3 in pieces) failing -1) as a 64 bit integer
+                        set made's projectionWeight to (the bim filter whole of (the item at 4 in pieces) failing -1) as a 64 bit integer
+                        set made's cutColour to (the bim filter whole of (the item at 5 in pieces) failing -1) as a 64 bit integer
+                        set made's cutWeight to (the bim filter whole of (the item at 6 in pieces) failing -1) as a 64 bit integer
+                        set made's linePattern to the bim filter whole of (the item at 7 in pieces) failing -1
+                        set made's fillColour to (the bim filter whole of (the item at 8 in pieces) failing -1) as a 64 bit integer
+                        set made's fillPattern to the bim filter whole of (the item at 9 in pieces) failing -1
+                        set made's transparency to the bim filter whole of (the item at 10 in pieces) failing -1
+                        append made to (ownerUses's values)
+                free pieces
+        return ownerUses
+
+# The filters `ownerId` draws by: its own, or for a drawing type that
+# applies none the nearest parent's that applies some (as its other rules
+# inherit).
+function the bim filter uses along owner {a 64 bit integer:ownerId} in {bim model record:modelValue}:
+    execute:
+        set chain to the bim rule chain of ownerId in modelValue
+        loop level from 0 to the length of (chain's values):
+            set ownUses to the bim filter uses of owner (the item at level in (chain's values)) in modelValue
+            if (the length of (ownUses's values)) > 0:
+                return ownUses
+        return a cad topology list of a bim filter use record
+
+# `uses` stored as what `ownerId` itself applies, in their order.
+function keep bim filter uses {the type of (a cad topology list of a bim filter use record):appliedList} of owner {a 64 bit integer:ownerId} in {a pointer to a bim model record:target}:
+    execute:
+        set fresh to an empty list of a bim pset entry record
+        set wantedSet to the bim filter uses set
+        loop cursor from 0 to the length of (appliedList's values):
+            append (@intrinsic("construct", a bim pset entry record, ownerId, wantedSet, the bim filter item name (the string form of "F") (cursor + 1), the string form of "IFCLABEL", the bim filter use text of (the item at cursor in (appliedList's values)))) to fresh
+        replace bim filter set wantedSet of ownerId with fresh in target
+        free fresh
+
+# Removes filter `filterNumber` from the model and from every owner that
+# applies it; a built-in filter is put back as built in.
+function remove bim view filter {integer:filterNumber} in {a pointer to a bim model record:target}:
+    execute:
+        set none to an empty list of a bim pset entry record
+        replace bim filter set (the bim view filter set of filterNumber) of (0 as a 64 bit integer) with none in target
+        free none
+        set owners to an empty list of a 64 bit integer
+        loop cursor from 0 to the length of (target's properties's values):
+            set entry to the item at cursor in (target's properties's values)
+            if entry's setName = (the bim filter uses set):
+                set listedOwner to false
+                loop ownerCursor from 0 to the length of owners:
+                    if (the item at ownerCursor in owners) = entry's elementId:
+                        set listedOwner to true
+                if listedOwner = false:
+                    append entry's elementId to owners
+        loop ownerCursor from 0 to the length of owners:
+            set ownerId to the item at ownerCursor in owners
+            set ownUses to the bim filter uses of owner ownerId in (@intrinsic("dereference", target))
+            set kept to a cad topology list of a bim filter use record
+            loop useCursor from 0 to the length of (ownUses's values):
+                if (the item at useCursor in (ownUses's values))'s definition's number != filterNumber:
+                    append (the item at useCursor in (ownUses's values)) to (kept's values)
+            keep bim filter uses kept of owner ownerId in target
+        free owners
+
+# The filters of `viewRules` as text, for the keys of cached drawings.
+function the bim filter text of {bim view rules record:viewRules}:
+    execute:
+        set written to the string form of ""
+        loop cursor from 0 to the length of (viewRules's filters's values):
+            set applied to the item at cursor in (viewRules's filters's values)
+            set written to ((written + (the string form of " f")) + (the bim filter use text of applied)) + (the string form of ":")
+            set written to (written + (the string form of (the length of (applied's definition's conditions's values)))) + applied's definition's name
+        return written
+
+# The default look of the built-in filters, as "Load-bearing vs the rest"
+# applies them: load-bearing elements dark and heavy (black, cut lines
+# 0.50 mm, projection lines 0.35 mm), the walls and floors that bear no
+# load in halftone.
+function the bim load bearing uses of {bim model record:modelValue}:
+    execute:
+        set defaults to a cad topology list of a bim filter use record
+        set carryingUse to a bim filter use of (the bim view filter 1 of modelValue)
+        set carryingUse's cutColour to the bim pen colour 0, 0 and 0
+        set carryingUse's cutWeight to 50 as a 64 bit integer
+        set carryingUse's projectionColour to the bim pen colour 0, 0 and 0
+        set carryingUse's projectionWeight to 35 as a 64 bit integer
+        append carryingUse to (defaults's values)
+        set restingUse to a bim filter use of (the bim view filter 2 of modelValue)
+        set restingUse's halftone to true
+        append restingUse to (defaults's values)
+        return defaults
