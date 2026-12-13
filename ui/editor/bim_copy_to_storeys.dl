@@ -1,0 +1,421 @@
+# SPDX-License-Identifier: MPL-2.0
+# Copy to storeys, as Revit's Paste Aligned to Selected Levels and Lapin's
+# copy to storeys: the selection copied onto the storeys ticked in a menu
+# (Modify tab, and the right-click menu of a selection; the menu's rows are
+# `bim_ui.dl`'s storeys chooser), as one edit.
+#
+# - Relative (the default): each copy keeps its offset from its storey's
+#   level, so it stands on the chosen storey as the original stands on
+#   its own; a wall's or column's top held at a level is held at the level
+#   as many storeys up from the copy's (let go when there is none).
+#   Absolute: each copy keeps its height, so a wall's base offset, a
+#   floor's top and a linear element's ends shift by the difference of the
+#   two levels; tops held at a level stay held at that same level.
+# - A wall's openings come along (`copy bim editor selection changed by`);
+#   a pad footing copied with its column follows the column's copy.
+# - An element that would land where one of its kind and type stands on
+#   that storey already is passed over, and counted in the message.
+# - Walls, floors and roofs, linear elements, building systems, sketches,
+#   masses and component instances are copied; grids, levels, openings on
+#   their own, spaces and annotations are not.
+import ui/editor/bim_editor_core.dl
+
+# The commands of the storeys menu: Copy, all storeys ticked or none,
+# relative or absolute, and a storey's tick (the base plus the storey's
+# place from the lowest, `the bim underlay storeys of`).
+function bim copy to storeys command:
+    replacement:
+        2904
+
+function bim copy all storeys command:
+    replacement:
+        2905
+
+function bim copy relative command:
+    replacement:
+        2906
+
+function bim copy absolute command:
+    replacement:
+        2907
+
+function bim copy storey tick command:
+    replacement:
+        2910
+
+function bim copy storey tick limit:
+    replacement:
+        89
+
+# Whether a menu row of `code` leaves the menu open: the ticks and the
+# choice of relative or absolute, so that several can be set before Copy.
+function bim copy storeys command {integer:code} keeps its menu open:
+    execute:
+        if ((code = bim copy all storeys command) or (code = bim copy relative command)) or (code = bim copy absolute command):
+            return true
+        return (code >= bim copy storey tick command) and (code < ((bim copy storey tick command) + (bim copy storey tick limit)))
+
+# Whether storey `levelId` is ticked in the menu.
+function bim storey {a 64 bit integer:levelId} is ticked for copying in {bim editor record:editor}:
+    execute:
+        loop tickCursor from 0 to the length of (editor's copyStoreys's values):
+            if (the item at tickCursor in (editor's copyStoreys's values)) = levelId:
+                return true
+        return false
+
+# The storey a copy of an element of `sourceLevel` keeps its top held at,
+# for a top held at `topLevel`: as many storeys up from `targetLevel` as
+# `topLevel` is from `sourceLevel`; the refused id when there is none.
+function the bim storey matching {a 64 bit integer:topLevel} over {a 64 bit integer:sourceLevel} counted from {a 64 bit integer:targetLevel} in {bim model record:modelValue}:
+    execute:
+        set ordered to the bim underlay storeys of modelValue
+        set targetPlace to -1
+        set topPlace to -1
+        set sourcePlace to -1
+        loop orderCursor from 0 to the length of (ordered's values):
+            set orderedId to the item at orderCursor in (ordered's values)
+            if orderedId = targetLevel:
+                set targetPlace to orderCursor
+            if orderedId = topLevel:
+                set topPlace to orderCursor
+            if orderedId = sourceLevel:
+                set sourcePlace to orderCursor
+        if ((targetPlace < 0) or (topPlace < 0)) or (sourcePlace < 0):
+            return the bim refused id
+        set wantedPlace to targetPlace + (topPlace - sourcePlace)
+        if (wantedPlace < 0) or (wantedPlace >= (the length of (ordered's values))):
+            return the bim refused id
+        return the item at wantedPlace in (ordered's values)
+
+local function the bim storey elevation of {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        set found to the bim level index of levelId in modelValue
+        if found's valid = false:
+            return 0.0
+        return (the item at found's position in (modelValue's levels's values))'s elevation
+
+# The storey element `elementId` stands on, for the kinds Copy to storeys
+# copies; the refused id for any other.
+function the bim copied storey of {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        set wallFound to the bim wall index of elementId in modelValue
+        if wallFound's valid:
+            return (the item at wallFound's position in (modelValue's walls's values))'s levelId
+        set slabFound to the bim slab index of elementId in modelValue
+        if slabFound's valid:
+            return (the item at slabFound's position in (modelValue's slabs's values))'s levelId
+        set linearFound to the bim linear index of elementId in modelValue
+        if linearFound's valid:
+            return (the item at linearFound's position in (modelValue's linears's values))'s levelId
+        set curtainFound to the bim curtain index of elementId in modelValue
+        if curtainFound's valid:
+            return (the item at curtainFound's position in (modelValue's curtains's values))'s levelId
+        set sketchFound to the bim sketch index of elementId in modelValue
+        if sketchFound's valid:
+            return (the item at sketchFound's position in (modelValue's sketches's values))'s levelId
+        set meshFound to the bim mesh index of elementId in modelValue
+        if meshFound's valid:
+            return (the item at meshFound's position in (modelValue's meshes's values))'s levelId
+        set instanceFound to the bim instance index of elementId in modelValue
+        if instanceFound's valid:
+            return (the item at instanceFound's position in (modelValue's instances's values))'s levelId
+        return the bim refused id
+
+local function bim points {cad vector2:first} and {cad vector2:second} meet:
+    execute:
+        return (the cad distance from first to second) < 0.001
+
+local function bim ends {cad vector2:firstStart} till {cad vector2:firstFinish} meet {cad vector2:secondStart} until {cad vector2:secondFinish}:
+    execute:
+        set sameWay to (bim points firstStart and secondStart meet) and (bim points firstFinish and secondFinish meet)
+        set otherWay to (bim points firstStart and secondFinish meet) and (bim points firstFinish and secondStart meet)
+        return sameWay or otherWay
+
+# Whether every corner of `firstRing` has one of `secondRing` on it, the
+# two as many.
+local function bim corners {a pointer to a list:firstRing} meet {a pointer to a list:secondRing}:
+    execute:
+        if (the length of firstRing) != (the length of secondRing):
+            return false
+        set allMet to true
+        loop firstCursor from 0 to the length of firstRing:
+            set cornerMet to false
+            loop secondCursor from 0 to the length of secondRing:
+                if bim points (the item at firstCursor in firstRing) and (the item at secondCursor in secondRing) meet:
+                    set cornerMet to true
+            if cornerMet = false:
+                set allMet to false
+        return allMet
+
+# Whether a copy of element `elementId` on storey `levelId` would land
+# where one of its kind and type stands there already (in plan, within a
+# millimetre).
+function bim element {a 64 bit integer:elementId} has a twin on storey {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        set wallFound to the bim wall index of elementId in modelValue
+        if wallFound's valid:
+            set sourceWall to the item at wallFound's position in (modelValue's walls's values)
+            loop wallCursor from 0 to the length of (modelValue's walls's values):
+                set otherWall to the item at wallCursor in (modelValue's walls's values)
+                if (otherWall's levelId = levelId) and (otherWall's typeId = sourceWall's typeId):
+                    if bim ends sourceWall's start till sourceWall's finish meet otherWall's start until otherWall's finish:
+                        return true
+            return false
+        set slabFound to the bim slab index of elementId in modelValue
+        if slabFound's valid:
+            set sourceSlab to the item at slabFound's position in (modelValue's slabs's values)
+            loop slabCursor from 0 to the length of (modelValue's slabs's values):
+                set otherSlab to the item at slabCursor in (modelValue's slabs's values)
+                if (otherSlab's levelId = levelId) and (otherSlab's typeId = sourceSlab's typeId):
+                    if bim corners (sourceSlab's outline's values) meet (otherSlab's outline's values):
+                        return true
+            return false
+        set linearFound to the bim linear index of elementId in modelValue
+        if linearFound's valid:
+            set sourceLinear to the item at linearFound's position in (modelValue's linears's values)
+            set sourceFoot to a cad vector2 with x sourceLinear's start's x and y sourceLinear's start's y
+            set sourceHead to a cad vector2 with x sourceLinear's finish's x and y sourceLinear's finish's y
+            loop linearCursor from 0 to the length of (modelValue's linears's values):
+                set otherLinear to the item at linearCursor in (modelValue's linears's values)
+                if (otherLinear's levelId = levelId) and (otherLinear's typeId = sourceLinear's typeId):
+                    set otherFoot to a cad vector2 with x otherLinear's start's x and y otherLinear's start's y
+                    set otherHead to a cad vector2 with x otherLinear's finish's x and y otherLinear's finish's y
+                    if bim ends sourceFoot till sourceHead meet otherFoot until otherHead:
+                        return true
+            return false
+        set curtainFound to the bim curtain index of elementId in modelValue
+        if curtainFound's valid:
+            set sourceSystem to the item at curtainFound's position in (modelValue's curtains's values)
+            loop systemCursor from 0 to the length of (modelValue's curtains's values):
+                set otherSystem to the item at systemCursor in (modelValue's curtains's values)
+                if otherSystem's levelId = levelId:
+                    if bim ends sourceSystem's start till sourceSystem's finish meet otherSystem's start until otherSystem's finish:
+                        return true
+            return false
+        set sketchFound to the bim sketch index of elementId in modelValue
+        if sketchFound's valid:
+            set sourceSketch to the item at sketchFound's position in (modelValue's sketches's values)
+            loop sketchCursor from 0 to the length of (modelValue's sketches's values):
+                set otherSketch to the item at sketchCursor in (modelValue's sketches's values)
+                if ((otherSketch's levelId = levelId) and (otherSketch's kind = sourceSketch's kind)) and (otherSketch's content = sourceSketch's content):
+                    if bim corners (sourceSketch's points's values) meet (otherSketch's points's values):
+                        return true
+            return false
+        set instanceFound to the bim instance index of elementId in modelValue
+        if instanceFound's valid:
+            set sourceInstance to the item at instanceFound's position in (modelValue's instances's values)
+            loop instanceCursor from 0 to the length of (modelValue's instances's values):
+                set otherInstance to the item at instanceCursor in (modelValue's instances's values)
+                if ((otherInstance's levelId = levelId) and (otherInstance's componentId = sourceInstance's componentId)) and (bim points sourceInstance's origin and otherInstance's origin meet):
+                    return true
+            return false
+        return false
+
+# Element `copyId`, a copy of `sourceId` made on the original's storey,
+# moved onto storey `targetLevel`: relative, or with `keepHeight` at the
+# original's height.
+function move bim copy {a 64 bit integer:copyId} of {a 64 bit integer:sourceId} onto storey {a 64 bit integer:targetLevel} keeping height {boolean:keepHeight} in {a pointer to a bim model record:target}:
+    execute:
+        set sourceLevel to the bim copied storey of sourceId in (@intrinsic("dereference", target))
+        set lift to (the bim storey elevation of sourceLevel in (@intrinsic("dereference", target))) - (the bim storey elevation of targetLevel in (@intrinsic("dereference", target)))
+        if keepHeight = false:
+            set lift to 0.0
+        set wallFound to the bim wall index of copyId in (@intrinsic("dereference", target))
+        if wallFound's valid:
+            set movedWall to the item at wallFound's position in (target's walls's values)
+            set movedWall's levelId to targetLevel
+            if (movedWall's topLevelId != the bim refused id) and (keepHeight = false):
+                set movedWall's topLevelId to the bim storey matching movedWall's topLevelId over sourceLevel counted from targetLevel in (@intrinsic("dereference", target))
+            replace item at index wallFound's position in (target's walls's values) with movedWall
+            note bim change of copyId in target
+            if keepHeight:
+                set wallBase to movedWall's baseOffset + lift
+                set wallHeight to movedWall's height
+                ignore set bim wall copyId base to wallBase and height to wallHeight in target
+            return nothing
+        set slabFound to the bim slab index of copyId in (@intrinsic("dereference", target))
+        if slabFound's valid:
+            set movedSlab to the item at slabFound's position in (target's slabs's values)
+            set movedSlab's levelId to targetLevel
+            replace item at index slabFound's position in (target's slabs's values) with movedSlab
+            note bim change of copyId in target
+            if keepHeight:
+                set slabTop to movedSlab's top + lift
+                ignore set bim plate copyId top to slabTop pitch movedSlab's pitch heading movedSlab's heading in target
+            return nothing
+        set linearFound to the bim linear index of copyId in (@intrinsic("dereference", target))
+        if linearFound's valid:
+            set movedLinear to the item at linearFound's position in (target's linears's values)
+            set heldTop to the bim column top level of copyId in (@intrinsic("dereference", target))
+            set footHeight to (the minimum of movedLinear's start's z and movedLinear's finish's z) + lift
+            set headHeight to (the maximum of movedLinear's start's z and movedLinear's finish's z) + lift
+            if heldTop != the bim refused id:
+                # A column held at a level: placed again on the storey, its
+                # top held as far up as the original's (relative), or at
+                # the same level (absolute).
+                set copyTop to heldTop
+                if keepHeight = false:
+                    set copyTop to the bim storey matching heldTop over sourceLevel counted from targetLevel in (@intrinsic("dereference", target))
+                set topOffset to the bim column top offset of copyId in (@intrinsic("dereference", target))
+                ignore place bim column copyId on targetLevel base footHeight top copyTop offset topOffset height (headHeight - footHeight) in target
+                return nothing
+            set movedLinear's levelId to targetLevel
+            replace item at index linearFound's position in (target's linears's values) with movedLinear
+            note bim change of copyId in target
+            if keepHeight:
+                set liftedStart to a cad vector3 with x movedLinear's start's x, y movedLinear's start's y and z (movedLinear's start's z + lift)
+                set liftedFinish to a cad vector3 with x movedLinear's finish's x, y movedLinear's finish's y and z (movedLinear's finish's z + lift)
+                ignore move bim linear copyId to liftedStart and liftedFinish turned movedLinear's angle in target
+            return nothing
+        set curtainFound to the bim curtain index of copyId in (@intrinsic("dereference", target))
+        if curtainFound's valid:
+            set movedSystem to the item at curtainFound's position in (target's curtains's values)
+            set movedSystem's levelId to targetLevel
+            replace item at index curtainFound's position in (target's curtains's values) with movedSystem
+            note bim change of copyId in target
+            return nothing
+        set sketchFound to the bim sketch index of copyId in (@intrinsic("dereference", target))
+        if sketchFound's valid:
+            set movedSketch to the item at sketchFound's position in (target's sketches's values)
+            set movedSketch's levelId to targetLevel
+            replace item at index sketchFound's position in (target's sketches's values) with movedSketch
+            note bim change of copyId in target
+            return nothing
+        set meshFound to the bim mesh index of copyId in (@intrinsic("dereference", target))
+        if meshFound's valid:
+            set movedMesh to the item at meshFound's position in (target's meshes's values)
+            set movedMesh's levelId to targetLevel
+            replace item at index meshFound's position in (target's meshes's values) with movedMesh
+            note bim change of copyId in target
+            return nothing
+        set instanceFound to the bim instance index of copyId in (@intrinsic("dereference", target))
+        if instanceFound's valid:
+            set movedInstance to the item at instanceFound's position in (target's instances's values)
+            set movedInstance's levelId to targetLevel
+            replace item at index instanceFound's position in (target's instances's values) with movedInstance
+            note bim change of copyId in target
+
+# The copies on one storey of the pad footings among `sourceIds` whose
+# column was copied there too follow that column's copy (`copyIds` holds,
+# in the same order, the first id each copy took).
+local function link bim copied footings of {a pointer to a list:sourceIds} to {a pointer to a list:copyIds} in {a pointer to a bim model record:target}:
+    execute:
+        loop footingCursor from 0 to the length of sourceIds:
+            set footingLink to the bim setting (bim footing column setting) of (the item at footingCursor in sourceIds) in (@intrinsic("dereference", target))
+            if footingLink's found:
+                loop columnCursor from 0 to the length of sourceIds:
+                    if (the item at columnCursor in sourceIds) = footingLink's value:
+                        set bim setting (bim footing column setting) of (the item at footingCursor in copyIds) to (the item at columnCursor in copyIds) keeping true in target
+
+# The selection copied onto every storey ticked in the menu, as one edit;
+# the selection stays as it was.
+function copy bim editor selection to storeys in {a pointer to a bim editor record:editor}:
+    execute:
+        if (the length of (editor's copyStoreys's values)) = 0:
+            set editor's message to the string form of "Copy to storeys: tick the storeys to copy to first"
+            return nothing
+        set chosenIds to the bim selection members of (@intrinsic("dereference", editor))
+        set copiedIds to an empty list of a 64 bit integer
+        loop chosenCursor from 0 to the length of chosenIds:
+            set chosenId to the item at chosenCursor in chosenIds
+            if (the bim copied storey of chosenId in editor's documentValue's current) != the bim refused id:
+                append chosenId to copiedIds
+        if (the length of copiedIds) = 0:
+            free chosenIds
+            free copiedIds
+            set editor's message to the string form of "Copy to storeys: select walls, floors, columns, beams or other elements of a storey first"
+            return nothing
+        set storeyIds to an empty list of a 64 bit integer
+        loop storeyCursor from 0 to the length of (editor's copyStoreys's values):
+            if (the bim level index of (the item at storeyCursor in (editor's copyStoreys's values)) in editor's documentValue's current)'s valid:
+                append (the item at storeyCursor in (editor's copyStoreys's values)) to storeyIds
+        set keepHeight to editor's copyAbsolute
+        set madeCount to 0
+        set skippedCount to 0
+        set reachedCount to 0
+        set stay to the shift transform for bim copies
+        begin bim transaction in (the address of (editor's documentValue))
+        loop storeyCursor from 0 to the length of storeyIds:
+            set storeyId to the item at storeyCursor in storeyIds
+            set pairSources to an empty list of a 64 bit integer
+            set pairCopies to an empty list of a 64 bit integer
+            loop copiedCursor from 0 to the length of copiedIds:
+                set sourceId to the item at copiedCursor in copiedIds
+                set sourceLevel to the bim copied storey of sourceId in editor's documentValue's current
+                if sourceLevel != storeyId:
+                    if bim element sourceId has a twin on storey storeyId in editor's documentValue's current:
+                        set skippedCount to skippedCount + 1
+                    else:
+                        set firstId to editor's documentValue's current's nextId
+                        set alone to an empty list of a 64 bit integer
+                        append sourceId to alone
+                        select bim editor members alone together in editor
+                        free alone
+                        if (copy bim editor selection changed by stay committing false in editor) > 0:
+                            set madeCount to madeCount + 1
+                            append sourceId to pairSources
+                            append firstId to pairCopies
+                            set lastId to editor's documentValue's current's nextId
+                            set copyCursor to firstId
+                            loop while copyCursor < lastId:
+                                move bim copy copyCursor of sourceId onto storey storeyId keeping height keepHeight in (the address of (editor's documentValue's current))
+                                set copyCursor to copyCursor + (1 as a 64 bit integer)
+            if (the length of pairSources) > 0:
+                set reachedCount to reachedCount + 1
+            link bim copied footings of pairSources to pairCopies in (the address of (editor's documentValue's current))
+            free pairSources
+            free pairCopies
+        if madeCount = 0:
+            roll back bim transaction in (the address of (editor's documentValue))
+        else:
+            commit bim transaction in (the address of (editor's documentValue))
+        select bim editor members chosenIds together in editor
+        free chosenIds
+        free copiedIds
+        free storeyIds
+        set editor's message to ((((the string form of "Copied ") + (the string form of madeCount)) + (the string form of " elements to ")) + (the string form of reachedCount)) + (the string form of " storeys")
+        if skippedCount > 0:
+            set editor's message to ((editor's message + (the string form of "; ")) + (the string form of skippedCount)) + (the string form of " skipped: one stands there already")
+
+# The transform a copy in place takes: no shift.
+local function the shift transform for bim copies:
+    execute:
+        return the bim shift transform by (a cad vector2 with x 0.0 and y 0.0)
+
+# A command of the storeys menu: a storey ticked or unticked, all or none,
+# relative or absolute, or Copy. False for any other code.
+function take bim copy to storeys command {integer:code} in {a pointer to a bim editor record:editor}:
+    execute:
+        set ordered to the bim underlay storeys of editor's documentValue's current
+        if (code >= bim copy storey tick command) and (code < ((bim copy storey tick command) + (bim copy storey tick limit))):
+            set place to code - (bim copy storey tick command)
+            if place >= (the length of (ordered's values)):
+                return true
+            set tickedId to the item at place in (ordered's values)
+            set kept to a cad topology list of a 64 bit integer
+            set wasTicked to false
+            loop tickCursor from 0 to the length of (editor's copyStoreys's values):
+                if (the item at tickCursor in (editor's copyStoreys's values)) = tickedId:
+                    set wasTicked to true
+                else:
+                    append (the item at tickCursor in (editor's copyStoreys's values)) to (kept's values)
+            if wasTicked = false:
+                append tickedId to (kept's values)
+            set editor's copyStoreys to kept
+            set editor's message to (the string form of "Copy to storeys: ") + ((the string form of (the length of (kept's values))) + (the string form of " storeys ticked"))
+            return true
+        if code = bim copy all storeys command:
+            set everyOther to a cad topology list of a 64 bit integer
+            if (the length of (editor's copyStoreys's values)) = 0:
+                loop orderCursor from 0 to the length of (ordered's values):
+                    if (the item at orderCursor in (ordered's values)) != editor's levelId:
+                        append (the item at orderCursor in (ordered's values)) to (everyOther's values)
+            set editor's copyStoreys to everyOther
+            return true
+        if (code = bim copy relative command) or (code = bim copy absolute command):
+            set editor's copyAbsolute to code = bim copy absolute command
+            return true
+        if code = bim copy to storeys command:
+            copy bim editor selection to storeys in editor
+            return true
+        return false
