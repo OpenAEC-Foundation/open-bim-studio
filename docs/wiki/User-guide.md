@@ -22,8 +22,8 @@ The Discipline menu chooses which tabs the ribbon shows; the choice is remembere
 
 | Discipline | Tabs shown |
 |---|---|
-| Common 3D, Architectural, Civil | Home, Sketch, Modify, View, Model, Collaborate |
-| Structural | the above plus Concrete+Rebar, Structural Steel, Wood/Steel Framing, Fabrication, Structural |
+| Common 3D, Architectural, Civil | Home, Sketch, Modify, View, Model, Collaborate, IFC |
+| Structural | the above plus Concrete+Rebar, Structural Steel, Wood/Steel Framing, Fabrication, Structural (IFC stays last) |
 | MEP | the above common tabs plus MEP |
 
 | Tab | Groups (buttons) |
@@ -40,6 +40,7 @@ The Discipline menu chooses which tabs the ribbon shows; the choice is remembere
 | **Wood/Steel Framing** | Building System, Frame |
 | **Fabrication** | Bending schedule · M8–M40 fastener library, CSG detail · IFC 4.3 and 3D DWG/DXF for production |
 | **Structural** | Piles (Pile, Pile tip level) · Pile plan, Drawing Rules · Frame (Grid, Column, Beam, Structural plan) |
+| **IFC** | File (Open IFC, Export IFC) · Model (Expand all, Collapse all) · Structure (3D, IFCX JSON) · Selection (Hide in view, Box from selection); while this tab is open the window shows the model as IfcX, see below |
 
 Buttons with a key can also be typed, for example `PI` for Pile, `CV` for Crop, `DV` for Duplicate view. Zooming (`ZR`, `ZP`), Fit (`F`) and storey up/down (Page Up/Page Down) are keys only.
 
@@ -145,6 +146,19 @@ Tab on a floor, roof, ceiling, wall profile, building system or crop region open
 - **IfcTypes** (Model tab, or *Edit type* in the properties) shows the types by family: Layered (wall, floor, roof, ceiling), Profiled (column, beam, pile), Openings and Profiles. Type to filter; the layer table edits function, material, thickness and core, with a section to scale.
 - The Dutch type library holds 86 types from the INB template (walls, floors, roofs, columns, beams); the default cavity wall has a 40 mm cavity.
 - **Model > Settings** opens the Project settings window (units, decimals, georeferencing) and **Levels** its levels page.
+
+## The IFC tab: the model as IfcX
+
+The **IFC** tab shows the model as the IfcX (IFC5) file that Save writes, after the IFC tab of the OpenAEC Blueprint. Nothing on it changes the model. While the tab is open:
+
+- **Left, IFCX nodes** (in the project browser's place; above the node on the right when the browser is closed): the tree of the file's nodes, from the root through the project, the site and the building to the storeys and their elements, with the types, views and sheets beside them. A row shows the node's name, its IFC class and how many children it has; an amber `!` with a number says how many findings the check has there. Click the arrow to open or close a node, the row to choose it. The two arrows in the head open or close every node, as *Expand all* and *Collapse all* in the ribbon do.
+- **Search**: click the field above the tree and type a name, a class (`IfcWall`) or a part of a path; the tree becomes the list of nodes that answer. Enter keeps the search, Esc or the cross clears it.
+- **Over the view area** a strip with the IfcX version, the number of nodes, imports, schemas and findings, and the choice **3D** / **IFCX JSON**: the views as they are, or the whole file as text (the first 3000 nodes; a long line is cut).
+- **Right, the node** (in the properties' place): its name, class and path; **Attributes** lists the findings and every attribute with its value, then the parent and the children, which you can click; **Raw JSON** shows the node as it stands in the file. With no node chosen it shows the file: what the check found, the header, the imports and the schemas.
+
+Selecting goes both ways: a click on an element's node selects the element, and an element selected in a view opens the tree down to its node.
+
+The check says where the file departs from what IfcX and the imported IFC5 schema files ask: an attribute that is declared nowhere, a value of another kind than declared, a child or inheritance that names a node the file does not have, an element that hangs under no node. A note (`i`) says that the file has no OpenAEC Blueprint document node, so a Blueprint tool does not open it as its document. Copying text out of the view is not there yet.
 
 ## Files and exchange
 
