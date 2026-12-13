@@ -6,10 +6,13 @@
 #   the net area of one face (length times height less the rough openings),
 #   and the volume of the evaluated solids.
 # - Doors and windows, per type: the count and the total rough opening area.
+# - The door schedule: one row per door, storey by storey, with its mark,
+#   storey, type, width, height and fire rating (`append bim door rows`).
 # - Slabs: the outline area and the evaluated volume, less what lies
 #   inside the walls the slab runs into (a wall takes precedence).
 # - Spaces: one row per room, storey by storey, with its number, name,
-#   storey and net floor area, and an explicit space's volume.
+#   storey and net floor area, and an explicit space's volume; after each
+#   storey's rooms their total.
 # - Masses (pushed sketch faces): the footprint area and the volume.
 # - Components, each: the instances placed, and the footprint area and the
 #   volume of the masses in all of them.
@@ -32,10 +35,83 @@ class:
         volume as a 64 bit floating-point number
         number as a string
         storey as a string
+        # A door's nominal width and height (metres; negative when they do
+        # not apply) and its fire rating ("" when it has none).
+        width as a 64 bit floating-point number
+        height as a 64 bit floating-point number
+        rating as a string
 
 local function a bim schedule row in {a string:group} named {a string:name}:
     execute:
-        return @intrinsic("construct", a bim schedule row record, group, name, 0, -1.0, -1.0, -1.0, the string form of "", the string form of "")
+        return @intrinsic("construct", a bim schedule row record, group, name, 0, -1.0, -1.0, -1.0, the string form of "", the string form of "", -1.0, -1.0, the string form of "")
+
+# The group of the door schedule's rows.
+function the bim door schedule group:
+    execute:
+        return the string form of "Door schedule"
+
+# The name of a storey's total row in the spaces schedule.
+function the bim storey total name:
+    execute:
+        return the string form of "Total net floor area"
+
+# Whether `shownRows` are the door schedule's (they head their own columns).
+function bim schedule {a pointer to a list:shownRows} lists doors:
+    execute:
+        if (the length of shownRows) = 0:
+            return false
+        return (the item at 0 in shownRows)'s group = (the bim door schedule group)
+
+# A door's mark: its Pset_DoorCommon Reference when it has one, else "D"
+# and its running number `ordinal` over the building, two digits at least.
+local function the bim door mark of {a 64 bit integer:doorId} numbered {integer:ordinal} in {bim model record:modelValue}:
+    execute:
+        set reference to the bim property value (the string form of "Reference") of set (the string form of "Pset_DoorCommon") of doorId in modelValue
+        if (the length of reference) > 0:
+            return reference
+        set buffer to a new string buffer containing 32 bytes
+        set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 33 as a word sized unsigned integer, "D%02d", ordinal)
+        return the substring of buffer from 0 spanning written bytes
+
+# The storey of opening `openingValue`: its host wall's, or its building
+# system's; the refused id when its host is gone.
+local function the bim storey of opening {bim opening record:openingValue} in {bim model record:modelValue}:
+    execute:
+        set hostFound to the bim wall index of openingValue's hostId in modelValue
+        if hostFound's valid:
+            return (the item at hostFound's position in (modelValue's walls's values))'s levelId
+        set systemFound to the bim curtain index of openingValue's hostId in modelValue
+        if systemFound's valid:
+            return (the item at systemFound's position in (modelValue's curtains's values))'s levelId
+        return the bim refused id
+
+# The door schedule: one row per door, storey by storey in the levels'
+# order and in the model's order within a storey. A row's number is the
+# door's mark (`the bim door mark of`), its storey the host's, its name the
+# door type's, its width and height the type's nominal (leaf) size, and its
+# rating the Pset_DoorCommon FireRating of the door, else of its type.
+local function append bim door rows of {bim model record:modelValue} to {a pointer to a list:target}:
+    execute:
+        set ordinal to 0
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set levelValue to the item at levelCursor in (modelValue's levels's values)
+            loop openingCursor from 0 to the length of (modelValue's openings's values):
+                set openingValue to the item at openingCursor in (modelValue's openings's values)
+                set typeFound to the bim opening type index of openingValue's typeId in modelValue
+                if typeFound's valid:
+                    set doorType to the item at typeFound's position in (modelValue's openingTypes's values)
+                    if doorType's isDoor and ((the bim storey of opening openingValue in modelValue) = levelValue's id):
+                        set ordinal to ordinal + 1
+                        set row to a bim schedule row in (the bim door schedule group) named doorType's name
+                        set row's number to the bim door mark of openingValue's id numbered ordinal in modelValue
+                        set row's storey to levelValue's name
+                        set row's count to 1
+                        set row's width to doorType's width
+                        set row's height to doorType's height
+                        set row's rating to the bim property value (the string form of "FireRating") of set (the string form of "Pset_DoorCommon") of openingValue's id in modelValue
+                        if (the length of row's rating) = 0:
+                            set row's rating to the bim property value (the string form of "FireRating") of set (the string form of "Pset_DoorCommon") of doorType's id in modelValue
+                        append row to target
 
 # The text a table shows for `row`'s type: a room's number before its name.
 function the bim schedule label of {bim schedule row record:row}:
@@ -67,6 +143,7 @@ local function append bim rooms of {bim model record:modelValue} joined by {bim 
         loop levelCursor from 0 to the length of (modelValue's levels's values):
             set levelValue to the item at levelCursor in (modelValue's levels's values)
             set storeyGroup to (the string form of "Spaces: ") + levelValue's name
+            set firstRoom to the length of target
             set ordered to an empty list of an integer
             loop objectCursor from 0 to the length of (modelValue's spaceObjects's values):
                 set candidate to the item at objectCursor in (modelValue's spaceObjects's values)
@@ -95,6 +172,25 @@ local function append bim rooms of {bim model record:modelValue} joined by {bim 
                 set row's count to 1
                 set row's area to (the item at regionCursor in (unsaved's values))'s area
                 append row to target
+            # The storey's total: its rooms counted, their net floor area
+            # and the volume of those that have one.
+            set roomCount to (the length of target) - firstRoom
+            if roomCount > 0:
+                set storeySum to a bim schedule row in storeyGroup named (the bim storey total name)
+                set storeySum's storey to levelValue's name
+                set storeySum's count to roomCount
+                set storeySum's area to 0.0
+                set storeySum's volume to 0.0
+                set volumeKnown to false
+                loop roomCursor from firstRoom to the length of target:
+                    set counted to the item at roomCursor in target
+                    set storeySum's area to storeySum's area + counted's area
+                    if counted's volume >= 0.0:
+                        set storeySum's volume to storeySum's volume + counted's volume
+                        set volumeKnown to true
+                if volumeKnown = false:
+                    set storeySum's volume to -1.0
+                append storeySum to target
 
 # The doubled signed area of the closed ring `points`.
 local function the bim ring area of {a pointer to a list:points}:
@@ -172,7 +268,7 @@ function the bim schedule of {bim model record:modelValue} with {bim evaluation 
             loop barCursor from 0 to the length of (generated's bars's values):
                 set itemValue to the item at barCursor in (generated's bars's values)
                 set volumeValue to volumeValue + ((((3.141592653589793 * itemValue's diameter) * itemValue's diameter) * 0.25) * itemValue's length)
-            append (@intrinsic("construct", a bim schedule row record, the string form of "Reinforcement", the reinforcement annotation of spec, the length of (generated's bars's values), the reinforcement total length of generated, -1.0, volumeValue, the string form of "", the string form of "")) to (rows's values)
+            append (@intrinsic("construct", a bim schedule row record, the string form of "Reinforcement", the reinforcement annotation of spec, the length of (generated's bars's values), the reinforcement total length of generated, -1.0, volumeValue, the string form of "", the string form of "", -1.0, -1.0, the string form of "")) to (rows's values)
         # Once for the whole model: each wall's and slab's evaluated volume
         # and each wall's openings' area, by position (each element is found
         # by its id, in id order, not searched for per row).
@@ -243,6 +339,7 @@ function the bim schedule of {bim model record:modelValue} with {bim evaluation 
                     set row's area to row's area + ((the bim rough width of openingType) * (the bim rough height of openingType))
             if row's count > 0:
                 append row to (rows's values)
+        append bim door rows of modelValue to (rows's values)
         # Plates per planar type, grouped by role; untyped slabs as floors.
         loop roleCode from 1 to 4:
             loop typeCursor from -1 to the length of (modelValue's wallTypes's values):
@@ -341,7 +438,8 @@ function the bim schedule text of {a 64 bit floating-point number:value}:
 
 # The schedules the project browser lists, by code: 0 all quantities, 1
 # walls, 2 doors and windows, 3 floors, roofs and ceilings, 4 linear
-# elements, 5 spaces.
+# elements, 5 spaces, 6 building services, 7 clashes, 8 the bending
+# schedule, 9 the door schedule.
 function the bim schedule name of {integer:scheduleCode}:
     execute:
         if scheduleCode = 1:
@@ -360,17 +458,26 @@ function the bim schedule name of {integer:scheduleCode}:
             return the string form of "Clashes"
         if scheduleCode = 8:
             return the string form of "Bending schedule"
+        if scheduleCode = (the bim door schedule code):
+            return the bim door schedule group
         return the string form of "Quantities"
 
+function the bim door schedule code:
+    replacement:
+        9
+
+# How many schedules the project browser lists (codes 0 to one less).
 function the bim schedule count:
     replacement:
-        8
+        10
 
 # Whether a row of `group` belongs in schedule `scheduleCode`.
 function bim schedule group {a string:group} belongs in {integer:scheduleCode}:
     execute:
         if scheduleCode = 0:
-            return group != (the string form of "Clashes")
+            return (group != (the string form of "Clashes")) and (group != (the bim door schedule group))
+        if scheduleCode = (the bim door schedule code):
+            return group = (the bim door schedule group)
         if scheduleCode = 1:
             return group = (the string form of "Walls")
         if scheduleCode = 2:
@@ -401,9 +508,96 @@ function the bim rows of {a pointer to a list:rows} in schedule {integer:schedul
                 append row to (chosen's values)
         return chosen
 
-# The schedule as comma-separated text, with a header line.
+# `value` metres as whole millimetres, or blank when it is negative.
+function the bim schedule millimetres of {a 64 bit floating-point number:value}:
+    execute:
+        if value < 0.0:
+            return the string form of ""
+        set buffer to a new string buffer containing 32 bytes
+        set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 33 as a word sized unsigned integer, "%.0f", value * 1000.0)
+        return the substring of buffer from 0 spanning written bytes
+
+# The column heads of a table of `rows`: the door schedule's mark, storey,
+# type, width, height and fire rating, or a quantity schedule's element,
+# type, count, length, area and volume.
+function the bim schedule headers of {a pointer to a list:rows}:
+    execute:
+        set headerList to a cad topology list of a string
+        if bim schedule rows lists doors:
+            append (the string form of "Mark") to (headerList's values)
+            append (the string form of "Storey") to (headerList's values)
+            append (the string form of "Type") to (headerList's values)
+            append (the string form of "Width") to (headerList's values)
+            append (the string form of "Height") to (headerList's values)
+            append (the string form of "Fire rating") to (headerList's values)
+            return headerList
+        append (the string form of "Element") to (headerList's values)
+        append (the string form of "Type") to (headerList's values)
+        append (the string form of "Count") to (headerList's values)
+        append (the string form of "m") to (headerList's values)
+        append (the string form of "m2") to (headerList's values)
+        append (the string form of "m3") to (headerList's values)
+        return headerList
+
+# The cells of `row` under those heads: a door's sizes in millimetres; a
+# room names its storey, as its group ("Spaces: Ground floor") would not
+# fit the first column.
+function the bim schedule cells of {bim schedule row record:row}:
+    execute:
+        set cellList to a cad topology list of a string
+        if row's group = (the bim door schedule group):
+            append row's number to (cellList's values)
+            append row's storey to (cellList's values)
+            append row's name to (cellList's values)
+            append (the bim schedule millimetres of row's width) to (cellList's values)
+            append (the bim schedule millimetres of row's height) to (cellList's values)
+            append row's rating to (cellList's values)
+            return cellList
+        if (the length of row's storey) > 0:
+            append row's storey to (cellList's values)
+        else:
+            append row's group to (cellList's values)
+        append (the bim schedule label of row) to (cellList's values)
+        append (the string form of row's count) to (cellList's values)
+        append (the bim schedule text of row's length) to (cellList's values)
+        append (the bim schedule text of row's area) to (cellList's values)
+        append (the bim schedule text of row's volume) to (cellList's values)
+        return cellList
+
+# Where the columns of a table of `rows` `tableWidth` wide start, from its
+# left edge.
+function the bim schedule columns of {a pointer to a list:rows} across {a 64 bit floating-point number:tableWidth}:
+    execute:
+        set columnList to a cad topology list of a 64 bit floating-point number
+        append 0.0 to (columnList's values)
+        if bim schedule rows lists doors:
+            append (tableWidth * (18.0 / 180.0)) to (columnList's values)
+            append (tableWidth * (50.0 / 180.0)) to (columnList's values)
+            append (tableWidth * (104.0 / 180.0)) to (columnList's values)
+            append (tableWidth * (122.0 / 180.0)) to (columnList's values)
+            append (tableWidth * (140.0 / 180.0)) to (columnList's values)
+            return columnList
+        append (tableWidth * (32.0 / 180.0)) to (columnList's values)
+        append (tableWidth * (110.0 / 180.0)) to (columnList's values)
+        append (tableWidth * (128.0 / 180.0)) to (columnList's values)
+        append (tableWidth * (146.0 / 180.0)) to (columnList's values)
+        append (tableWidth * (164.0 / 180.0)) to (columnList's values)
+        return columnList
+
+# The schedule as comma-separated text, with a header line; the door
+# schedule with its own columns.
 function the bim schedule csv of {a pointer to a list:rows}:
     execute:
+        if bim schedule rows lists doors:
+            set doorText to the string form of "Mark,Storey,Type,Width (mm),Height (mm),Fire rating\n"
+            loop doorCursor from 0 to the length of rows:
+                set doorCells to the bim schedule cells of (the item at doorCursor in rows)
+                loop cellCursor from 0 to the length of (doorCells's values):
+                    if cellCursor > 0:
+                        set doorText to doorText + (the string form of ",")
+                    set doorText to doorText + (the item at cellCursor in (doorCells's values))
+                set doorText to doorText + (the string form of "\n")
+            return doorText
         set text to the string form of "Group,Type,Count,Length (m),Area (m2),Volume (m3)\n"
         loop cursor from 0 to the length of rows:
             set row to the item at cursor in rows

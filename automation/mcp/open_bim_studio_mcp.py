@@ -439,7 +439,7 @@ def state_tool(arguments: dict) -> dict:
     return text_result(current_modeller().request("state"))
 
 
-@tool("elements", "The model's storeys, walls, slabs, building systems and openings with ids and geometry.")
+@tool("elements", "The model's storeys, walls, linears, connections, slabs, building systems, openings, grids, stairs, spaces and dimensions with ids and geometry.")
 def elements_tool(arguments: dict) -> dict:
     return text_result(current_modeller().request("elements"))
 
@@ -690,7 +690,7 @@ def fit_tool(arguments: dict) -> dict:
     return text_result(current_modeller().request("fit"))
 
 
-@tool("open_view", "Open the plan, section or elevation view named `name` (an elevation turns the 3D tab level "
+@tool("open_view", "Open the plan, section, elevation or schedule view named `name` (an elevation turns the 3D tab level "
       "toward its side), or the sheet so numbered or named, as its tab "
       "(as a click in the project browser), on the window's next frame.",
       {"name": {"type": "string"}}, ["name"])
