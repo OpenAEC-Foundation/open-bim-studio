@@ -60,6 +60,88 @@ function a bim point inside {a pointer to a list:ring}:
         free cad triangulation mesh
         return best
 
+# A point inside the anticlockwise face ring `faceRing` near its edge: a
+# millimetre in from the middle of its longest side. A face that has islands
+# in it (`fill bim face nesting of`) is probed here, by its own body, where
+# `a bim point inside` might fall on an island.
+function a bim point just inside {a pointer to a list:faceRing}:
+    execute:
+        set cornerCount to the length of faceRing
+        set chosen to the item at 0 in faceRing
+        set longest to -1.0
+        loop cursor from 0 to cornerCount:
+            set here to the item at cursor in faceRing
+            set following to the item at (the remainder of (cursor + 1) divided by cornerCount) in faceRing
+            set sideLength to the cad distance from here to following
+            if sideLength > (the maximum of longest and 0.004):
+                set longest to sideLength
+                # The interior lies left of an anticlockwise side.
+                set chosen to a cad vector2 with x (((here's x + following's x) * 0.5) - ((0.001 * (following's y - here's y)) / sideLength)) and y (((here's y + following's y) * 0.5) + ((0.001 * (following's x - here's x)) / sideLength))
+        return chosen
+
+# How the bounded faces of a storey's arrangement nest. The arrangement
+# traces each face by its outer ring only (`the cad bounded face edges of`),
+# so a face lying inside another as an island (a wall standing free in a
+# room, as a dormer's walls do in an attic) leaves a hole the outer face's
+# ring does not show: that ring covers the island too. For each ring of
+# `faceRings`, `parents` gets the ring it lies directly in (the smallest
+# larger ring around a point inside it), or -1, and `islands` the area of
+# the rings lying directly in it, which is no part of its own.
+function fill bim face nesting of {a pointer to a list:faceRings} into {a pointer to a list:parents} and {a pointer to a list:islands}:
+    execute:
+        set faceTotal to the length of faceRings
+        set ringAreas to an empty list of a 64 bit floating-point number
+        set ringProbes to an empty list of a cad vector2
+        set ringLows to an empty list of a cad vector2
+        set ringHighs to an empty list of a cad vector2
+        loop cursor from 0 to faceTotal:
+            set faceRing to the item at cursor in faceRings
+            append (the absolute value of (the cad signed area of faceRing)) to ringAreas
+            set lowX to 1e300
+            set lowY to 1e300
+            set highX to -1e300
+            set highY to -1e300
+            loop corner from 0 to the length of faceRing:
+                set spot to the item at corner in faceRing
+                set lowX to the minimum of lowX and spot's x
+                set lowY to the minimum of lowY and spot's y
+                set highX to the maximum of highX and spot's x
+                set highY to the maximum of highY and spot's y
+            append (a cad vector2 with x lowX and y lowY) to ringLows
+            append (a cad vector2 with x highX and y highY) to ringHighs
+            if (the length of faceRing) >= 3:
+                append (a bim point inside faceRing) to ringProbes
+            else:
+                append (a cad vector2 with x lowX and y lowY) to ringProbes
+        loop innerCursor from 0 to faceTotal:
+            set parentIndex to -1
+            set parentArea to 0.0
+            set innerArea to the item at innerCursor in ringAreas
+            set nestProbe to the item at innerCursor in ringProbes
+            if (the length of (the item at innerCursor in faceRings)) >= 3:
+                loop outerCursor from 0 to faceTotal:
+                    set outerArea to the item at outerCursor in ringAreas
+                    if (outerCursor != innerCursor) and (outerArea > innerArea):
+                        if (parentIndex < 0) or (outerArea < parentArea):
+                            set outerLow to the item at outerCursor in ringLows
+                            set outerHigh to the item at outerCursor in ringHighs
+                            set withinBox to ((nestProbe's x >= outerLow's x) and (nestProbe's x <= outerHigh's x)) and ((nestProbe's y >= outerLow's y) and (nestProbe's y <= outerHigh's y))
+                            if withinBox:
+                                if bim ring (the item at outerCursor in faceRings) encloses nestProbe:
+                                    set parentIndex to outerCursor
+                                    set parentArea to outerArea
+            append parentIndex to parents
+        loop cursor from 0 to faceTotal:
+            append 0.0 to islands
+        loop cursor from 0 to faceTotal:
+            set parentIndex to the item at cursor in parents
+            if parentIndex >= 0:
+                replace item at index parentIndex in islands with ((the item at parentIndex in islands) + (the item at cursor in ringAreas))
+        free ringAreas
+        free ringProbes
+        free ringLows
+        free ringHighs
+
 # Whether a click at `location` takes the room with outline `ring` by its
 # edge: inside the room and within `tolerance` of its outline. A room is
 # selected on its edge only, from inside it, so that the wall the edge
@@ -150,6 +232,17 @@ function the bim spaces of {bim model record:modelValue} on level {a 64 bit inte
         # so the walls around a point find every footprint that can hold it,
         # unless a wall is thicker than two cells.
         set nearbyEnough to (widest * 0.5) < the bim cell size
+        # Faces lying in others as islands: no part of the face around them.
+        set faceRings to an empty list of the type of (an empty list of a cad vector2)
+        loop regionCursor from 0 to the length of (regions's rings):
+            set regionRing to an empty list of a cad vector2
+            set regionEdges to the item at regionCursor in (regions's rings)
+            loop edgeCursor from 0 to the length of regionEdges:
+                append (the item at edgeCursor in regionEdges)'s line's start to regionRing
+            append regionRing to faceRings
+        set faceParents to an empty list of an integer
+        set faceIslands to an empty list of a 64 bit floating-point number
+        fill bim face nesting of faceRings into faceParents and faceIslands
         loop regionCursor from 0 to the length of (regions's rings):
             set edges to the item at regionCursor in (regions's rings)
             set outline to a cad topology list of a cad vector2
@@ -166,7 +259,11 @@ function the bim spaces of {bim model record:modelValue} on level {a 64 bit inte
                     append boundingId to (bounding's values)
             set area to the cad signed area of (outline's values)
             if area > (the bim join tolerance * the bim join tolerance):
+                set islandArea to the item at regionCursor in faceIslands
                 set probe to a bim point inside (outline's values)
+                if islandArea > 0.0:
+                    set probe to a bim point just inside (outline's values)
+                set area to area - islandArea
                 set candidates to an empty list of a 64 bit integer
                 if nearbyEnough:
                     free candidates
@@ -190,6 +287,11 @@ function the bim spaces of {bim model record:modelValue} on level {a 64 bit inte
                     # Less the voids in its floor: a stairwell is no floor.
                     set floorArea to area - (the bim void area on level levelId inside (outline's values) in modelValue)
                     append (@intrinsic("construct", a bim space record, levelId, bounding, outline, floorArea)) to (result's values)
+        loop cursor from 0 to the length of faceRings:
+            free (the item at cursor in faceRings)
+        free faceRings
+        free faceParents
+        free faceIslands
         free separatorIds
         loop cursor from 0 to the length of rings:
             free (the item at cursor in rings)
@@ -255,6 +357,21 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
         set edgeFaces to an empty list of an integer
         set faceAreas to an empty list of a 64 bit floating-point number
         set faceInWall to an empty list of a boolean
+        # Faces lying in others as islands (a dormer's walls standing free
+        # in an attic): their area is no part of the face around them, and
+        # their sides face it rather than the outside.
+        set faceRings to an empty list of the type of (an empty list of a cad vector2)
+        loop regionCursor from 0 to the length of (regions's rings):
+            set regionRing to an empty list of a cad vector2
+            set regionEdges to the item at regionCursor in (regions's rings)
+            loop edgeCursor from 0 to the length of regionEdges:
+                append (the item at edgeCursor in regionEdges)'s line's start to regionRing
+            append regionRing to faceRings
+        set faceParents to an empty list of an integer
+        set faceIslands to an empty list of a 64 bit floating-point number
+        fill bim face nesting of faceRings into faceParents and faceIslands
+        set regionFaces to an empty list of an integer
+        set faceRegions to an empty list of an integer
         loop regionCursor from 0 to the length of (regions's rings):
             set edges to the item at regionCursor in (regions's rings)
             set outline to an empty list of a cad vector2
@@ -262,8 +379,15 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
                 append (the item at edgeCursor in edges)'s line's start to outline
             set faceArea to the cad signed area of outline
             set inWall to false
+            append -1 to regionFaces
             if faceArea > (the bim join tolerance * the bim join tolerance):
+                set islandArea to the item at regionCursor in faceIslands
                 set probe to a bim point inside outline
+                if islandArea > 0.0:
+                    set probe to a bim point just inside outline
+                set faceArea to faceArea - islandArea
+                replace item at index regionCursor in regionFaces with (the length of faceAreas)
+                append regionCursor to faceRegions
                 loop cursor from 0 to the length of walls:
                     set candidateRing to the item at cursor in rings
                     if (the length of candidateRing) >= 4:
@@ -290,6 +414,11 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
                 if (neighbour < 0) and ((the item at other in edgeFaces) != (the item at cursor in edgeFaces)):
                     if ((the cad distance from (the item at other in edgeStarts) to (the item at cursor in edgeEnds)) <= joinReach) and ((the cad distance from (the item at other in edgeEnds) to (the item at cursor in edgeStarts)) <= joinReach):
                         set neighbour to the item at other in edgeFaces
+            # A side of an island faces the face it lies in.
+            if neighbour < 0:
+                set parentRegion to the item at (the item at (the item at cursor in edgeFaces) in faceRegions) in faceParents
+                if parentRegion >= 0:
+                    set neighbour to the item at parentRegion in regionFaces
             append neighbour to across
         set outerWall to an empty list of a boolean
         loop faceCursor from 0 to the length of faceAreas:
@@ -346,6 +475,13 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
         free faceInWall
         free across
         free outerWall
+        loop cursor from 0 to the length of faceRings:
+            free (the item at cursor in faceRings)
+        free faceRings
+        free faceParents
+        free faceIslands
+        free regionFaces
+        free faceRegions
         loop cursor from 0 to the length of rings:
             free (the item at cursor in rings)
         free rings
