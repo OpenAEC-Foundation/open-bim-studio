@@ -188,6 +188,402 @@ function the bim void area on level {a 64 bit integer:levelId} inside {a pointer
                 free bim plate holes holeRings
         return voidTotal
 
+# ---------------------------------------------------------------- headroom
+
+# The least clear height over a floor that NEN 2580 counts as usable: floor
+# under a roof lower than this above it is gross floor area (BVO) but neither
+# usable (GO) nor net floor area (NVO). The same 1.5 m as `the bim least room
+# wall height`.
+function the bim least usable headroom:
+    replacement:
+        1.5
+
+# The roofs over a floor at height `floorHeight` (above the project's zero):
+# the places among the model's plates of the roofs whose underside rises
+# above that height somewhere over their outline (a lower storey's roof lies
+# under the floor), in the model's order.
+function the bim roof places over floor height {a 64 bit floating-point number:floorHeight} in {bim model record:modelValue}:
+    execute:
+        set roofPlaces to an empty list of an integer
+        loop plateCursor from 0 to the length of (modelValue's slabs's values):
+            set plateValue to the item at plateCursor in (modelValue's slabs's values)
+            if ((the bim role of plate plateValue in modelValue) = bim roof planar role) and ((the length of (plateValue's outline's values)) >= 3):
+                set highestUnderside to -1e300
+                loop cornerCursor from 0 to the length of (plateValue's outline's values):
+                    set highestUnderside to the maximum of highestUnderside and (the bim underside of plate plateValue at (the item at cornerCursor in (plateValue's outline's values)) in modelValue)
+                if highestUnderside > (floorHeight + 0.01):
+                    append plateCursor to roofPlaces
+        return roofPlaces
+
+# The openings of the roofs at `roofPlaces` (a dormer's hole in a roof
+# plane): their rings into `holeRings`, the place in `roofPlaces` of the
+# roof each belongs to into `holeOwners`. The caller frees each ring.
+function fill bim roof openings of {a pointer to a list:roofPlaces} in {bim model record:modelValue} into {a pointer to a list:holeRings} and {a pointer to a list:holeOwners}:
+    execute:
+        loop placeCursor from 0 to the length of roofPlaces:
+            set plateValue to the item at (the item at placeCursor in roofPlaces) in (modelValue's slabs's values)
+            set openingRings to the bim plate holes of plateValue's id in modelValue
+            loop openingCursor from 0 to the length of openingRings:
+                set openingCopy to an empty list of a cad vector2
+                set openingRing to the item at openingCursor in openingRings
+                loop cornerCursor from 0 to the length of openingRing:
+                    append (the item at cornerCursor in openingRing) to openingCopy
+                append openingCopy to holeRings
+                append placeCursor to holeOwners
+            free bim plate holes openingRings
+
+# The clear height over a floor at `floorHeight` at plan point `location`
+# under the roofs at `roofPlaces` (with their openings `holeRings` of
+# `holeOwners`, `fill bim roof openings of`): the least, over the roofs whose
+# outline covers it and none of whose openings holds it, of the underside
+# there less the floor (0 where a roof lies under the floor there); 1e300
+# where no roof lies over it.
+function the bim roof headroom at {cad vector2:location} over floor height {a 64 bit floating-point number:floorHeight} under roofs {a pointer to a list:roofPlaces} with openings {a pointer to a list:holeRings} of {a pointer to a list:holeOwners} in {bim model record:modelValue}:
+    execute:
+        set clearance to 1e300
+        loop placeCursor from 0 to the length of roofPlaces:
+            set plateValue to the item at (the item at placeCursor in roofPlaces) in (modelValue's slabs's values)
+            if bim plate plateValue covers location:
+                set inOpening to false
+                loop openingCursor from 0 to the length of holeRings:
+                    if (the item at openingCursor in holeOwners) = placeCursor:
+                        if bim ring (the item at openingCursor in holeRings) encloses location:
+                            set inOpening to true
+                if inOpening = false:
+                    set overFloor to (the bim underside of plate plateValue at location in modelValue) - floorHeight
+                    set clearance to the minimum of clearance and (the maximum of 0.0 and overFloor)
+        return clearance
+
+# The pieces of the segment from `pieceStart` to `pieceEnd` that lie inside
+# the ring `boundRing`, tagged `pieceTag`, appended to `pieceList`: the segment
+# split where it crosses the ring's sides, a piece kept when its middle lies
+# inside. Inside pieces end on the ring, so an arrangement of the ring and
+# them has no loose ends.
+local function append bim pieces from {cad vector2:pieceStart} to {cad vector2:pieceEnd} inside {a pointer to a list:boundRing} tagged {a 64 bit unsigned integer:pieceTag} into {a pointer to a list:pieceList}:
+    execute:
+        set fractions to an empty list of a 64 bit floating-point number
+        append 0.0 to fractions
+        append 1.0 to fractions
+        set runX to pieceEnd's x - pieceStart's x
+        set runY to pieceEnd's y - pieceStart's y
+        set sideCount to the length of boundRing
+        loop sideCursor from 0 to sideCount:
+            set sideStart to the item at sideCursor in boundRing
+            set sideEnd to the item at (the remainder of (sideCursor + 1) divided by sideCount) in boundRing
+            set sideX to sideEnd's x - sideStart's x
+            set sideY to sideEnd's y - sideStart's y
+            set crossValue to (runX * sideY) - (runY * sideX)
+            if (the absolute value of crossValue) > 1e-12:
+                set offsetX to sideStart's x - pieceStart's x
+                set offsetY to sideStart's y - pieceStart's y
+                set alongPiece to ((offsetX * sideY) - (offsetY * sideX)) / crossValue
+                set alongSide to ((offsetX * runY) - (offsetY * runX)) / crossValue
+                if (((alongPiece > 0.0) and (alongPiece < 1.0)) and (alongSide >= -1e-9)) and (alongSide <= (1.0 + 1e-9)):
+                    # Kept in order: an insertion into the sorted list.
+                    set slot to 0
+                    loop fractionCursor from 0 to the length of fractions:
+                        if (the item at fractionCursor in fractions) < alongPiece:
+                            set slot to fractionCursor + 1
+                    insert alongPiece into fractions at index slot
+        loop fractionCursor from 0 to ((the length of fractions) - 1):
+            set lowFraction to the item at fractionCursor in fractions
+            set highFraction to the item at (fractionCursor + 1) in fractions
+            if (highFraction - lowFraction) > 1e-9:
+                set middleFraction to (lowFraction + highFraction) * 0.5
+                set middleSpot to a cad vector2 with x (pieceStart's x + (runX * middleFraction)) and y (pieceStart's y + (runY * middleFraction))
+                if bim ring boundRing encloses middleSpot:
+                    set pieceFrom to a cad vector2 with x (pieceStart's x + (runX * lowFraction)) and y (pieceStart's y + (runY * lowFraction))
+                    set pieceTo to a cad vector2 with x (pieceStart's x + (runX * highFraction)) and y (pieceStart's y + (runY * highFraction))
+                    append (a cad tagged line2 from (a cad line2 from pieceFrom to pieceTo) with tag pieceTag) to pieceList
+        free fractions
+
+# The pieces of the closed ring `pieceRing`'s sides inside `boundRing`
+# (`append bim pieces from … inside`).
+local function append bim ring pieces of {a pointer to a list:pieceRing} inside {a pointer to a list:boundRing} tagged {a 64 bit unsigned integer:pieceTag} into {a pointer to a list:pieceList}:
+    execute:
+        set pieceCount to the length of pieceRing
+        loop pieceCursor from 0 to pieceCount:
+            append bim pieces from (the item at pieceCursor in pieceRing) to (the item at (the remainder of (pieceCursor + 1) divided by pieceCount) in pieceRing) inside boundRing tagged pieceTag into pieceList
+
+# The area inside the anticlockwise ring `boundRing` with less clear height
+# over a floor at `floorHeight` than `the bim least usable headroom` under the
+# roofs at `roofPlaces` (with their openings `holeRings` of `holeOwners`). A
+# pitched roof plane's underside is a plane, so the line where the headroom is
+# just that height is straight: the ring is cut by it, by the roofs' outlines
+# and by their openings, and each piece counts whole or not at all by the
+# headroom at a point inside it (`the bim roof headroom at`). Exact for
+# plane roofs; a roof's curved form is not followed.
+function the bim low headroom area inside {a pointer to a list:boundRing} over floor height {a 64 bit floating-point number:floorHeight} under roofs {a pointer to a list:roofPlaces} with openings {a pointer to a list:holeRings} of {a pointer to a list:holeOwners} in {bim model record:modelValue}:
+    execute:
+        set ringCount to the length of boundRing
+        if (ringCount < 3) or ((the length of roofPlaces) = 0):
+            return 0.0
+        set usableLimit to floorHeight + (the bim least usable headroom)
+        set cutLines to an empty list of a cad tagged line2
+        set lowX to 1e300
+        set lowY to 1e300
+        set highX to -1e300
+        set highY to -1e300
+        loop cornerCursor from 0 to ringCount:
+            set ringCorner to the item at cornerCursor in boundRing
+            set lowX to the minimum of lowX and ringCorner's x
+            set lowY to the minimum of lowY and ringCorner's y
+            set highX to the maximum of highX and ringCorner's x
+            set highY to the maximum of highY and ringCorner's y
+            set nextCorner to the item at (the remainder of (cornerCursor + 1) divided by ringCount) in boundRing
+            append (a cad tagged line2 from (a cad line2 from ringCorner to nextCorner) with tag (1 as a 64 bit unsigned integer)) to cutLines
+        # No roof whose outline's box meets the ring's: nothing low.
+        set anyOver to false
+        loop placeCursor from 0 to the length of roofPlaces:
+            set boxRoof to the item at (the item at placeCursor in roofPlaces) in (modelValue's slabs's values)
+            set roofLowX to 1e300
+            set roofLowY to 1e300
+            set roofHighX to -1e300
+            set roofHighY to -1e300
+            loop cornerCursor from 0 to the length of (boxRoof's outline's values):
+                set roofCorner to the item at cornerCursor in (boxRoof's outline's values)
+                set roofLowX to the minimum of roofLowX and roofCorner's x
+                set roofLowY to the minimum of roofLowY and roofCorner's y
+                set roofHighX to the maximum of roofHighX and roofCorner's x
+                set roofHighY to the maximum of roofHighY and roofCorner's y
+            if (((roofLowX <= highX) and (roofHighX >= lowX)) and (roofLowY <= highY)) and (roofHighY >= lowY):
+                set anyOver to true
+        if anyOver = false:
+            free cutLines
+            return 0.0
+        set middleX to (lowX + highX) * 0.5
+        set middleY to (lowY + highY) * 0.5
+        set reach to (the square root of (((highX - lowX) * (highX - lowX)) + ((highY - lowY) * (highY - lowY)))) + 1.0
+        loop placeCursor from 0 to the length of roofPlaces:
+            set plateValue to the item at (the item at placeCursor in roofPlaces) in (modelValue's slabs's values)
+            append bim ring pieces of (plateValue's outline's values) inside boundRing tagged (2 as a 64 bit unsigned integer) into cutLines
+            if plateValue's pitch != 0.0:
+                # The underside rises `slope` per metre toward `heading`.
+                set anchor to the item at 0 in (plateValue's outline's values)
+                set slope to (the sine of plateValue's pitch) / (the cosine of plateValue's pitch)
+                set towardX to the cosine of plateValue's heading
+                set towardY to the sine of plateValue's heading
+                set anchorUnderside to the bim underside of plate plateValue at anchor in modelValue
+                set limitDistance to (usableLimit - anchorUnderside) / slope
+                set lineX to anchor's x + (towardX * limitDistance)
+                set lineY to anchor's y + (towardY * limitDistance)
+                # Along the line, from the foot of the ring's middle on it.
+                set acrossX to 0.0 - towardY
+                set acrossY to towardX
+                set footShift to ((middleX - lineX) * acrossX) + ((middleY - lineY) * acrossY)
+                set footX to lineX + (acrossX * footShift)
+                set footY to lineY + (acrossY * footShift)
+                append bim pieces from (a cad vector2 with x (footX - (acrossX * reach)) and y (footY - (acrossY * reach))) to (a cad vector2 with x (footX + (acrossX * reach)) and y (footY + (acrossY * reach))) inside boundRing tagged (3 as a 64 bit unsigned integer) into cutLines
+        loop openingCursor from 0 to the length of holeRings:
+            append bim ring pieces of (the item at openingCursor in holeRings) inside boundRing tagged (4 as a 64 bit unsigned integer) into cutLines
+        set cutFaces to the cad bounded face edges of cutLines within (a cad tolerance of the bim join tolerance)
+        free cutLines
+        set pieceRings to an empty list of the type of (an empty list of a cad vector2)
+        loop pieceCursor from 0 to the length of (cutFaces's rings):
+            set pieceRing to an empty list of a cad vector2
+            set pieceEdges to the item at pieceCursor in (cutFaces's rings)
+            loop edgeCursor from 0 to the length of pieceEdges:
+                append (the item at edgeCursor in pieceEdges)'s line's start to pieceRing
+            append pieceRing to pieceRings
+        set pieceParents to an empty list of an integer
+        set pieceIslands to an empty list of a 64 bit floating-point number
+        fill bim face nesting of pieceRings into pieceParents and pieceIslands
+        set lowArea to 0.0
+        loop pieceCursor from 0 to the length of pieceRings:
+            set pieceRing to the item at pieceCursor in pieceRings
+            set pieceArea to the cad signed area of pieceRing
+            if pieceArea > (the bim join tolerance * the bim join tolerance):
+                set islandArea to the item at pieceCursor in pieceIslands
+                set pieceProbe to a bim point inside pieceRing
+                if islandArea > 0.0:
+                    set pieceProbe to a bim point just inside pieceRing
+                if bim ring boundRing encloses pieceProbe:
+                    if (the bim roof headroom at pieceProbe over floor height floorHeight under roofs roofPlaces with openings holeRings of holeOwners in modelValue) < (the bim least usable headroom):
+                        set lowArea to lowArea + (pieceArea - islandArea)
+        loop pieceCursor from 0 to the length of pieceRings:
+            free (the item at pieceCursor in pieceRings)
+        free pieceRings
+        free pieceParents
+        free pieceIslands
+        return lowArea
+
+# ---------------------------------------------------------------- dwellings
+
+# The dwelling (unit) a room object belongs to: the value of its property
+# "Unit", "Woning" or "Dwelling", in any property set; "" when it has none.
+function the bim dwelling of space object {a 64 bit integer:spaceId} in {bim model record:modelValue}:
+    execute:
+        loop propertyCursor from 0 to the length of (modelValue's properties's values):
+            set entry to the item at propertyCursor in (modelValue's properties's values)
+            if entry's elementId = spaceId:
+                set named to ((entry's name = (the string form of "Unit")) or (entry's name = (the string form of "Woning"))) or (entry's name = (the string form of "Dwelling"))
+                if named and ((the length of entry's value) > 0):
+                    return entry's value
+        return the string form of ""
+
+# Whether text `first` sorts before `second`, byte by byte, a prefix first.
+local function bim dwelling name {a string:first} sorts before {a string:second}:
+    execute:
+        set shared to the minimum of (the length of first) and (the length of second)
+        loop byteCursor from 0 to shared:
+            set firstByte to ((the character at byteCursor in first) as an integer) bitwise and 255
+            set secondByte to ((the character at byteCursor in second) as an integer) bitwise and 255
+            if firstByte != secondByte:
+                return firstByte < secondByte
+        return (the length of first) < (the length of second)
+
+# The dwellings the model's room objects name (`the bim dwelling of space
+# object`), each once, sorted by name.
+function the bim dwelling names of {bim model record:modelValue}:
+    execute:
+        set dwellingNames to a cad topology list of a string
+        loop objectCursor from 0 to the length of (modelValue's spaceObjects's values):
+            set dwellingName to the bim dwelling of space object (the item at objectCursor in (modelValue's spaceObjects's values))'s id in modelValue
+            if (the length of dwellingName) > 0:
+                set seen to false
+                set slot to 0
+                loop nameCursor from 0 to the length of (dwellingNames's values):
+                    set listed to the item at nameCursor in (dwellingNames's values)
+                    if listed = dwellingName:
+                        set seen to true
+                    if bim dwelling name listed sorts before dwellingName:
+                        set slot to nameCursor + 1
+                if seen = false:
+                    insert dwellingName into (dwellingNames's values) at index slot
+        return dwellingNames
+
+# ---------------------------------------------------------------- room objects
+
+# A room object's floor area and volume when they differ from its outline's
+# area and that times its height: its net floor area in square millimetres
+# (walls standing free in it and the voids in its floor taken off) and its
+# volume in cubic centimetres (clipped by the roofs over it), set when it is
+# made from a room (`the bim roof share of room`).
+function bim space floor area setting:
+    replacement:
+        2740000
+function bim space volume setting:
+    replacement:
+        2740001
+
+# The floor area of room object `spaceValue` in square metres: the net area
+# kept with it, else its outline's area.
+function the bim floor area of space object {bim space object record:spaceValue} in {bim model record:modelValue}:
+    execute:
+        set keptArea to the bim setting (bim space floor area setting) of spaceValue's id in modelValue
+        if keptArea's found:
+            return (keptArea's value as a 64 bit floating-point number) / 1000000.0
+        return the absolute value of (the cad signed area of (spaceValue's outline's values))
+
+# The volume of room object `spaceValue` in cubic metres: the volume kept
+# with it (clipped by a roof), else its floor area times its height.
+function the bim volume of space object {bim space object record:spaceValue} in {bim model record:modelValue}:
+    execute:
+        set keptVolume to the bim setting (bim space volume setting) of spaceValue's id in modelValue
+        if keptVolume's found:
+            return (keptVolume's value as a 64 bit floating-point number) / 1000000.0
+        return (the bim floor area of space object spaceValue in modelValue) * spaceValue's height
+
+# The clear height of a room with outline `roomRing` on level `levelId`: up
+# to the underside of the lowest floor of the storey above over a point
+# inside it, else the storey's height.
+function the bim clear height over {a pointer to a list:roomRing} on level {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        set levelFound to the bim level index of levelId in modelValue
+        if levelFound's valid = false:
+            return 0.0
+        set storeyValue to the item at levelFound's position in (modelValue's levels's values)
+        set clearValue to storeyValue's height
+        if (the length of roomRing) < 3:
+            return clearValue
+        set aboveFound to the bim level next to levelId going up true in modelValue
+        if aboveFound's valid = false:
+            return clearValue
+        set aboveId to (the item at aboveFound's position in (modelValue's levels's values))'s id
+        set roomProbe to a bim point inside roomRing
+        set underFloor to 1e300
+        loop plateCursor from 0 to the length of (modelValue's slabs's values):
+            set plateValue to the item at plateCursor in (modelValue's slabs's values)
+            if (plateValue's levelId = aboveId) and ((the bim role of plate plateValue in modelValue) = bim floor planar role):
+                if bim plate plateValue covers roomProbe:
+                    set underFloor to the minimum of underFloor and (the bim underside of plate plateValue at roomProbe in modelValue)
+        if underFloor < 1e299:
+            set clearValue to underFloor - storeyValue's elevation
+        return clearValue
+
+# The share of the volume of a room with outline `roomRing` on level
+# `levelId`, `roomHeight` high, that the roofs over it leave (`the bim roof
+# headroom at`): 1 under none, less where one comes lower than its height.
+# The outline's triangles are each cut into 400 alike, each counted at its
+# middle, the walls standing in the room left out.
+function the bim roof share of room {a pointer to a list:roomRing} on level {a 64 bit integer:levelId} high {a 64 bit floating-point number:roomHeight} in {bim model record:modelValue} using {bim join index record:index}:
+    execute:
+        set levelFound to the bim level index of levelId in modelValue
+        if ((levelFound's valid = false) or ((the length of roomRing) < 3)) or (roomHeight <= 0.0):
+            return 1.0
+        set floorHeight to (the item at levelFound's position in (modelValue's levels's values))'s elevation
+        set roofPlaces to the bim roof places over floor height floorHeight in modelValue
+        if (the length of roofPlaces) = 0:
+            free roofPlaces
+            return 1.0
+        set holeRings to an empty list of the type of (an empty list of a cad vector2)
+        set holeOwners to an empty list of an integer
+        fill bim roof openings of roofPlaces in modelValue into holeRings and holeOwners
+        set wallRings to an empty list of the type of (an empty list of a cad vector2)
+        loop wallCursor from 0 to the length of (modelValue's walls's values):
+            set wallValue to the item at wallCursor in (modelValue's walls's values)
+            if wallValue's levelId = levelId:
+                set footprint to the bim footprint of wallValue in modelValue using index
+                if footprint's valid:
+                    append (the bim outline of wallValue with footprint wide (the bim wall thickness of wallValue in modelValue)) to wallRings
+        set noHoles to an empty list of the type of (an empty list of a cad vector2)
+        set mesh to the cad triangulation of roomRing with holes noHoles
+        free noHoles
+        set divisions to 20
+        set divided to divisions as a 64 bit floating-point number
+        set volumeTotal to 0.0
+        set prismTotal to 0.0
+        loop triangleCursor from 0 to the length of (the triangles of mesh):
+            set face to the item at triangleCursor in (the triangles of mesh)
+            set cornerA to the item at (the first of face) in (the points of mesh)
+            set cornerB to the item at (the second of face) in (the points of mesh)
+            set cornerC to the item at (the third of face) in (the points of mesh)
+            set pieceArea to (the absolute value of (((cornerB's x - cornerA's x) * (cornerC's y - cornerA's y)) - ((cornerB's y - cornerA's y) * (cornerC's x - cornerA's x)))) / (2.0 * (divided * divided))
+            # The middles of the pieces: (i + 1/3, j + 1/3) and, but on the
+            # last diagonal, (i + 2/3, j + 2/3) in steps of a division.
+            loop firstStep from 0 to divisions:
+                loop secondStep from 0 to (divisions - firstStep):
+                    loop kindCursor from 0 to 2:
+                        set counted to (kindCursor = 0) or ((firstStep + secondStep) <= (divisions - 2))
+                        if counted:
+                            set shift to 1.0 / 3.0
+                            if kindCursor = 1:
+                                set shift to 2.0 / 3.0
+                            set alongB to ((firstStep as a 64 bit floating-point number) + shift) / divided
+                            set alongC to ((secondStep as a 64 bit floating-point number) + shift) / divided
+                            set sample to a cad vector2 with x ((cornerA's x + (alongB * (cornerB's x - cornerA's x))) + (alongC * (cornerC's x - cornerA's x))) and y ((cornerA's y + (alongB * (cornerB's y - cornerA's y))) + (alongC * (cornerC's y - cornerA's y)))
+                            set inWall to false
+                            loop wallCursor from 0 to the length of wallRings:
+                                if (the length of (the item at wallCursor in wallRings)) >= 3:
+                                    if bim ring (the item at wallCursor in wallRings) encloses sample:
+                                        set inWall to true
+                            if inWall = false:
+                                set sampleHeight to the minimum of roomHeight and (the bim roof headroom at sample over floor height floorHeight under roofs roofPlaces with openings holeRings of holeOwners in modelValue)
+                                set volumeTotal to volumeTotal + (pieceArea * sampleHeight)
+                                set prismTotal to prismTotal + (pieceArea * roomHeight)
+        free cad triangulation mesh
+        loop wallCursor from 0 to the length of wallRings:
+            free (the item at wallCursor in wallRings)
+        free wallRings
+        loop openingCursor from 0 to the length of holeRings:
+            free (the item at openingCursor in holeRings)
+        free holeRings
+        free holeOwners
+        free roofPlaces
+        if prismTotal <= 0.0:
+            return 1.0
+        return volumeTotal / prismTotal
+
 # The spaces of level `levelId`, in the arrangement's order. `index` must index
 # the walls of `modelValue`.
 function the bim spaces of {bim model record:modelValue} on level {a 64 bit integer:levelId} using {bim join index record:index}:
@@ -313,7 +709,13 @@ function the bim spaces of {bim model record:modelValue} on level {a 64 bit inte
 # - `lettable` (VVO, verhuurbaar vloeroppervlak): the usable area less the
 #   spaces marked as not lettable; none can be marked yet, so it equals GO.
 # `grossPairs` runs along the outer faces, `usablePairs` along the outer
-# walls' inner faces.
+# walls' inner faces. Floor with less headroom under a roof than `the bim
+# least usable headroom` is in neither GO nor NVO; `low` is how much of the
+# storey that takes off GO. Per dwelling (`the bim dwelling names of`, each
+# of them, in that order, whether it has floor on this storey or not):
+# `dwellingUsable` and `dwellingNet`, its GO and NVO on the storey. A
+# dwelling's GO runs to the inner faces of the walls round it, a party wall
+# between two dwellings counting to neither.
 class:
     patterns:
         [a|] bim area measures record
@@ -324,6 +726,10 @@ class:
         lettable as a 64 bit floating-point number
         grossPairs as the type of (a cad topology list of a cad vector2)
         usablePairs as the type of (a cad topology list of a cad vector2)
+        low as a 64 bit floating-point number
+        dwellingNames as the type of (a cad topology list of a string)
+        dwellingUsable as the type of (a cad topology list of a 64 bit floating-point number)
+        dwellingNet as the type of (a cad topology list of a 64 bit floating-point number)
 
 # The NEN 2580 areas of level `levelId`. The walls' outlines divide the
 # storey into faces, as for the spaces: faces inside a wall are wall, the
@@ -357,6 +763,8 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
         set edgeFaces to an empty list of an integer
         set faceAreas to an empty list of a 64 bit floating-point number
         set faceInWall to an empty list of a boolean
+        set faceProbes to an empty list of a cad vector2
+        set faceThicknesses to an empty list of a 64 bit floating-point number
         # Faces lying in others as islands (a dormer's walls standing free
         # in an attic): their area is no part of the face around them, and
         # their sides face it rather than the outside.
@@ -388,17 +796,23 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
                 set faceArea to faceArea - islandArea
                 replace item at index regionCursor in regionFaces with (the length of faceAreas)
                 append regionCursor to faceRegions
+                # The thinnest wall it lies in (a building system as 0.3 m).
+                set faceThickness to 1e300
                 loop cursor from 0 to the length of walls:
                     set candidateRing to the item at cursor in rings
                     if (the length of candidateRing) >= 4:
                         if bim ring candidateRing encloses probe:
                             set inWall to true
+                            set faceThickness to the minimum of faceThickness and (the bim wall thickness of (the item at cursor in walls) in modelValue)
                 loop systemCursor from 0 to the length of systemRings:
                     if bim ring (the item at systemCursor in systemRings) encloses probe:
                         set inWall to true
+                        set faceThickness to the minimum of faceThickness and 0.3
+                append faceThickness to faceThicknesses
                 set faceIndex to the length of faceAreas
                 append faceArea to faceAreas
                 append inWall to faceInWall
+                append probe to faceProbes
                 loop edgeCursor from 0 to the length of edges:
                     set edge to the item at edgeCursor in edges
                     append edge's line's start to edgeStarts
@@ -448,15 +862,174 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
                     if meetsOuter and (meetsRoom = false):
                         replace item at index faceCursor in outerWall with true
                         set spreading to true
+        # Each face's floor under a roof lower than `the bim least usable
+        # headroom` over the storey's floor: the low part of its region's
+        # ring less that of the islands lying in it.
+        set storeyFloor to 0.0
+        set storeyFound to the bim level index of levelId in modelValue
+        if storeyFound's valid:
+            set storeyFloor to (the item at storeyFound's position in (modelValue's levels's values))'s elevation
+        # Only a roof coming lower than that somewhere (at a corner: its
+        # underside is a plane) can make floor low; the others are left out.
+        set overPlaces to the bim roof places over floor height storeyFloor in modelValue
+        set roofPlaces to an empty list of an integer
+        loop placeCursor from 0 to the length of overPlaces:
+            set overRoof to the item at (the item at placeCursor in overPlaces) in (modelValue's slabs's values)
+            set lowestUnderside to 1e300
+            loop cornerCursor from 0 to the length of (overRoof's outline's values):
+                set lowestUnderside to the minimum of lowestUnderside and (the bim underside of plate overRoof at (the item at cornerCursor in (overRoof's outline's values)) in modelValue)
+            if lowestUnderside < (storeyFloor + (the bim least usable headroom)):
+                append (the item at placeCursor in overPlaces) to roofPlaces
+        free overPlaces
+        set holeRings to an empty list of the type of (an empty list of a cad vector2)
+        set holeOwners to an empty list of an integer
+        fill bim roof openings of roofPlaces in modelValue into holeRings and holeOwners
+        set regionLow to an empty list of a 64 bit floating-point number
+        loop regionCursor from 0 to the length of faceRings:
+            set ringLow to 0.0
+            if ((the item at regionCursor in regionFaces) >= 0) and ((the length of roofPlaces) > 0):
+                set ringLow to the bim low headroom area inside (the item at regionCursor in faceRings) over floor height storeyFloor under roofs roofPlaces with openings holeRings of holeOwners in modelValue
+            append ringLow to regionLow
+        set faceLow to an empty list of a 64 bit floating-point number
+        loop faceCursor from 0 to the length of faceAreas:
+            set ownRegion to the item at faceCursor in faceRegions
+            set lowHere to the item at ownRegion in regionLow
+            loop regionCursor from 0 to the length of faceRings:
+                if (the item at regionCursor in faceParents) = ownRegion:
+                    set lowHere to lowHere - (the item at regionCursor in regionLow)
+            append (the maximum of 0.0 and lowHere) to faceLow
+        loop openingCursor from 0 to the length of holeRings:
+            free (the item at openingCursor in holeRings)
+        free holeRings
+        free holeOwners
+        free roofPlaces
+        free regionLow
+        # The dwelling of each face (-1 none). A room's: that of a room
+        # object naming a dwelling that holds it; else, round by round, that
+        # of the room across the thinnest wall from it whose dwelling is
+        # known (a partition is thinner than a party wall), or across a room
+        # separation line. A wall's that is not an outer wall: that of the
+        # rooms it meets, none (-2) when they are of two dwellings (a party
+        # wall); one meeting walls only (a junction) that of the walls it
+        # meets, alike.
+        set dwellingNames to the bim dwelling names of modelValue
+        set faceDwellings to an empty list of an integer
+        set faceNeighbours to an empty list of the type of (an empty list of an integer)
+        loop faceCursor from 0 to the length of faceAreas:
+            append -1 to faceDwellings
+            append (an empty list of an integer) to faceNeighbours
+        if (the length of (dwellingNames's values)) > 0:
+            loop cursor from 0 to the length of edgeStarts:
+                set beyond to the item at cursor in across
+                if beyond >= 0:
+                    set ownNeighbours to the item at (the item at cursor in edgeFaces) in faceNeighbours
+                    if (the index of beyond in ownNeighbours) < 0:
+                        append beyond to ownNeighbours
+            loop objectCursor from 0 to the length of (modelValue's spaceObjects's values):
+                set roomObject to the item at objectCursor in (modelValue's spaceObjects's values)
+                if roomObject's levelId = levelId:
+                    set dwellingName to the bim dwelling of space object roomObject's id in modelValue
+                    set dwellingIndex to -1
+                    loop nameCursor from 0 to the length of (dwellingNames's values):
+                        if (the item at nameCursor in (dwellingNames's values)) = dwellingName:
+                            set dwellingIndex to nameCursor
+                    if dwellingIndex >= 0:
+                        loop faceCursor from 0 to the length of faceAreas:
+                            if (the item at faceCursor in faceInWall) = false:
+                                if bim ring (roomObject's outline's values) encloses (the item at faceCursor in faceProbes):
+                                    replace item at index faceCursor in faceDwellings with dwellingIndex
+            set spreadingDwellings to true
+            loop while spreadingDwellings:
+                set spreadingDwellings to false
+                set proposals to an empty list of an integer
+                loop faceCursor from 0 to the length of faceAreas:
+                    set proposal to -1
+                    if ((the item at faceCursor in faceDwellings) = -1) and ((the item at faceCursor in faceInWall) = false):
+                        set bestReach to 1e300
+                        set ownNeighbours to the item at faceCursor in faceNeighbours
+                        loop neighbourCursor from 0 to the length of ownNeighbours:
+                            set between to the item at neighbourCursor in ownNeighbours
+                            if (the item at between in faceInWall) = false:
+                                if ((the item at between in faceDwellings) >= 0) and (bestReach > 0.0):
+                                    set bestReach to 0.0
+                                    set proposal to the item at between in faceDwellings
+                            else if (the item at between in outerWall) = false:
+                                set betweenNeighbours to the item at between in faceNeighbours
+                                loop farCursor from 0 to the length of betweenNeighbours:
+                                    set farFace to the item at farCursor in betweenNeighbours
+                                    if (farFace != faceCursor) and ((the item at farFace in faceInWall) = false):
+                                        if ((the item at farFace in faceDwellings) >= 0) and ((the item at between in faceThicknesses) < bestReach):
+                                            set bestReach to the item at between in faceThicknesses
+                                            set proposal to the item at farFace in faceDwellings
+                    append proposal to proposals
+                loop faceCursor from 0 to the length of faceAreas:
+                    if (the item at faceCursor in proposals) >= 0:
+                        replace item at index faceCursor in faceDwellings with (the item at faceCursor in proposals)
+                        set spreadingDwellings to true
+                free proposals
+            # The walls: by the rooms they meet, then by the walls.
+            loop wallRound from 0 to 2:
+                set spreadingDwellings to true
+                loop while spreadingDwellings:
+                    set spreadingDwellings to false
+                    set proposals to an empty list of an integer
+                    loop faceCursor from 0 to the length of faceAreas:
+                        set proposal to -1
+                        if (((the item at faceCursor in faceDwellings) = -1) and (the item at faceCursor in faceInWall)) and ((the item at faceCursor in outerWall) = false):
+                            set ownNeighbours to the item at faceCursor in faceNeighbours
+                            loop neighbourCursor from 0 to the length of ownNeighbours:
+                                set between to the item at neighbourCursor in ownNeighbours
+                                set counts to (the item at between in faceInWall) = false
+                                if wallRound = 1:
+                                    set counts to (the item at between in faceInWall) and ((the item at between in outerWall) = false)
+                                if counts:
+                                    set betweenDwelling to the item at between in faceDwellings
+                                    if (betweenDwelling >= 0) or ((betweenDwelling = -2) and (wallRound = 1)):
+                                        if proposal = -1:
+                                            set proposal to betweenDwelling
+                                        else if proposal != betweenDwelling:
+                                            set proposal to -2
+                        append proposal to proposals
+                    loop faceCursor from 0 to the length of faceAreas:
+                        if (the item at faceCursor in proposals) != -1:
+                            replace item at index faceCursor in faceDwellings with (the item at faceCursor in proposals)
+                            # The rooms decide in one pass; junctions spread.
+                            if wallRound = 1:
+                                set spreadingDwellings to true
+                    free proposals
+        loop faceCursor from 0 to the length of faceAreas:
+            free (the item at faceCursor in faceNeighbours)
+        free faceNeighbours
+        free faceThicknesses
+        set dwellingUsable to a cad topology list of a 64 bit floating-point number
+        set dwellingNet to a cad topology list of a 64 bit floating-point number
+        loop nameCursor from 0 to the length of (dwellingNames's values):
+            append 0.0 to (dwellingUsable's values)
+            append 0.0 to (dwellingNet's values)
+        loop faceCursor from 0 to the length of faceAreas:
+            set faceDwelling to the item at faceCursor in faceDwellings
+            if faceDwelling >= 0:
+                set faceShare to (the item at faceCursor in faceAreas) - (the item at faceCursor in faceLow)
+                set faceShare to faceShare - (the bim void area on level levelId inside (the item at (the item at faceCursor in faceRegions) in faceRings) in modelValue)
+                if (the item at faceCursor in outerWall) = false:
+                    replace item at index faceDwelling in (dwellingUsable's values) with ((the item at faceDwelling in (dwellingUsable's values)) + faceShare)
+                if (the item at faceCursor in faceInWall) = false:
+                    replace item at index faceDwelling in (dwellingNet's values) with ((the item at faceDwelling in (dwellingNet's values)) + faceShare)
+        free faceDwellings
         set gross to 0.0
         set net to 0.0
         set outerWalls to 0.0
+        set lowUsable to 0.0
         loop faceCursor from 0 to the length of faceAreas:
             set gross to gross + (the item at faceCursor in faceAreas)
             if (the item at faceCursor in faceInWall) = false:
-                set net to net + (the item at faceCursor in faceAreas)
+                set net to net + ((the item at faceCursor in faceAreas) - (the item at faceCursor in faceLow))
             if the item at faceCursor in outerWall:
                 set outerWalls to outerWalls + (the item at faceCursor in faceAreas)
+            else:
+                set lowUsable to lowUsable + (the item at faceCursor in faceLow)
+        free faceLow
+        free faceProbes
         set grossPairs to a cad topology list of a cad vector2
         set usablePairs to a cad topology list of a cad vector2
         loop cursor from 0 to the length of edgeStarts:
@@ -494,7 +1067,7 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
         free noRing
         set gross to gross - voidArea
         set net to net - voidArea
-        set usable to gross - outerWalls
+        set usable to (gross - outerWalls) - lowUsable
         # A storey that only parapets or balustrades enclose (a roof, whose
         # walls are all lower than `the bim least room wall height`, and no
         # building system) has no floor area: it holds no room
@@ -511,7 +1084,11 @@ function the bim area measures of {bim model record:modelValue} on level {a 64 b
             set gross to 0.0
             set net to 0.0
             set usable to 0.0
-        return @intrinsic("construct", a bim area measures record, gross, usable, net, usable, grossPairs, usablePairs)
+            set lowUsable to 0.0
+            loop nameCursor from 0 to the length of (dwellingNames's values):
+                replace item at index nameCursor in (dwellingUsable's values) with 0.0
+                replace item at index nameCursor in (dwellingNet's values) with 0.0
+        return @intrinsic("construct", a bim area measures record, gross, usable, net, usable, grossPairs, usablePairs, lowUsable, dwellingNames, dwellingUsable, dwellingNet)
 
 # A stable 64-bit identity of a space: FNV-1a over its bounding wall ids.
 function the bim identity of {bim space record:space}:
