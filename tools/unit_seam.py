@@ -53,8 +53,8 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import import_closure  # noqa: E402
 import kernel_client  # noqa: E402
+from dynlex_source import declaration, execute_definition  # noqa: E402
 
-FUNCTION = re.compile(r"^(local |exposed |flex )?function (.+):\s*$")
 PARAMETER = re.compile(r"\{([^{}]*)\}")
 SCALARS = {
     "integer": "an integer", "an integer": "an integer", "a 32 bit integer": "an integer",
@@ -83,16 +83,19 @@ class SeamError(Exception):
 # Reading the tree --------------------------------------------------------------
 
 class Definition:
-    def __init__(self, path, line, pattern, local, lines):
+    def __init__(self, path, line, header, lines):
         self.path = path
         self.line = line
-        self.pattern = pattern
-        self.local = local
+        self.header = header
+        self.pattern = header.pattern
+        self.local = header.local
         self.lines = lines  # the whole definition, header included
 
     @property
     def replacement(self):
-        return any(l.strip().startswith("replacement:") for l in self.lines[1:3])
+        return self.header.kind == "replacement" or any(
+            line.strip().startswith("replacement:") for line in self.lines[1:3]
+        )
 
     def parameters(self):
         """(type text or None, name) for each parameter."""
@@ -124,9 +127,9 @@ def definitions_of(path):
     lines = path.read_text(encoding="utf-8").splitlines()
     out = []
     for start, end in top_level_blocks(lines):
-        match = FUNCTION.match(lines[start])
-        if match:
-            out.append(Definition(path, start + 1, match.group(2), match.group(1) == "local ", lines[start:end]))
+        header = declaration(lines[start])
+        if header:
+            out.append(Definition(path, start + 1, header, lines[start:end]))
     return out
 
 
@@ -287,7 +290,7 @@ def element_of(expression, lines, number, members, known):
             assigned = re.match(r"^\s*set " + re.escape(name) + r" to (.+)$", line)
             if assigned:
                 return known(assigned.group(1))
-            if re.match(r"^(local |exposed )?function ", line):
+            if not line[:1].isspace() and declaration(line):
                 return None
         return None
     match = re.fullmatch(r"(\w+)'s values", text)
@@ -297,7 +300,7 @@ def element_of(expression, lines, number, members, known):
             declared = LIST_DECLARATION.match(line)
             if declared and declared.group(1) == name and declared.group(2).startswith("a cad"):
                 return declared.group(3)
-            if re.match(r"^(local |exposed )?function ", line):
+            if not line[:1].isspace() and declaration(line):
                 break
         return None
     match = re.fullmatch(r".*'s (\w+)'s values", text)
@@ -459,18 +462,18 @@ def command_seam(repo, args):
             continue
         rows.append((pattern, "probe"))
         word = stable_word(pattern)
-        probe += [f"function obs seam probe {word} {{probeValue}}:", "    execute:", "        return 0",
+        probe += [f"to get obs seam probe {word} {{probeValue}}:", "    return 0",
                   f"set probed to obs seam probe {word} ({call})"]
         if args.elements and pattern in args.elements:
             kind = args.elements[pattern]
             deeper = kind.startswith("inner ")
             kind = kind[len("inner "):] if deeper else kind
             listed = f"({call})" if kind == "a pointer to a list" else f"(({call})'s values)"
-            probe += [f"function obs seam item probe {word} {{probeValue}}:", "    execute:", "        return 0",
+            probe += [f"to get obs seam item probe {word} {{probeValue}}:", "    return 0",
                       f"set probed to obs seam item probe {word} (the item at 0 in {listed})"]
             if deeper:
                 # A list of lists: the inner lists' items too.
-                probe += [f"function obs seam inner probe {word} {{probeValue}}:", "    execute:", "        return 0",
+                probe += [f"to get obs seam inner probe {word} {{probeValue}}:", "    return 0",
                           f"set probed to obs seam inner probe {word} (the item at 0 in (the item at 0 in {listed}))"]
     out = repo / "build" / "units" / f"{unit.name}-probe.dl"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -486,7 +489,9 @@ def returns_value(definition):
     `execute:` body does when it has a `return` with a value."""
     if definition.replacement:
         return True
-    return any(re.match(r"^\s+return\s+(?!nothing\b)\S", line) for line in definition.lines[1:])
+    return definition.header.kind == "value" or any(
+        re.match(r"^\s+return\s+(?!nothing\b)\S", line) for line in definition.lines[1:]
+    )
 
 
 # Reading the probe's diagnostics -------------------------------------------------
@@ -684,7 +689,7 @@ def shim_and_facade(unit, definition, result, element):
         expression = facade_body[0][len("return "):] if facade_body[0].startswith("return ") else facade_body[0]
         facade = [f"function {definition.pattern}:", f"    replacement: {expression}"]
     else:
-        facade = [f"function {definition.pattern}:", "    execute:"] + ["        " + line for line in facade_body]
+        facade = execute_definition(definition.pattern, facade_body, shape != "nothing")
     return shim, facade
 
 

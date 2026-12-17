@@ -52,9 +52,7 @@ write_self_test_stub() {
     cat > generated/self_test.dl <<'STUB'
 # Written by build.sh generate: the self-test entry of ui/shell/main.dl. The default does
 # nothing; dev-test replaces it with the bundled headless checks.
-function run bim app checks:
-    execute:
-        ignore 0
+to run bim app checks: ignore 0
 STUB
 }
 # The version the application shows (issues #3 and #29).
@@ -66,12 +64,11 @@ write_self_test_bundle() {
     mkdir -p generated
     python3 tools/bundle_tests.py make . generated/app_checks "$@"
     awk '
-        /^print line \(the string form of "=== / && !footer {
-            print "function run bim app checks:"
-            print "    execute:"
+        /^print line "=== / && !footer {
+            print "to run bim app checks:"
             footer = 1
         }
-        { if (footer) print "        " $0; else print }
+        { if (footer) print "    " $0; else print }
     ' generated/app_checks.dl > generated/self_test.dl
 }
 write_composition() {

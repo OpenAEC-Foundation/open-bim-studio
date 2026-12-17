@@ -28,6 +28,8 @@ import pathlib
 import re
 import sys
 
+from dynlex_source import execute_definition
+
 KERNEL_IMPORTS = ["lib/std.dl", "kernel/api/types.dl"]
 
 
@@ -121,8 +123,7 @@ def client_text(exposed, library="obskernel", imports=None):
     for pattern, returns in exposed_functions(exposed):
         names = [name.strip() for _, name in PARAMETER.findall(pattern)]
         call = ", ".join(['@intrinsic("call"', f'"{library}"', f'"{symbol_of(pattern)}"', returns or "nothing"] + names) + ")"
-        lines += ["", f"function {pattern}:", "    execute:"]
-        lines.append(f"        return {call}" if returns else f"        {call}")
+        lines += [""] + execute_definition(pattern, [f"return {call}" if returns else call], returns)
     return "\n".join(lines) + "\n"
 
 

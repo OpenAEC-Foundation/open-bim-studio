@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Build a native preview from the current checkout using patched DynLex 2026.49.0."""
+"""Build a native preview using the CI-pinned DynLex or patched 2026.49.0."""
 import argparse
 import concurrent.futures
 import hashlib

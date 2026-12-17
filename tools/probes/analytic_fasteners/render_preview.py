@@ -23,14 +23,14 @@ body = body.replace('the fragment y coordinate', '(pixelY as a 64 bit floating-p
 parameters = {0: 1.5, 1: .625, 2: .925, 3: .9375, 4: .53125, 5: .1875,
               6: .125, 7: 5., 8: 1., 9: 0., 10: 0., 11: .4, 12: .45,
               13: 660., 14: 480., 15: 8., 16: 1., 17: 1.}
-function = 'function the analytic parameter at {integer:index}:\n    execute:\n'
+function = 'to get the analytic parameter at {integer:index}:\n'
 for key, value in parameters.items():
-    function += f'        if index = {key}:\n            return {value}\n'
-function += '        return 0.0\n'
+    function += f'    if index = {key}:\n        return {value}\n'
+function += '    return 0.0\n'
 channels = ['(the string form of (((' + c + ' * 255.0) clamped between 0.0 and 255.0) as an integer))' for c in ('red', 'green', 'blue')]
-body += f'print (({channels[0]} + (the string form of " ")) + (({channels[1]} + (the string form of " ")) + {channels[2]})) as a line\n'
+body += f'print line (({channels[0]} + (the string form of " ")) + (({channels[1]} + (the string form of " ")) + {channels[2]}))\n'
 generated = 'import tools/probes/analytic_fasteners/field.dl\n\n' + function
-generated += 'print "P3" as a line\nprint "660 480" as a line\nprint "255" as a line\nloop pixelY from 0 to 480:\n    loop pixelX from 0 to 660:\n'
+generated += 'print lines "P3", "660 480" and "255"\nloop pixelY from 0 to 480:\n    loop pixelX from 0 to 660:\n'
 generated += ''.join('        ' + line + '\n' for line in body.splitlines())
 (OUT / 'render-check.dl').write_text(generated)
 with (OUT / 'render-build.log').open('w') as log:

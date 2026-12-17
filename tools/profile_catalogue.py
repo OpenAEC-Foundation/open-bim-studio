@@ -116,9 +116,8 @@ def generated_text(series):
         "# millimetres, records apart by ';' (`bim_profile_catalogue.dl` reads them).",
         "import bim/bim_model.dl",
         "",
-        "function the bim profile catalogue series lines:",
-        "    execute:",
-        "        set seriesLines to an empty list of a string",
+        "to get the bim profile catalogue series lines:",
+        "    set seriesLines to an empty list of a string",
     ]
     for entry in series:
         line = "|".join([
@@ -126,20 +125,19 @@ def generated_text(series):
             field_text(entry["standard"]), field_text(entry["material"]), str(len(entry["profiles"])),
             "1" if entry.get("type_name", "rules") == "catalogue" else "0",
         ])
-        lines.append('        append (the string form of "%s") to seriesLines' % line)
-    lines.append("        return seriesLines")
+        lines.append('    append (the string form of "%s") to seriesLines' % line)
+    lines.append("    return seriesLines")
     lines.append("")
     lines.append("# The profile records of series `seriesCode`, in chunks; none for another code.")
-    lines.append("function the bim profile catalogue chunks of series {integer:seriesCode}:")
-    lines.append("    execute:")
-    lines.append("        set chunkTexts to an empty list of a string")
+    lines.append("to get the bim profile catalogue chunks of series {integer:seriesCode}:")
+    lines.append("    set chunkTexts to an empty list of a string")
     for entry in series:
         records = records_of(entry)
-        lines.append("        if seriesCode = %d:" % entry["code"])
+        lines.append("    if seriesCode = %d:" % entry["code"])
         for start in range(0, len(records), CHUNK):
             text = ";".join(records[start:start + CHUNK])
-            lines.append('            append (the string form of "%s") to chunkTexts' % text)
-    lines.append("        return chunkTexts")
+            lines.append('        append (the string form of "%s") to chunkTexts' % text)
+    lines.append("    return chunkTexts")
     return "\n".join(lines) + "\n"
 
 
