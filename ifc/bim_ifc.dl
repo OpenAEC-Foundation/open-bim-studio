@@ -29,6 +29,7 @@ import units/ifcwrite/below/elements/connection/bim_connection_geometry.dl
 import units/ifcwrite/below/elements/connection/bim_fastener_components.dl
 import units/ifcwrite/below/elements/object/bim_component.dl
 import units/ifcwrite/below/mep/common/bim_equipment.dl
+import units/ifcwrite/below/mep/common/bim_network.dl
 import localisation/bim_utf8.dl
 
 class:
@@ -1796,6 +1797,220 @@ local function write bim ifc steel connections of {bim model record:modelValue} 
 # equipment type is its kind's class (an IfcAirTerminal DIFFUSER of an
 # IfcAirTerminalType, say; `the bim ifc entity of equipment`). An instance
 # drawn in one view only (a 2D detail component) is left out.
+# The opening roof light `instanceValue` (written as `windowNumber`) cut
+# in its roof: an IfcOpeningElement, the opening's outline seen from above
+# extruded from under the roof's underside to over its top there, voiding
+# the roof (IfcRelVoidsElement) and filled by the light
+# (IfcRelFillsElement). Nothing when the roof was not written.
+local function write bim ifc roof opening of light {bim instance record:instanceValue} for {integer:windowNumber} of {bim model record:modelValue} placed in {a pointer to a list:placements} among {a pointer to a list:ownerIds} numbered {a pointer to a list:entityNumbers} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set roofId to the bim roof of light instanceValue's id in modelValue
+        set roofFound to the bim slab index of roofId in modelValue
+        set storeyFound to the bim level index of instanceValue's levelId in modelValue
+        if (roofFound's valid and storeyFound's valid) = false:
+            return nothing
+        set roofNumber to 0
+        loop ownerCursor from 0 to the length of ownerIds:
+            if ((the item at ownerCursor in ownerIds) = roofId) and (roofNumber = 0):
+                set roofNumber to the item at ownerCursor in entityNumbers
+        if roofNumber = 0:
+            return nothing
+        set roofValue to the item at roofFound's position in (modelValue's slabs's values)
+        set storeyElevation to (the item at storeyFound's position in (modelValue's levels's values))'s elevation
+        set corners to the bim roof light opening of type instanceValue's componentId at instanceValue's origin turned instanceValue's angle in modelValue
+        set lowest to 1e300
+        set highest to 0.0 - 1e300
+        set roofThickness to the bim thickness of plate roofValue in modelValue
+        loop corner from 0 to the length of corners:
+            set underside to the bim underside of plate roofValue at (the item at corner in corners) in modelValue
+            set lowest to the minimum of lowest and underside
+            set highest to the maximum of highest and (underside + roofThickness)
+        set openingShape to the bim ifc extrusion through corners depth ((highest - lowest) + 0.1) in context (sink's context) with writer
+        free corners
+        set openingLocal to the bim ifc placement at height ((lowest - storeyElevation) - 0.05) relative to (the item at storeyFound's position in placements) in writer
+        set openingBody to ((the string form of "IFCOPENINGELEMENT(") + (the bim global id for kind 7 of instanceValue's id)) + (the string form of ",$,'Roof light opening',$,$,")
+        set openingBody to (((openingBody + (the bim reference text of openingLocal)) + (the string form of ",")) + (the bim reference text of openingShape)) + (the string form of ",$,.OPENING.)")
+        set openingNumber to write bim entity openingBody to writer
+        relate bim single (the string form of "IFCRELVOIDSELEMENT") named 26 from roofNumber to openingNumber in writer
+        relate bim single (the string form of "IFCRELFILLSELEMENT") named 27 from openingNumber to windowNumber in writer
+
+# The flow direction (IfcFlowDirectionEnum) of port `portIndex` of a unit
+# of kind `kindCode`: what flows out of the unit at it is its SOURCE, what
+# flows in its SINK.
+local function the bim ifc flow of equipment {integer:kindCode} port {integer:portIndex}:
+    execute:
+        if kindCode = bim air handler equipment:
+            # Outside air in, exhaust air out, supply out, extract in.
+            if (portIndex = 0) or (portIndex = 3):
+                return the string form of "SINK"
+            return the string form of "SOURCE"
+        if kindCode = bim radiator equipment:
+            if portIndex = 0:
+                return the string form of "SINK"
+            return the string form of "SOURCE"
+        if kindCode = bim diffuser equipment:
+            return the string form of "SINK"
+        if kindCode = bim grille equipment:
+            return the string form of "SOURCE"
+        if (kindCode = bim toilet equipment) or (kindCode = bim washbasin equipment):
+            if portIndex = 0:
+                return the string form of "SOURCE"
+            return the string form of "SINK"
+        if kindCode = bim floor drain equipment:
+            return the string form of "SOURCE"
+        return the string form of "SOURCEANDSINK"
+
+# The entity written for element `elementId` (the first among `ownerIds`),
+# or 0.
+local function the bim ifc number of element {a 64 bit integer:elementId} among {a pointer to a list:ownerIds} numbered {a pointer to a list:entityNumbers}:
+    execute:
+        loop ownerCursor from 0 to the length of ownerIds:
+            if (the item at ownerCursor in ownerIds) = elementId:
+                return the item at ownerCursor in entityNumbers
+        return 0
+
+# An IfcDistributionPort at `spot` (model coordinates) pointing out along
+# `direction`, flowing `flowWord`, for segments of `roleCode` in a system
+# of `disciplineCode` (0 for none), identified by kind `kindCode` and `key`.
+local function the bim ifc port at {cad vector3:spot} pointing {cad vector3:direction} flowing {a string:flowWord} for role {integer:roleCode} discipline {integer:disciplineCode} keyed {integer:kindCode} and {a 64 bit integer:key} in {bim model record:modelValue} placed in {a pointer to a list:placements} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        # Placed in the lowest storey, at its height above it.
+        set storeyPosition to 0
+        set storeyElevation to 0.0
+        if (the length of (modelValue's levels's values)) > 0:
+            set storeyElevation to (the item at 0 in (modelValue's levels's values))'s elevation
+        set localSpot to a cad vector3 with x spot's x, y spot's y and z (spot's z - storeyElevation)
+        set acrossValue to a cad vector3 with x 1.0, y 0.0 and z 0.0
+        if (the absolute value of direction's x) > 0.9:
+            set acrossValue to a cad vector3 with x 0.0, y 1.0 and z 0.0
+        set portLocal to the bim ifc shared placement at localSpot along direction across acrossValue relative to (the item at storeyPosition in placements) into sink with writer
+        set portWord to the string form of "PIPE"
+        if roleCode = bim duct role:
+            set portWord to the string form of "DUCT"
+        if roleCode = bim cable tray role:
+            set portWord to the string form of "CABLECARRIER"
+        set systemText to the string form of "$"
+        if disciplineCode > 0:
+            set systemText to ((the string form of ".") + (the bim ifc system type of discipline disciplineCode)) + (the string form of ".")
+        set portBody to ((the string form of "IFCDISTRIBUTIONPORT(") + (the bim global id for kind kindCode of key)) + (the string form of ",$,'Port',$,$,")
+        set portBody to ((portBody + (the bim reference text of portLocal)) + (the string form of ",$,.")) + ((flowWord + (the string form of ".,.")) + ((portWord + (the string form of ".,")) + (systemText + (the string form of ")"))))
+        return write bim entity portBody to writer
+
+# The discipline of the system element `elementId` is in, or 0.
+local function the bim ifc discipline of element {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        set systemId to the bim system of element elementId in modelValue
+        if systemId = the bim refused id:
+            return 0
+        set systemFound to the bim system index of systemId in modelValue
+        if systemFound's valid = false:
+            return 0
+        return (the item at systemFound's position in (modelValue's systems's values))'s discipline
+
+# The services network's ports and fittings (`the bim network of`): every
+# connector of a duct, pipe or cable tray (one at each end) and of a placed
+# unit is an IfcDistributionPort nested in its element (IfcRelNests), with
+# its flow direction, its kind of segment and its system's type. A
+# fitting derived at a node (a bend, a transition, a junction at a tee) is
+# an IfcPipeFitting, IfcDuctFitting or IfcCableCarrierFitting of its
+# predefined type with a port toward each element meeting there, each
+# connected to that element's port (IfcRelConnectsPorts); two ports that
+# meet with no fitting between them (a straight joint, a run at a unit's
+# port) are connected to each other. Fittings go into `containedNumbers`
+# on the lowest storey.
+local function write bim ifc ports of {bim model record:modelValue} placed in {a pointer to a list:placements} among {a pointer to a list:ownerIds} numbered {a pointer to a list:entityNumbers} into {a pointer to a list:containedNumbers} owned {a pointer to a list:containedOwners} storeys {a pointer to a list:containedStoreys} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        if (the length of placements) = 0:
+            return nothing
+        set servicesNetwork to the bim network of modelValue
+        set portNumbers to an empty list of an integer
+        set ownerNumbers to an empty list of an integer
+        loop cursor from 0 to the length of (servicesNetwork's connectors's values):
+            set connector to the item at cursor in (servicesNetwork's connectors's values)
+            set ownerNumber to the bim ifc number of element connector's elementId among ownerIds numbered entityNumbers
+            set portNumber to 0
+            if ownerNumber > 0:
+                set flowWord to the string form of "SOURCEANDSINK"
+                set disciplineCode to the bim ifc discipline of element connector's elementId in modelValue
+                set kindCode to the bim equipment kind of instance connector's elementId in modelValue
+                set portKind to 94
+                set portKey to ((connector's elementId * (2 as a 64 bit integer)) + (connector's end as a 64 bit integer))
+                if kindCode != bim no equipment:
+                    set flowWord to the bim ifc flow of equipment kindCode port connector's end
+                    set disciplineCode to the bim discipline of equipment kindCode port connector's end
+                    set portKind to 95
+                    set portKey to ((connector's elementId * (16 as a 64 bit integer)) + (connector's end as a 64 bit integer))
+                set portNumber to the bim ifc port at connector's spot pointing connector's direction flowing flowWord for role connector's role discipline disciplineCode keyed portKind and portKey in modelValue placed in placements using sink with writer
+            append portNumber to portNumbers
+            append ownerNumber to ownerNumbers
+        # Each element's ports nested in it, in connector order.
+        loop cursor from 0 to the length of (servicesNetwork's connectors's values):
+            set ownerNumber to the item at cursor in ownerNumbers
+            set elementId to (the item at cursor in (servicesNetwork's connectors's values))'s elementId
+            set firstOfElement to true
+            loop earlier from 0 to cursor:
+                if (the item at earlier in (servicesNetwork's connectors's values))'s elementId = elementId:
+                    set firstOfElement to false
+            if firstOfElement and (ownerNumber > 0):
+                set nested to an empty list of an integer
+                loop later from cursor to the length of (servicesNetwork's connectors's values):
+                    if ((the item at later in (servicesNetwork's connectors's values))'s elementId = elementId) and ((the item at later in portNumbers) > 0):
+                        append (the item at later in portNumbers) to nested
+                if (the length of nested) > 0:
+                    set nestBody to ((the string form of "IFCRELNESTS(") + (the bim global id for kind 98 of elementId)) + (the string form of ",$,'Ports',$,")
+                    ignore write bim entity ((((nestBody + (the bim reference text of ownerNumber)) + (the string form of ",")) + (the bim ifc list of nested)) + (the string form of ")")) to writer
+                free nested
+        # Fittings at their nodes, and the ports that meet connected.
+        set derivedFittings to the bim fittings of servicesNetwork in modelValue
+        set fittingAt to an empty list of an integer
+        loop nodeCursor from 0 to the length of (servicesNetwork's nodes's values):
+            append -1 to fittingAt
+        loop cursor from 0 to the length of (derivedFittings's values):
+            replace item at index (the item at cursor in (derivedFittings's values))'s nodeIndex in fittingAt with cursor
+        set storeyElevation to (the item at 0 in (modelValue's levels's values))'s elevation
+        loop nodeCursor from 0 to the length of (servicesNetwork's nodes's values):
+            set networkNode to the item at nodeCursor in (servicesNetwork's nodes's values)
+            set memberCount to the length of (networkNode's connectors's values)
+            set fittingSlot to the item at nodeCursor in fittingAt
+            if fittingSlot >= 0:
+                set fittingValue to the item at fittingSlot in (derivedFittings's values)
+                set fittingMesh to the bim shape of derived parts (fittingValue's stubs's values) in modelValue within 0.002
+                set fittingShape to the bim ifc tessellation of fittingMesh in context (sink's context) with writer
+                set fittingLocal to the bim ifc placement at height (0.0 - storeyElevation) relative to (the item at 0 in placements) in writer
+                set fittingClass to the uppercase form of (the bim ifc class of fitting on role fittingValue's role)
+                set fittingName to the bim name of fitting fittingValue's kind
+                set fittingBody to ((fittingClass + (the string form of "(")) + (the bim global id for kind 96 of (nodeCursor as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of fittingName))
+                set fittingBody to ((fittingBody + (the string form of ",$,$,")) + (the bim reference text of fittingLocal)) + (((the string form of ",") + (the bim reference text of fittingShape)) + (((the string form of ",$,.") + (the bim ifc type of fitting fittingValue's kind)) + (the string form of ".)")))
+                set fittingNumber to write bim entity fittingBody to writer
+                append fittingNumber to containedNumbers
+                append the bim refused id to containedOwners
+                append 0 to containedStoreys
+                set fittingDiscipline to 0
+                if fittingValue's systemId != the bim refused id:
+                    set fittingDiscipline to the bim ifc discipline of element fittingValue's firstElementId in modelValue
+                set fittingPorts to an empty list of an integer
+                loop memberCursor from 0 to memberCount:
+                    set connectorIndex to the item at memberCursor in (networkNode's connectors's values)
+                    set connector to the item at connectorIndex in (servicesNetwork's connectors's values)
+                    set fittingPort to the bim ifc port at connector's spot pointing (connector's direction scaled by -1.0) flowing (the string form of "SOURCEANDSINK") for role connector's role discipline fittingDiscipline keyed 97 and (((nodeCursor as a 64 bit integer) * (16 as a 64 bit integer)) + (memberCursor as a 64 bit integer)) in modelValue placed in placements using sink with writer
+                    append fittingPort to fittingPorts
+                    set elementPort to the item at connectorIndex in portNumbers
+                    if elementPort > 0:
+                        set connectBody to ((the string form of "IFCRELCONNECTSPORTS(") + (the bim global id for kind 99 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,")
+                        ignore write bim entity ((((connectBody + (the bim reference text of elementPort)) + (the string form of ",")) + (the bim reference text of fittingPort)) + (the string form of ",$)")) to writer
+                set nestBody to ((the string form of "IFCRELNESTS(") + (the bim global id for kind 100 of (nodeCursor as a 64 bit integer))) + (the string form of ",$,'Ports',$,")
+                ignore write bim entity ((((nestBody + (the bim reference text of fittingNumber)) + (the string form of ",")) + (the bim ifc list of fittingPorts)) + (the string form of ")")) to writer
+                free fittingPorts
+            else if memberCount = 2:
+                set firstPort to the item at (the item at 0 in (networkNode's connectors's values)) in portNumbers
+                set secondPort to the item at (the item at 1 in (networkNode's connectors's values)) in portNumbers
+                if (firstPort > 0) and (secondPort > 0):
+                    set connectBody to ((the string form of "IFCRELCONNECTSPORTS(") + (the bim global id for kind 99 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,")
+                    ignore write bim entity ((((connectBody + (the bim reference text of firstPort)) + (the string form of ",")) + (the bim reference text of secondPort)) + (the string form of ",$)")) to writer
+        free fittingAt
+        free portNumbers
+        free ownerNumbers
+
 local function write bim ifc sketch solids of {bim model record:modelValue} placed in {a pointer to a list:placements} into {a pointer to a list:containedNumbers} owned {a pointer to a list:containedOwners} storeys {a pointer to a list:containedStoreys} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
     execute:
         loop sketchCursor from 0 to the length of (modelValue's sketches's values):
@@ -1847,14 +2062,21 @@ local function write bim ifc sketch solids of {bim model record:modelValue} plac
                             free items
                             set ordinal to the length of (sink's typeKeys's values)
                             set typeBody to ((occurrenceEntity + (the string form of "TYPE(")) + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of definition's name))
-                            set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + (((the string form of "),$,$,.") + predefinedWord) + (the string form of ".)"))
+                            set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + (((the string form of "),$,$,.") + predefinedWord) + (the bim ifc type tail of equipment equipmentKind))
                             set typeNumber to write bim entity typeBody to writer
                             set typeIndex to keep bim ifc shared type typeNumber named definition's name keyed keyText placing mapNumber of (the string form of "") into sink with writer
                     if typeIndex >= 0:
                         set proxyBody to ((occurrenceEntity + (the string form of "(")) + (the bim global id for kind 91 of instanceValue's id)) + ((the string form of ",$,") + (the bim label text of definition's name))
                         set proxyBody to ((proxyBody + (the string form of ",$,$,")) + (the bim reference text of instanceLocal)) + ((the string form of ",") + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values))))
-                        set instanceNumber to write bim entity (proxyBody + (((the string form of ",$,.") + predefinedWord) + (the string form of ".)"))) to writer
+                        # A window (a roof light) also has its overall height
+                        # and width before its predefined type.
+                        set sizesText to the string form of ""
+                        if equipmentKind = bim roof light equipment:
+                            set sizesText to ((the bim real text of (the bim equipment size (bim equipment depth setting) of type definition's id in modelValue)) + (the string form of ",")) + ((the bim real text of (the bim equipment size (bim equipment width setting) of type definition's id in modelValue)) + (the string form of ","))
+                        set instanceNumber to write bim entity (proxyBody + ((((the string form of ",$,") + sizesText) + ((the string form of ".") + predefinedWord)) + (the bim ifc occurrence tail of equipment equipmentKind))) to writer
                         note bim ifc shared occurrence instanceNumber of typeIndex in sink
+                        if equipmentKind = bim roof light equipment:
+                            write bim ifc roof opening of light instanceValue for instanceNumber of modelValue placed in placements among containedOwners numbered containedNumbers using sink with writer
                 if instanceNumber > 0:
                     append instanceNumber to containedNumbers
                     append instanceValue's id to containedOwners
@@ -2516,6 +2738,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
         set sharedTypes to a new bim ifc shared type sink in context bodyContext
         write bim ifc steel connections of modelValue placed in storeyPlacements among containedOwners numbered containedNumbers into containedNumbers owned containedOwners storeys containedStoreys using (the address of sharedTypes) with w
         write bim ifc sketch solids of modelValue placed in storeyPlacements into containedNumbers owned containedOwners storeys containedStoreys using (the address of sharedTypes) with w
+        write bim ifc ports of modelValue placed in storeyPlacements among containedOwners numbered containedNumbers into containedNumbers owned containedOwners storeys containedStoreys using (the address of sharedTypes) with w
         write bim ifc shared types of (the address of sharedTypes) with w
         write bim ifc reinforcement of modelValue placed in storeyPlacements body bodyContext among containedOwners numbered containedNumbers planks plankFloors at plankOrdinals written plankEntities into containedNumbers owned containedOwners storeys containedStoreys with w
         free plankFloors
