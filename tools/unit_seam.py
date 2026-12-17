@@ -1208,6 +1208,18 @@ def command_check(repo, args):
     if quick.exists() and quick.read_text(encoding="utf-8").strip() == tree_digest(repo):
         return
     order = unit_order(repo)
+    # A file that moved to a unit earlier in the order still has its facade in
+    # the unit that held it until that unit is written again, later in the
+    # pass: a second definition of each of its patterns, which hides every
+    # caller from the new unit's seam. The facades of files a unit no longer
+    # holds go first.
+    for name in args.names:
+        unit = Unit(repo, name)
+        folder = unit.folder / "facade"
+        for stale in sorted(folder.rglob("*.dl")) if folder.exists() else []:
+            if stale.relative_to(folder).as_posix() not in unit.files:
+                stale.unlink()
+                print(f"units/{name}: {stale.relative_to(folder).as_posix()} moved to another unit; its facade here is gone")
     # A seam written late in a pass can change what an earlier unit's callers
     # reach (a facade that did not exist yet): passes until one writes nothing.
     for attempt in range(4):
