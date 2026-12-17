@@ -1,0 +1,518 @@
+# SPDX-License-Identifier: MPL-2.0
+# Precast pieces: their piece marks and what the element list says of them.
+#
+# A piece is a precast concrete element: a column or a beam (a linear
+# element of those roles whose type's material is concrete), a wall or a
+# slab of concrete (a wall of concrete leaves and insulation alone, not a
+# cavity wall), and each plank of a hollow-core floor (a
+# building system of one of the library's hollow-core types, `bim system
+# … is a hollow core floor`). Pieces that are one product share a piece
+# mark: the same kind, type, profile and size to the millimetre, the same
+# openings, and the same hosted reinforcement (per reinforcement object its
+# kind, bar count, total length and steel weight; the bars' own marks aside).
+# A mark is a prefix per kind and a number: K a column, B a beam (TL one of
+# T profile, LL one of L profile), W a wall, P a slab or a plank.
+#
+# A mark is kept as the element's IFC property
+# Pset_PrecastConcreteElementFabrication.PieceMark (`the bim piece mark set
+# name`), so it is edited as any property is and travels with the model's
+# file and its IFC. Numbering keeps a mark all pieces of a group share when
+# no earlier group has it, and numbers the other groups after the marks
+# kept. A plank is no element of its own: its mark is the list's.
+#
+# Quantities of one piece: a linear element's profile area times its axis
+# length; a wall's face (its length times its height, or its contour) less
+# its openings' rough areas, times its concrete layers' thickness; a slab's
+# outline less its holes times its concrete thickness; a plank's width times
+# its length times its depth times the share of its section that is
+# concrete (`the bim hollow core net share of`). The concrete's density is
+# the element's (or its type's) Pset_MaterialCommon.MassDensity in kg/m3,
+# else 2400; reinforcement weighs 7850 kg/m3 over its bars' centrelines.
+import units/views/below/bim/bim_model.dl
+import units/views/below/architectural/stairs/bim_stair.dl
+import units/views/below/pattern/common/bim_system_identity.dl
+import units/views/below/elements/linear/bim_profiles.dl
+import units/views/below/elements/planar/bim_evaluate.dl
+import units/views/below/structural/rebar/bim_reinforcement.dl
+import lib/string.dl
+import lib/text.dl
+
+class:
+    patterns:
+        [a|] bim precast piece record
+    members:
+        # The element (for a plank its floor's building system).
+        elementId as a 64 bit integer
+        prefix as a string
+        kind as a string
+        typeName as a string
+        # Its section: a profile ("T 800x650", "400x400"), a wall's height
+        # by thickness, a slab's or plank's width by thickness (millimetres).
+        size as a string
+        # Its length (metres): the axis, the wall's centreline, the slab's
+        # longest edge, the plank's.
+        length as a 64 bit floating-point number
+        # One piece's concrete (m3, kg) and hosted reinforcement (kg).
+        volume as a 64 bit floating-point number
+        concreteMass as a 64 bit floating-point number
+        steelMass as a 64 bit floating-point number
+        # What makes it the product it is (`the bim piece identity`).
+        identity as a string
+        # Its mark: the stored one as read, the numbered one after.
+        mark as a string
+        # Whether it keeps its mark itself (not a plank).
+        stored as a boolean
+
+# The ribbon's commands (Fabrication tab): number the piece marks, open
+# the element list.
+function bim piece marks command:
+    replacement:
+        2480
+function bim element list command:
+    replacement:
+        2481
+
+# The density of concrete when nothing says otherwise (kg/m3).
+function the bim default concrete density:
+    replacement:
+        2400.0
+
+# Whether material `materialName` is concrete (by its name, as the
+# drawings' legends read it).
+function bim material {a string:materialName} is concrete:
+    execute:
+        set lowered to the lowercase form of materialName
+        return (lowered contains "concrete") or (lowered contains "beton")
+
+# `metres` as whole millimetres.
+local function the bim piece millimetres of {a 64 bit floating-point number:metres}:
+    execute:
+        return the string form of ((the rounded value of (metres * 1000.0)) as a 64 bit integer)
+
+# Words that read as a decimal number: the number, else -1.
+local function the bim piece number in {a string:wordsValue}:
+    execute:
+        set byteCount to the length of wordsValue
+        if (byteCount = 0) or (byteCount > 30):
+            return -1.0
+        loop cursor from 0 to byteCount:
+            set readByte to the character at cursor in wordsValue
+            set allowed to ((readByte >= 48) and (readByte <= 57)) or ((readByte = 46) or (readByte = 45))
+            if allowed = false:
+                return -1.0
+        set terminated to a new string buffer containing byteCount bytes
+        copy wordsValue into (the data of terminated) at offset 0
+        store (0 as a byte) into the data of terminated at byteCount
+        set parsed to @intrinsic("call", "libc", "strtod", a 64 bit floating-point number, the data of terminated, 0 as a pointer)
+        if (parsed - parsed) != 0.0:
+            return -1.0
+        return parsed
+
+# The concrete density of element `elementId` of type `typeId` (kg/m3):
+# its Pset_MaterialCommon.MassDensity, else its type's, else 2400.
+function the bim concrete density of {a 64 bit integer:elementId} typed {a 64 bit integer:typeId} in {bim model record:modelValue}:
+    execute:
+        set ownDensity to the bim piece number in (the bim property value (the string form of "MassDensity") of set (the string form of "Pset_MaterialCommon") of elementId in modelValue)
+        if ownDensity > 0.0:
+            return ownDensity
+        set typeDensity to the bim piece number in (the bim property value (the string form of "MassDensity") of set (the string form of "Pset_MaterialCommon") of typeId in modelValue)
+        if typeDensity > 0.0:
+            return typeDensity
+        return the bim default concrete density
+
+# The share of a hollow-core plank's section `depth` metres deep that is
+# concrete, its cores taken out: typical self-weights of 1200 mm planks
+# (about 240, 290, 370, 420 and 520 kg/m2 at 150, 200, 260, 320 and 400 mm)
+# over solid concrete. An assumption until a plank type carries its own.
+function the bim hollow core net share of {a 64 bit floating-point number:depth}:
+    execute:
+        if depth <= 0.175:
+            return 0.65
+        if depth <= 0.23:
+            return 0.62
+        if depth <= 0.29:
+            return 0.59
+        if depth <= 0.36:
+            return 0.55
+        return 0.54
+
+# Whether text `first` sorts before `second`, byte by byte, a prefix first.
+local function bim piece text {a string:first} sorts before {a string:second}:
+    execute:
+        set shared to the minimum of (the length of first) and (the length of second)
+        loop cursor from 0 to shared:
+            set firstByte to ((the character at cursor in first) as an integer) bitwise and 255
+            set secondByte to ((the character at cursor in second) as an integer) bitwise and 255
+            if firstByte != secondByte:
+                return firstByte < secondByte
+        return (the length of first) < (the length of second)
+
+# `texts` in byte order, joined by ";".
+local function the bim piece sorted join of {a pointer to a list:texts}:
+    execute:
+        set ordered to an empty list of a string
+        loop textCursor from 0 to the length of texts:
+            set candidate to the item at textCursor in texts
+            set place to 0
+            loop orderedCursor from 0 to the length of ordered:
+                if (bim piece text candidate sorts before (the item at orderedCursor in ordered)) = false:
+                    set place to orderedCursor + 1
+            insert candidate into ordered at index place
+        set joinedText to ordered joined with ";"
+        free ordered
+        return joinedText
+
+# A mark's text to sort by: its letters, then its number at eight digits,
+# then the rest ("K2" before "K10").
+local function the bim piece mark order of {a string:markText}:
+    execute:
+        set letterEnd to 0
+        set scanning to true
+        loop while scanning and (letterEnd < (the length of markText)):
+            set readByte to the character at letterEnd in markText
+            if (readByte >= 48) and (readByte <= 57):
+                set scanning to false
+            else:
+                set letterEnd to letterEnd + 1
+        set digitEnd to letterEnd
+        set numberValue to 0
+        set scanning to true
+        loop while scanning and (digitEnd < (the length of markText)):
+            set readByte to the character at digitEnd in markText
+            if ((readByte >= 48) and (readByte <= 57)) and (numberValue < 10000000):
+                set numberValue to (numberValue * 10) + ((readByte as an integer) - 48)
+                set digitEnd to digitEnd + 1
+            else:
+                set scanning to false
+        set lettersPart to the substring of markText from 0 spanning letterEnd bytes
+        set restPart to the substring of markText from digitEnd spanning ((the length of markText) - digitEnd) bytes
+        return (lettersPart + (numberValue padded to 8 digits)) + restPart
+
+# Whether mark `first` sorts before mark `second` (`the bim piece mark
+# order of`).
+function bim piece mark {a string:first} sorts before {a string:second}:
+    execute:
+        return bim piece text (the bim piece mark order of first) sorts before (the bim piece mark order of second)
+
+# The reinforcement objects of `modelValue` that have a host: their hosts
+# into `hostIds`, their bars' steel weight (kg) into `hostMasses` and what
+# they are (`kind/bars/total length mm/grams`) into `hostSignatures`.
+local function collect bim hosted reinforcement of {bim model record:modelValue} into {a pointer to a list:hostIds} weighing {a pointer to a list:hostMasses} signed {a pointer to a list:hostSignatures}:
+    execute:
+        loop specCursor from 0 to the length of (modelValue's reinforcements's values):
+            set storedSpec to the item at specCursor in (modelValue's reinforcements's values)
+            if storedSpec's hostId != the bim refused id:
+                set generated to the reinforcement of (the bim hostbound reinforcement storedSpec in modelValue)
+                if generated's valid:
+                    set barMass to 0.0
+                    set barLength to 0.0
+                    loop barCursor from 0 to the length of (generated's bars's values):
+                        set barValue to the item at barCursor in (generated's bars's values)
+                        set barLength to barLength + barValue's length
+                        set barMass to barMass + ((((barValue's diameter * barValue's diameter) * 0.7853981633974483) * barValue's length) * 7850.0)
+                    set signature to ((the string form of storedSpec's kind) + (the string form of "/")) + (the string form of (the length of (generated's bars's values)))
+                    set signature to ((signature + (the string form of "/")) + (the bim piece millimetres of barLength)) + (the string form of "/")
+                    set signature to signature + (the string form of ((the rounded value of (barMass * 1000.0)) as a 64 bit integer))
+                    append storedSpec's hostId to hostIds
+                    append barMass to hostMasses
+                    append signature to hostSignatures
+
+# `basePiece` with the reinforcement its element hosts: its weight added
+# and its signature added to its identity.
+local function the bim piece {bim precast piece record:basePiece} reinforced among {a pointer to a list:hostIds} weighing {a pointer to a list:hostMasses} signed {a pointer to a list:hostSignatures}:
+    execute:
+        set withSteel to basePiece
+        set hostedTexts to an empty list of a string
+        set withSteel's steelMass to 0.0
+        loop hostCursor from 0 to the length of hostIds:
+            if (the item at hostCursor in hostIds) = basePiece's elementId:
+                set withSteel's steelMass to withSteel's steelMass + (the item at hostCursor in hostMasses)
+                append (the item at hostCursor in hostSignatures) to hostedTexts
+        set withSteel's identity to (withSteel's identity + (the string form of "|R:")) + (the bim piece sorted join of hostedTexts)
+        free hostedTexts
+        return withSteel
+
+local function a bim precast piece of {a 64 bit integer:elementId} prefixed {a string:prefixText} as {a string:kindText} of {a string:typeText} sized {a string:sizeText} long {a 64 bit floating-point number:run} holding {a 64 bit floating-point number:concrete} of density {a 64 bit floating-point number:densityValue} known as {a string:identityText} in {bim model record:modelValue}:
+    execute:
+        return @intrinsic("construct", a bim precast piece record, elementId, prefixText, kindText, typeText, sizeText, run, concrete, concrete * densityValue, 0.0, identityText, the bim piece mark of elementId in modelValue, true)
+
+# Whether planar type `wallType` is a precast panel: concrete, or concrete
+# leaves with insulation between (a sandwich panel); not a cavity wall
+# with a leaf of masonry.
+local function bim wall type {bim wall type record:wallType} is precast:
+    execute:
+        set solid to (the length of (wallType's layers's values)) > 0
+        loop layerCursor from 0 to the length of (wallType's layers's values):
+            set lowered to the lowercase form of (the item at layerCursor in (wallType's layers's values))'s material
+            set insulating to (lowered contains "insul") or (lowered contains "isol")
+            if ((bim material lowered is concrete) = false) and (insulating = false):
+                set solid to false
+        return solid and ((the bim concrete thickness of wallType) > 0.0)
+
+# The concrete thickness of planar type `wallType`: its concrete layers'.
+local function the bim concrete thickness of {bim wall type record:wallType}:
+    execute:
+        set total to 0.0
+        loop layerCursor from 0 to the length of (wallType's layers's values):
+            set layer to the item at layerCursor in (wallType's layers's values)
+            if bim material layer's material is concrete:
+                set total to total + layer's thickness
+        return total
+
+# The area of closed ring `points` (either way round).
+local function the bim piece ring area of {a pointer to a list:points}:
+    execute:
+        set total to 0.0
+        set count to the length of points
+        loop cursor from 0 to count:
+            set here to the item at cursor in points
+            set following to the item at (the remainder of (cursor + 1) divided by count) in points
+            set total to total + ((here's x * following's y) - (following's x * here's y))
+        return (the absolute value of total) * 0.5
+
+# The columns and beams of `modelValue` that are concrete, as pieces.
+local function append bim linear pieces of {bim model record:modelValue} into {a pointer to a list:pieceList}:
+    execute:
+        loop linearCursor from 0 to the length of (modelValue's linears's values):
+            set linearValue to the item at linearCursor in (modelValue's linears's values)
+            set linearType to the bim type of linear linearValue in modelValue
+            set columnLike to linearType's role = bim column role
+            set beamLike to linearType's role = bim beam role
+            if (columnLike or beamLike) and (bim material linearType's material is concrete):
+                set shapeProfile to the bim profile of linear type linearType in modelValue
+                set prefixText to the string form of "K"
+                set kindText to the string form of "Column"
+                set sectionText to ((the bim piece millimetres of linearType's width) + (the string form of "x")) + (the bim piece millimetres of linearType's depth)
+                if linearType's round:
+                    set sectionText to (the string form of "D") + (the bim piece millimetres of linearType's width)
+                if beamLike:
+                    set prefixText to the string form of "B"
+                    set kindText to the string form of "Beam"
+                    if shapeProfile's kind = bim t shape profile:
+                        set prefixText to the string form of "TL"
+                    if shapeProfile's kind = bim l shape profile:
+                        set prefixText to the string form of "LL"
+                if shapeProfile's kind = bim t shape profile:
+                    set sectionText to (the string form of "T ") + sectionText
+                if shapeProfile's kind = bim l shape profile:
+                    set sectionText to (the string form of "L ") + sectionText
+                set profileRings to the bim rings of linear type linearType in modelValue at 8 round corners
+                set profileArea to 0.0
+                loop ringCursor from 0 to the length of profileRings:
+                    set profileArea to profileArea + ((the bim profile winding of (the item at ringCursor in profileRings)) * 0.5)
+                    set profileRing to the item at ringCursor in profileRings
+                    free profileRing
+                free profileRings
+                set run to the cad length of (the cad difference of linearValue's finish and linearValue's start)
+                set identityText to ((prefixText + (the string form of "|")) + (the string form of linearType's id)) + (the string form of "|")
+                set identityText to ((identityText + (the bim piece millimetres of run)) + (the string form of "|")) + (the bim piece millimetres of (linearValue's twist + (linearValue's taper's x + linearValue's taper's y)))
+                append (a bim precast piece of linearValue's id prefixed prefixText as kindText of linearType's name sized sectionText long run holding ((the absolute value of profileArea) * run) of density (the bim concrete density of linearValue's id typed linearType's id in modelValue) known as identityText in modelValue) to pieceList
+
+# The walls of `modelValue` with a concrete layer, as pieces.
+local function append bim wall pieces of {bim model record:modelValue} into {a pointer to a list:pieceList}:
+    execute:
+        loop wallCursor from 0 to the length of (modelValue's walls's values):
+            set wallValue to the item at wallCursor in (modelValue's walls's values)
+            set typeFound to the bim wall type index of wallValue's typeId in modelValue
+            if typeFound's valid:
+                set wallType to the item at typeFound's position in (modelValue's wallTypes's values)
+                set concreteDepth to the bim concrete thickness of wallType
+                if (wallType's role = bim wall planar role) and (bim wall type wallType is precast):
+                    set run to the bim centreline length of wallValue
+                    set faceArea to run * wallValue's height
+                    set faceOutline to the bim face contour of wallValue's id in modelValue
+                    if (the length of faceOutline) >= 3:
+                        set faceArea to the bim piece ring area of faceOutline
+                    free faceOutline
+                    set openingTexts to an empty list of a string
+                    loop openingCursor from 0 to the length of (modelValue's openings's values):
+                        set openingValue to the item at openingCursor in (modelValue's openings's values)
+                        set openingTypeFound to the bim opening type index of openingValue's typeId in modelValue
+                        if (openingValue's hostId = wallValue's id) and openingTypeFound's valid:
+                            set openingType to the item at openingTypeFound's position in (modelValue's openingTypes's values)
+                            set faceArea to faceArea - ((the bim rough width of openingType) * (the bim rough height of openingType))
+                            append (((the string form of openingType's id) + (the string form of "@")) + (the bim piece millimetres of openingValue's offset)) to openingTexts
+                    set sizeText to ((the bim piece millimetres of wallValue's height) + (the string form of " x ")) + (the bim piece millimetres of (the bim thickness of wallType))
+                    set identityText to ((the string form of "W|") + (the string form of wallType's id)) + (the string form of "|")
+                    set identityText to ((identityText + (the bim piece millimetres of run)) + (the string form of "x")) + (the bim piece millimetres of wallValue's height)
+                    set identityText to ((identityText + (the string form of "|")) + (the bim piece millimetres of ((the absolute value of wallValue's bulge) + ((the absolute value of wallValue's lean) + (the absolute value of wallValue's rise))))) + (the string form of "|O:")
+                    set identityText to identityText + (the bim piece sorted join of openingTexts)
+                    free openingTexts
+                    append (a bim precast piece of wallValue's id prefixed (the string form of "W") as (the string form of "Wall") of wallType's name sized sizeText long run holding ((the maximum of 0.0 and faceArea) * concreteDepth) of density (the bim concrete density of wallValue's id typed wallType's id in modelValue) known as identityText in modelValue) to pieceList
+
+# The slabs of `modelValue` that are concrete, as pieces.
+local function append bim slab pieces of {bim model record:modelValue} into {a pointer to a list:pieceList}:
+    execute:
+        loop slabCursor from 0 to the length of (modelValue's slabs's values):
+            set slabValue to the item at slabCursor in (modelValue's slabs's values)
+            set concreteDepth to 0.0
+            set typeName to the string form of "Slab"
+            set ownTypeId to the bim refused id
+            set typeFound to the bim type index of plate slabValue in modelValue
+            if typeFound's valid:
+                set plateType to the item at typeFound's position in (modelValue's wallTypes's values)
+                set concreteDepth to the bim concrete thickness of plateType
+                set typeName to plateType's name
+                set ownTypeId to plateType's id
+            else if bim material slabValue's material is concrete:
+                set concreteDepth to slabValue's thickness
+            set corners to slabValue's outline's values
+            if (concreteDepth > 0.0) and ((the length of corners) >= 3):
+                set plan to the bim piece ring area of corners
+                set longest to 0.0
+                set perimeter to 0.0
+                loop cornerCursor from 0 to the length of corners:
+                    set edge to the cad distance from (the item at cornerCursor in corners) to (the item at (the remainder of (cornerCursor + 1) divided by (the length of corners)) in corners)
+                    set perimeter to perimeter + edge
+                    set longest to the maximum of longest and edge
+                set holeRings to the bim plate holes of slabValue's id in modelValue
+                loop holeCursor from 0 to the length of holeRings:
+                    set plan to plan - (the bim piece ring area of (the item at holeCursor in holeRings))
+                set holeCount to the length of holeRings
+                free bim plate holes holeRings
+                set across to plan / (the maximum of 0.001 and longest)
+                set totalDepth to the bim thickness of plate slabValue in modelValue
+                set sizeText to ((the bim piece millimetres of across) + (the string form of " x ")) + (the bim piece millimetres of totalDepth)
+                set identityText to ((the string form of "P|") + (the string form of ownTypeId)) + ((the string form of "|") + slabValue's material)
+                set identityText to ((identityText + (the string form of "|")) + (the bim piece millimetres of totalDepth)) + (the string form of "|")
+                set identityText to ((identityText + (the bim piece millimetres of longest)) + (the string form of "|")) + (the bim piece millimetres of perimeter)
+                set identityText to ((identityText + (the string form of "|")) + (the string form of ((the rounded value of (plan * 10000.0)) as a 64 bit integer))) + (the string form of "|")
+                set identityText to identityText + (the string form of holeCount)
+                append (a bim precast piece of slabValue's id prefixed (the string form of "P") as (the string form of "Slab") of typeName sized sizeText long longest holding ((the maximum of 0.0 and plan) * concreteDepth) of density (the bim concrete density of slabValue's id typed ownTypeId in modelValue) known as identityText in modelValue) to pieceList
+
+# The planks of the hollow-core floors of `modelValue`, one piece each:
+# a plank fills a bay and a row between the joints (as the system's panels
+# do; contours, openings and nested systems aside).
+local function append bim plank pieces of {bim model record:modelValue} into {a pointer to a list:pieceList}:
+    execute:
+        loop systemCursor from 0 to the length of (modelValue's curtains's values):
+            set floorSystem to the item at systemCursor in (modelValue's curtains's values)
+            if bim system floorSystem's id is a hollow core floor in modelValue:
+                set jointGap to the bim joint width of system floorSystem's id in modelValue
+                set plankDepth to the bim joint depth of system floorSystem's id in modelValue
+                set plankName to (the string form of "Hollow-core ") + (the bim piece millimetres of plankDepth)
+                set plankTypeId to the bim panel type of panel -1 of system floorSystem's id in modelValue
+                set plankTypeFound to the bim wall type index of plankTypeId in modelValue
+                if plankTypeFound's valid:
+                    set plankType to the item at plankTypeFound's position in (modelValue's wallTypes's values)
+                    set plankName to plankType's name
+                    if (the bim thickness of plankType) > 0.0:
+                        set plankDepth to the bim thickness of plankType
+                set plankDensity to the bim concrete density of floorSystem's id typed plankTypeId in modelValue
+                set bays to the bim bay count of floorSystem in modelValue
+                set rows to the bim row count of floorSystem in modelValue
+                loop bayCursor from 0 to bays:
+                    set across to ((the bim mullion (bayCursor + 1) along floorSystem in modelValue) - (the bim mullion bayCursor along floorSystem in modelValue)) - jointGap
+                    loop rowCursor from 0 to rows:
+                        set run to ((the bim transom (rowCursor + 1) along floorSystem in modelValue) - (the bim transom rowCursor along floorSystem in modelValue)) - jointGap
+                        if (across > 0.0) and (run > 0.0):
+                            set sizeText to ((the bim piece millimetres of across) + (the string form of " x ")) + (the bim piece millimetres of plankDepth)
+                            set identityText to ((the string form of "HC|") + plankName) + (the string form of "|")
+                            set identityText to ((identityText + sizeText) + (the string form of "|")) + (the bim piece millimetres of run)
+                            set plankVolume to ((across * run) * plankDepth) * (the bim hollow core net share of plankDepth)
+                            set plankPiece to @intrinsic("construct", a bim precast piece record, floorSystem's id, the string form of "P", the string form of "Hollow-core plank", plankName, sizeText, run, plankVolume, plankVolume * plankDensity, 0.0, identityText, the string form of "", false)
+                            append plankPiece to pieceList
+
+# The precast pieces of `modelValue` (columns and beams, walls, slabs,
+# planks, each in the model's order), every one with its mark: the groups
+# of one identity numbered as the file's opening describes.
+function the bim precast pieces of {bim model record:modelValue}:
+    execute:
+        set pieceTable to a cad topology list of a bim precast piece record
+        append bim linear pieces of modelValue into (pieceTable's values)
+        append bim wall pieces of modelValue into (pieceTable's values)
+        append bim slab pieces of modelValue into (pieceTable's values)
+        set hostIds to an empty list of a 64 bit integer
+        set hostMasses to an empty list of a 64 bit floating-point number
+        set hostSignatures to an empty list of a string
+        collect bim hosted reinforcement of modelValue into hostIds weighing hostMasses signed hostSignatures
+        loop pieceCursor from 0 to the length of (pieceTable's values):
+            replace item at index pieceCursor in (pieceTable's values) with (the bim piece (the item at pieceCursor in (pieceTable's values)) reinforced among hostIds weighing hostMasses signed hostSignatures)
+        free hostIds
+        free hostMasses
+        free hostSignatures
+        append bim plank pieces of modelValue into (pieceTable's values)
+        # The groups: one per identity, in the order they first occur.
+        set groupIdentities to an empty list of a string
+        set groupPrefixes to an empty list of a string
+        set groupMarks to an empty list of a string
+        set pieceGroups to an empty list of an integer
+        loop pieceCursor from 0 to the length of (pieceTable's values):
+            set pieceValue to the item at pieceCursor in (pieceTable's values)
+            set groupIndex to -1
+            loop groupCursor from 0 to the length of groupIdentities:
+                if (groupIndex < 0) and ((the item at groupCursor in groupIdentities) = pieceValue's identity):
+                    set groupIndex to groupCursor
+            if groupIndex < 0:
+                set groupIndex to the length of groupIdentities
+                append pieceValue's identity to groupIdentities
+                append pieceValue's prefix to groupPrefixes
+                append (the string form of "") to groupMarks
+            append groupIndex to pieceGroups
+        # A mark every piece of a group has kept stays the group's, unless
+        # an earlier group kept it.
+        set claimed to an empty list of a string
+        loop groupCursor from 0 to the length of groupIdentities:
+            set shared to the string form of ""
+            set agreeing to true
+            set firstSeen to true
+            loop pieceCursor from 0 to the length of (pieceTable's values):
+                if (the item at pieceCursor in pieceGroups) = groupCursor:
+                    set pieceValue to the item at pieceCursor in (pieceTable's values)
+                    if pieceValue's stored = false:
+                        set agreeing to false
+                    if firstSeen:
+                        set shared to pieceValue's mark
+                        set firstSeen to false
+                    else if pieceValue's mark != shared:
+                        set agreeing to false
+            set taken to false
+            loop claimCursor from 0 to the length of claimed:
+                if (the item at claimCursor in claimed) = shared:
+                    set taken to true
+            if (agreeing and ((the length of shared) > 0)) and (taken = false):
+                replace item at index groupCursor in groupMarks with shared
+                append shared to claimed
+        # The other groups: their prefix and the first number not claimed.
+        loop groupCursor from 0 to the length of groupIdentities:
+            if (the length of (the item at groupCursor in groupMarks)) = 0:
+                set ordinal to 1
+                set candidate to (the item at groupCursor in groupPrefixes) + (the string form of ordinal)
+                set searching to true
+                loop while searching:
+                    set taken to false
+                    loop claimCursor from 0 to the length of claimed:
+                        if (the item at claimCursor in claimed) = candidate:
+                            set taken to true
+                    if taken:
+                        set ordinal to ordinal + 1
+                        set candidate to (the item at groupCursor in groupPrefixes) + (the string form of ordinal)
+                    else:
+                        set searching to false
+                replace item at index groupCursor in groupMarks with candidate
+                append candidate to claimed
+        loop pieceCursor from 0 to the length of (pieceTable's values):
+            set pieceValue to the item at pieceCursor in (pieceTable's values)
+            set pieceValue's mark to the item at (the item at pieceCursor in pieceGroups) in groupMarks
+            replace item at index pieceCursor in (pieceTable's values) with pieceValue
+        free groupIdentities
+        free groupPrefixes
+        free groupMarks
+        free pieceGroups
+        free claimed
+        return pieceTable
+
+# Every precast element of `target` given its piece mark (`the bim precast
+# pieces of`); how many marks changed.
+function number bim piece marks in {a pointer to a bim model record:target}:
+    execute:
+        set pieceTable to the bim precast pieces of (@intrinsic("dereference", target))
+        set changedCount to 0
+        loop pieceCursor from 0 to the length of (pieceTable's values):
+            set pieceValue to the item at pieceCursor in (pieceTable's values)
+            if pieceValue's stored:
+                set kept to the bim piece mark of pieceValue's elementId in (@intrinsic("dereference", target))
+                if kept != pieceValue's mark:
+                    set bim property (the bim piece mark property name) of set (the bim piece mark set name) of pieceValue's elementId to pieceValue's mark typed (the string form of "IfcLabel") in target
+                    set changedCount to changedCount + 1
+        return changedCount
