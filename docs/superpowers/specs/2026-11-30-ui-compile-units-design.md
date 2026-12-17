@@ -14,7 +14,7 @@ five (§5b), after each unit was given its own trimmed view of the units
 below it. Every closure is at most 29,857 lines; `ui/shell/main.dl`'s is
 25,410. The program's own compile, which no cut of its imports touched, fell
 from 170 s to 9.6 s once the frame loop's state stood in one record (§7a).
-**Date:** 2026-11-30, updated 2026-12-01, 2026-12-02 (three times) and 2026-12-17
+**Date:** 2026-11-30, updated 2026-12-01, 2026-12-02 (three times) and 2026-12-17 (twice)
 **Builds on:** ADR-0008 (`docs/architecture/decisions/0008-compile-units-with-c-abi-seams.md`),
 `docs/superpowers/specs/2026-10-27-restructuring-design.md` §5, §6 and §11,
 `docs/notes/build-times.md`, `docs/notes/layering.md`.
@@ -519,6 +519,48 @@ reports a unit whose files changed.
 
 The other units' closures moved by at most 650 lines (their below files
 were written again); the largest is now scene at 29,049.
+
+## 5d. Headroom for the scene (measured, 2026-12-17, on `1b625259`)
+
+**The problem.** By `1b625259` the scene unit's closure had grown to
+29,413 lines. Its files form one import cycle round the dispatchers
+(`generated/compose.dl` imports every module's `scene.dl`, which imports
+`viewer/bim_scene.dl`, which imports the evaluation, which imports
+`generated/compose.dl`), so the files that no scene file imports, the cut
+of §5c, are only about 1,450 lines: not enough. The view definitions are
+the other way round: the scene imports them, and they import nothing of
+the scene, only the model.
+
+- **viewdefs**, directly below scene (after model, connections and gpu):
+  `views/common`'s view record and its rules, the category tree, the view
+  filters, crops, callouts and hidden elements, and
+  `views/drawings/bim_drawing_standard.dl` (7 files, 3,892 lines, 229 seam
+  patterns). No file changed except in its import lines (written by
+  `unit_seam.py imports`). The scene calls them through
+  `units/scene/below/views/`; the scene's own seam fell from 443 to 214
+  patterns, its entry from 1,921 to 1,092 lines.
+
+| unit | closure before | after |
+|---|---|---|
+| scene | 29,413 | 24,701 |
+| viewdefs (new) | — | 16,572 |
+| `ui/shell/main.dl` | 27,353 | 27,368 |
+
+The other units' closures moved by at most 15 lines. The largest unit
+closures now are plan (28,445), model (27,351) and shell (26,673).
+
+| run (empty `build/units`, kernel built) | before | after |
+|---|---|---|
+| `build.sh dev` | 3:45 (217 s CPU), 1.19 GB | 3:47 (219 s CPU), 1.19 GB |
+
+**A fault the cut found.** A file that moves to a unit earlier in the order
+than the unit that held it keeps its old facade until that unit is written
+again, later in the same pass. The old facade defines each of the file's
+patterns a second time, so the new unit's seam search found no caller at
+all (0 patterns) and the scene, refreshed next, did not compile.
+`unit_seam.py check` now removes, before its passes, the facades of files
+a unit no longer holds. (When a file moves up, as in §5c, the old unit
+comes first and its own refresh removed them in time.)
 
 ## 6. The kernel
 

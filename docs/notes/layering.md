@@ -89,3 +89,6 @@ more edges (35 to 30); `units/app/UNIT` lists the program's own files.
 On 2026-12-17 the model and the panels units each gave up a group of files
 to a new unit directly above them (connections above model, windows above
 panels), so both have headroom under the 30,000-line ceiling.
+Later that day the scene unit gave up the view definitions (`views/common`
+and the drawing standards) to a new unit directly below it, viewdefs, which
+stands on the model alone; the scene calls it through its below files.
