@@ -734,6 +734,16 @@ def bending_schedule_tool(arguments: dict) -> dict:
     return text_result(current_modeller().request("bending", path) if path else current_modeller().request("bending"))
 
 
+@tool("element_list", "Write the precast element list (piece marks, counts, sizes, concrete volume and weight, "
+      "reinforcement weight, as Fabrication > Element list shows it) as CSV to `path`; answers the path.",
+      {"path": {"type": "string", "description": "Absolute path of the CSV; default bim-element-list.csv in the "
+                "modeller's working folder."}}, [])
+def element_list_tool(arguments: dict) -> dict:
+    path = arguments.get("path", "")
+    return text_result(current_modeller().request("elementlist", path, timeout=120.0) if path
+                       else current_modeller().request("elementlist", timeout=120.0))
+
+
 # The tab codes of `ui/panels/bim_ui.dl`; the discipline (Discipline menu) decides which of them show.
 RIBBON_TABS = ("Home", "MEP", "Sketch", "Modify", "View", "Model", "Collaborate", "Concrete+Rebar",
                "Structural Steel", "Wood/Steel Framing", "Fabrication", "Structural", "IFC")
