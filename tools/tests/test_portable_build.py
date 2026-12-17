@@ -1,5 +1,6 @@
 """Regression checks for the isolated DynLex release build."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,13 @@ import portable_build as build
 
 
 class PortableBuildTest(unittest.TestCase):
+    def test_preview_includes_language_catalogues(self):
+        with tempfile.TemporaryDirectory() as output:
+            build.copy_catalogues(Path(output))
+            for locale in ('en', 'nl', 'lo'):
+                path = Path('localisation/messages') / f'{locale}.json'
+                self.assertEqual((Path(output) / path).read_bytes(), (build.ROOT / path).read_bytes())
+
     def test_test_programs_import_existing_unit_files(self):
         for source in build.ROOT.glob('*/*/tests/*.dl'):
             if source.parts[-4] in ('build', 'tools'):

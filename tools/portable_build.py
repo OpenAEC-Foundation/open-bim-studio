@@ -29,7 +29,15 @@ def libraries(target):
     return flags
 
 
+def copy_catalogues(destination):
+    folder = destination / 'localisation/messages'
+    folder.mkdir(parents=True, exist_ok=True)
+    for locale in ('en', 'nl', 'lo'):
+        shutil.copy2(ROOT / 'localisation/messages' / f'{locale}.json', folder)
+
+
 def prepare(stage, target):
+    copy_catalogues(stage)
     files = subprocess.check_output(['git', 'ls-files', '-z', '*.dl'], cwd=ROOT).decode().split('\0')
     for name in filter(None, files):
         path = stage / name
@@ -185,6 +193,7 @@ def link_and_package(stage, compiler, objects, target, windows_checks=False):
     subprocess.run([*link, *objects, runtime, *flags, '-o', program], check=True)
     for folder in ['fonts', 'icons']:
         shutil.copytree(ROOT / 'ui/shell' / folder, package / folder, dirs_exist_ok=True)
+    copy_catalogues(package)
     for source, folder, pattern in [('viewer/shaders', 'shaders', '*.spv'),
                                     ('exchange/import', 'import', '*.py'),
                                     ('installer/licenses', 'licenses', '*')]:
