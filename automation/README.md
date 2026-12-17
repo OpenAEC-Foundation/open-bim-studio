@@ -58,6 +58,7 @@ Windows; request and response contents are UTF-8.
 | `fit_view`, `ribbon_tab` | Native view fitting and ribbon tab selection |
 | `screenshot` | MCP `image/png` content; optional `save_to` path |
 | `run_sentence` | One sentence of the command line, e.g. `draw a wall from (0, 0) to (5, 0)` |
+| `bending_schedule` | The reinforcement bending schedule written as HTML and TSV, without the window |
 | `ui_window`, `ui_click`, `ui_move`, `ui_drag`, `ui_key`, `ui_type`, `ui_scroll` | Windows window binding and visible UI control |
 
 Model creation and plan coordinates use metres. `set_property` values use

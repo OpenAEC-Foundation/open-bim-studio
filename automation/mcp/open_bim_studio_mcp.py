@@ -725,6 +725,15 @@ def save_tool(arguments: dict) -> dict:
     return text_result(modeller.request("save", path, timeout=120.0) if path else modeller.request("save", timeout=120.0))
 
 
+@tool("bending_schedule", "Write the reinforcement bending schedule (as E on Fabrication > Bending schedule does) "
+      "to `path`.html and `path`.tsv, without the window; answers both paths and the number of rows.",
+      {"path": {"type": "string", "description": "Absolute path without extension; default "
+                "bim-bending-schedule in the modeller's working folder."}}, [])
+def bending_schedule_tool(arguments: dict) -> dict:
+    path = arguments.get("path", "")
+    return text_result(current_modeller().request("bending", path) if path else current_modeller().request("bending"))
+
+
 # The tab codes of `ui/panels/bim_ui.dl`; the discipline (Discipline menu) decides which of them show.
 RIBBON_TABS = ("Home", "MEP", "Sketch", "Modify", "View", "Model", "Collaborate", "Concrete+Rebar",
                "Structural Steel", "Wood/Steel Framing", "Fabrication", "Structural", "IFC")
