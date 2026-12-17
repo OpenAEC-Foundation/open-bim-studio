@@ -19,6 +19,7 @@ is in the repository README.
 | `plan-performance.md` | The plan performance investigation | `PLAN-PERFORMANCE.md` |
 | `reinforcement-library.md` | The reinforcement library | `REINFORCEMENT-LIBRARY.md` |
 | `reinforcement-scope.md` | The reinforcement scope | `REINFORCEMENT-SCOPE.md` |
+| `prestressing-strands.md` | Prestressing strands: the strand kind, where a hollow-core floor's pattern lives, schedules and IFC | new |
 | `roof-editing-wip.md` | Roof editing, work in progress | `ROOF-EDITING-WIP.md` |
 | `sheet-workspace.md` | The sheet workspace | `SHEET-WORKSPACE.md` |
 | `vector-rendering.md` | Vector reference rendering | `VECTOR-RENDERING.md` |

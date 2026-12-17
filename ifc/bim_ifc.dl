@@ -15,6 +15,9 @@ import units/ifcwrite/below/viewer/bim_mesh.dl
 import units/ifcwrite/below/viewer/bim_scene.dl
 import units/ifcwrite/below/bim/bim_project_settings.dl
 import units/ifcwrite/below/elements/linear/bim_precast_joints.dl
+import units/ifcwrite/below/structural/rebar/bim_reinforcement.dl
+import units/ifcwrite/below/structural/rebar/bim_reinforcement_owner.dl
+import units/ifcwrite/below/structural/rebar/bim_strands.dl
 import localisation/bim_utf8.dl
 
 class:
@@ -648,6 +651,322 @@ local function the bim ifc entity of {a 64 bit integer:ownerId} among {a pointer
                 return the item at ownerCursor in numbers
         return 0
 
+# ------------------------------------------------------------ reinforcement
+
+# A length written short: to a hundredth of a millimetre (metres), trailing
+# zeros dropped, with the decimal point STEP requires.
+local function the bim short real text of {a 64 bit floating-point number:value}:
+    execute:
+        set buffer to a new string buffer containing 32 bytes
+        set written to @intrinsic("variadic call", "libc", "snprintf", integer, 3, the data of buffer, 33 as a word sized unsigned integer, "%.5f", value)
+        set digits to the substring of buffer from 0 spanning written bytes
+        loop while (the length of digits) > 1:
+            set lastByte to the character at ((the length of digits) - 1) in digits
+            if lastByte = (48 as a byte):
+                set digits to the substring of digits from 0 spanning ((the length of digits) - 1) bytes
+            else:
+                return digits
+        return digits
+
+# The body of a bar or strand `barValue` (coordinates of its storey): a
+# disk of its diameter swept along its centre line, an indexed poly curve
+# of its points; a bent bar along its unrounded polyline with its bends
+# rounded at its bend radius (IfcSweptDiskSolidPolygonal's FilletRadius).
+local function the bim ifc bar shape of {reinforcement bar:barValue} in context {integer:shapeContext} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set polygonal to ((the length of (barValue's corners's values)) >= 3) and (barValue's bendRadius > 0.0)
+        set pathPoints to barValue's points's values
+        if polygonal:
+            set pathPoints to barValue's corners's values
+        set pointText to the string form of "IFCCARTESIANPOINTLIST3D(("
+        loop cursor from 0 to the length of pathPoints:
+            set spot to the item at cursor in pathPoints
+            if cursor > 0:
+                set pointText to pointText + (the string form of ",")
+            set pointText to pointText + ((((the string form of "(") + (the bim short real text of spot's x)) + (((the string form of ",") + (the bim short real text of spot's y)) + (the string form of ","))) + ((the bim short real text of spot's z) + (the string form of ")")))
+        set pointEnding to the string form of "))"
+        if writer's schema43:
+            set pointEnding to the string form of "),$)"
+        set pointList to write bim entity (pointText + pointEnding) to writer
+        set curve to write bim entity (((the string form of "IFCINDEXEDPOLYCURVE(") + (the bim reference text of pointList)) + (the string form of ",$,.F.)")) to writer
+        set solidText to ((the string form of "IFCSWEPTDISKSOLID(") + (the bim reference text of curve)) + (((the string form of ",") + (the bim short real text of (barValue's diameter * 0.5))) + (the string form of ",$,$,$)"))
+        if polygonal:
+            set solidText to ((the string form of "IFCSWEPTDISKSOLIDPOLYGONAL(") + (the bim reference text of curve)) + (((the string form of ",") + (the bim short real text of (barValue's diameter * 0.5))) + (the string form of ",$,$,$,"))
+            set solidText to (solidText + (the bim short real text of barValue's bendRadius)) + (the string form of ")")
+        set solid to write bim entity solidText to writer
+        set representation to write bim entity ((((the string form of "IFCSHAPEREPRESENTATION(") + (the bim reference text of shapeContext)) + (the string form of ",'Body','AdvancedSweptSolid',(")) + ((the bim reference text of solid) + (the string form of "))"))) to writer
+        return write bim entity (((the string form of "IFCPRODUCTDEFINITIONSHAPE($,$,(") + (the bim reference text of representation)) + (the string form of "))")) to writer
+
+# The IfcReinforcingBarTypeEnum of a bar of reinforcement `spec`: a closed
+# hoop of a cage a LIGATURE, any other bar MAIN.
+local function the bim ifc bar type of {reinforcement bar:barValue} in {reinforcement definition:spec}:
+    execute:
+        if (spec's kind = 1) and barValue's closed:
+            return the string form of ".LIGATURE."
+        return the string form of ".MAIN."
+
+# What a bar of reinforcement `spec` is shaped as (the type's ElementType).
+local function the bim ifc bar shape name of {reinforcement bar:barValue} in {reinforcement definition:spec}:
+    execute:
+        if barValue's closed:
+            return the string form of "Hoop"
+        if spec's kind = 3:
+            return the string form of "L bar"
+        if spec's kind = 4:
+            return the string form of "U bar"
+        if spec's kind = 6:
+            return the string form of "Strand"
+        return the string form of "Straight bar"
+
+# A ribbed steel's bars are TEXTURED; of another or none nothing is said.
+local function the bim ifc bar surface of {a string:steelKey}:
+    execute:
+        set upper to the uppercase form of steelKey
+        if (upper starts with "B500") or (upper starts with "FEB"):
+            return the string form of ".TEXTURED."
+        return the string form of "$"
+
+# Where reinforcement is written: the IfcElementAssembly
+# (REINFORCEMENT_UNIT) of each element it belongs to on each storey, its
+# placement, and the bars and strands it aggregates.
+class:
+    patterns:
+        [a|] bim ifc rebar sink record
+    members:
+        ownerNumbers as the type of (a cad topology list of an integer)
+        storeyPositions as the type of (a cad topology list of an integer)
+        assemblyNumbers as the type of (a cad topology list of an integer)
+        barPlacements as the type of (a cad topology list of an integer)
+        memberAssemblies as the type of (a cad topology list of an integer)
+        memberNumbers as the type of (a cad topology list of an integer)
+        typeKeys as the type of (a cad topology list of a string)
+        typeNumbers as the type of (a cad topology list of an integer)
+        typeSteels as the type of (a cad topology list of a string)
+        occurrenceTypes as the type of (a cad topology list of an integer)
+        occurrenceNumbers as the type of (a cad topology list of an integer)
+        looseNumbers as the type of (a cad topology list of an integer)
+        looseStoreys as the type of (a cad topology list of an integer)
+        placementStoreys as the type of (a cad topology list of an integer)
+        loosePlacements as the type of (a cad topology list of an integer)
+
+# The assembly for element entity `ownerNumber` (keyed `ownerKey` for its
+# GlobalId) on storey `storeyPosition`, made when first asked: its index
+# among the sink's assemblies.
+local function the bim ifc rebar assembly of {integer:ownerNumber} keyed {a 64 bit integer:ownerKey} on {integer:storeyPosition} placed in {a pointer to a list:placements} into {a pointer to a bim ifc rebar sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        loop assemblyCursor from 0 to the length of (sink's assemblyNumbers's values):
+            if ((the item at assemblyCursor in (sink's ownerNumbers's values)) = ownerNumber) and ((the item at assemblyCursor in (sink's storeyPositions's values)) = storeyPosition):
+                return assemblyCursor
+        set assemblyLocal to the bim ifc placement at height 0.0 relative to (the item at storeyPosition in placements) in writer
+        set assemblyBody to ((the string form of "IFCELEMENTASSEMBLY(") + (the bim global id for kind 61 of ownerKey)) + (the string form of ",$,'Reinforcement',$,$,")
+        set assemblyNumber to write bim entity ((assemblyBody + (the bim reference text of assemblyLocal)) + (the string form of ",$,$,.FACTORY.,.REINFORCEMENT_UNIT.)")) to writer
+        append ownerNumber to (sink's ownerNumbers's values)
+        append storeyPosition to (sink's storeyPositions's values)
+        append assemblyNumber to (sink's assemblyNumbers's values)
+        append (the bim ifc placement at height 0.0 relative to assemblyLocal in writer) to (sink's barPlacements's values)
+        return (the length of (sink's assemblyNumbers's values)) - 1
+
+# The placement bars on storey `storeyPosition` that belong to no element
+# share, made when first asked.
+local function the bim ifc loose bar placement on {integer:storeyPosition} placed in {a pointer to a list:placements} into {a pointer to a bim ifc rebar sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        loop placementCursor from 0 to the length of (sink's loosePlacements's values):
+            if (the item at placementCursor in (sink's placementStoreys's values)) = storeyPosition:
+                return the item at placementCursor in (sink's loosePlacements's values)
+        set made to the bim ifc placement at height 0.0 relative to (the item at storeyPosition in placements) in writer
+        append storeyPosition to (sink's placementStoreys's values)
+        append made to (sink's loosePlacements's values)
+        return made
+
+# The IfcReinforcingBarType or IfcTendonType of bars marked as `barValue`
+# of reinforcement `spec` (one per mark, diameter and steel), written when
+# first met: its index among the sink's types.
+local function the bim ifc rebar type of {reinforcement bar:barValue} in {reinforcement definition:spec} into {a pointer to a bim ifc rebar sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set keyText to ((barValue's mark + (the string form of "|")) + (the reinforcement millimetres of barValue's diameter)) + (the string form of "|")
+        set steelText to spec's steelKey
+        if (spec's kind = 1) and barValue's closed:
+            set steelText to spec's secondarySteelKey
+        set keyText to (keyText + steelText) + (the string form of "|")
+        if spec's kind = 6:
+            set keyText to keyText + (the string form of "T")
+        loop typeCursor from 0 to the length of (sink's typeKeys's values):
+            if (the item at typeCursor in (sink's typeKeys's values)) = keyText:
+                return typeCursor
+        set ordinal to the length of (sink's typeKeys's values)
+        set sectionArea to (barValue's diameter * barValue's diameter) * 0.7853981633974483
+        set typeBody to the string form of ""
+        if spec's kind = 6:
+            set sectionArea to the reinforcement strand area of barValue's diameter
+            set typeBody to ((the string form of "IFCTENDONTYPE(") + (the bim global id for kind 64 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+            set typeBody to (typeBody + (the string form of ",$,$,$,$,$,'Strand',.STRAND.,")) + ((the bim short real text of barValue's diameter) + (the string form of ","))
+            set typeBody to (typeBody + (the uppercase form of (the bim real text of sectionArea))) + (the string form of ",$)")
+        else:
+            set typeBody to ((the string form of "IFCREINFORCINGBARTYPE(") + (the bim global id for kind 62 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+            set typeBody to ((typeBody + (the string form of ",$,$,$,$,$,")) + (the bim label text of (the bim ifc bar shape name of barValue in spec))) + ((the string form of ",") + (the bim ifc bar type of barValue in spec))
+            set typeBody to ((typeBody + (the string form of ",")) + (the bim short real text of barValue's diameter)) + (((the string form of ",") + (the uppercase form of (the bim real text of sectionArea))) + (the string form of ",$,"))
+            set typeBody to (typeBody + (the bim ifc bar surface of steelText)) + (the string form of ",$,$)")
+        append keyText to (sink's typeKeys's values)
+        append (write bim entity typeBody to writer) to (sink's typeNumbers's values)
+        append steelText to (sink's typeSteels's values)
+        return ordinal
+
+# The bars of `generated` (reinforcement `spec`, the `pieceIndex`th piece
+# of it, `firstSerial` its first bar's serial) as IfcReinforcingBar, or as
+# IfcTendon (STRAND, its prestress) for strands: into the assembly of
+# element entity `ownerNumber` (keyed `ownerKey`) on storey
+# `storeyPosition`, else contained in that storey.
+local function write bim ifc bars of {reinforcement result:generated} for {reinforcement definition:spec} from serial {a 64 bit integer:firstSerial} owned by {integer:ownerNumber} keyed {a 64 bit integer:ownerKey} on {integer:storeyPosition} placed in {a pointer to a list:placements} body {integer:barContext} into {a pointer to a bim ifc rebar sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set assemblyIndex to -1
+        set barLocal to 0
+        if ownerNumber > 0:
+            set assemblyIndex to the bim ifc rebar assembly of ownerNumber keyed ownerKey on storeyPosition placed in placements into sink with writer
+            set barLocal to the item at assemblyIndex in (sink's barPlacements's values)
+        else:
+            set barLocal to the bim ifc loose bar placement on storeyPosition placed in placements into sink with writer
+        set tagText to (the string form of "'") + ((the string form of spec's id) + (the string form of "'"))
+        loop barCursor from 0 to the length of (generated's bars's values):
+            set barValue to the item at barCursor in (generated's bars's values)
+            set typeIndex to the bim ifc rebar type of barValue in spec into sink with writer
+            set barShape to the bim ifc bar shape of barValue in context barContext with writer
+            set barSerial to firstSerial + (barCursor as a 64 bit integer)
+            set steelText to the item at typeIndex in (sink's typeSteels's values)
+            set barBody to the string form of ""
+            if spec's kind = 6:
+                set strandArea to the reinforcement strand area of barValue's diameter
+                set barBody to ((the string form of "IFCTENDON(") + (the bim global id for kind 63 of barSerial)) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+                set barBody to ((barBody + (the string form of ",$,$,")) + (the bim reference text of barLocal)) + (((the string form of ",") + (the bim reference text of barShape)) + (the string form of ","))
+                set barBody to ((barBody + tagText) + (the string form of ",")) + ((the bim label text of steelText) + (the string form of ",.STRAND.,"))
+                set barBody to ((barBody + (the bim short real text of barValue's diameter)) + (the string form of ",")) + ((the uppercase form of (the bim real text of strandArea)) + (the string form of ","))
+                set barBody to ((barBody + (the uppercase form of (the bim real text of ((spec's prestress * 1000000.0) * strandArea)))) + (the string form of ",")) + ((the bim real text of (spec's prestress * 1000000.0)) + (the string form of ",$,$,$)"))
+            else:
+                set barBody to ((the string form of "IFCREINFORCINGBAR(") + (the bim global id for kind 60 of barSerial)) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+                set barBody to ((barBody + (the string form of ",$,$,")) + (the bim reference text of barLocal)) + (((the string form of ",") + (the bim reference text of barShape)) + (the string form of ","))
+                set barBody to ((barBody + tagText) + (the string form of ",")) + ((the bim label text of steelText) + (the string form of ","))
+                set barBody to ((barBody + (the bim short real text of barValue's diameter)) + (the string form of ",")) + ((the uppercase form of (the bim real text of ((barValue's diameter * barValue's diameter) * 0.7853981633974483))) + (the string form of ","))
+                set barBody to ((barBody + (the bim short real text of barValue's length)) + (the string form of ",")) + ((the bim ifc bar type of barValue in spec) + (the string form of ","))
+                set barBody to (barBody + (the bim ifc bar surface of steelText)) + (the string form of ")")
+            set barNumber to write bim entity barBody to writer
+            append typeIndex to (sink's occurrenceTypes's values)
+            append barNumber to (sink's occurrenceNumbers's values)
+            if assemblyIndex >= 0:
+                append assemblyIndex to (sink's memberAssemblies's values)
+                append barNumber to (sink's memberNumbers's values)
+            else:
+                append barNumber to (sink's looseNumbers's values)
+                append storeyPosition to (sink's looseStoreys's values)
+
+# Whether `modelValue` holds prestressing strands (kind 6): the file then
+# declares force and pressure units for their tension and prestress.
+local function bim model {bim model record:modelValue} holds strands:
+    execute:
+        loop specCursor from 0 to the length of (modelValue's reinforcements's values):
+            if (the item at specCursor in (modelValue's reinforcements's values))'s kind = 6:
+                return true
+        return false
+
+# The reinforcement of `modelValue` (`structural/rebar`): each bar an
+# IfcReinforcingBar, each prestressing strand an IfcTendon (STRAND, its
+# initial stress as PreStress and the force it gives as TensionForce), its
+# body a swept disk along its centre line (`the bim ifc bar shape of`),
+# placed in the storey its reinforcement is bound to. The bars and strands
+# of one element on one storey (the host, else the element they lie in;
+# for a hollow-core floor's strands each plank) are aggregated by an
+# IfcElementAssembly (REINFORCEMENT_UNIT, made in the FACTORY) assigned to
+# that element (IfcRelAssignsToProduct) and contained in the storey;
+# bars of no element are contained in it themselves. Bars of one mark,
+# diameter and steel share an IfcReinforcingBarType (an IfcTendonType for
+# strands: STRAND), which carries the diameter, section and, for a ribbed
+# steel, its surface; each steel is an IfcMaterial of the types. Mesh and
+# area reinforcement goes out bar by bar. Bending shape codes are not
+# written: the schedule's are unverified (`bim_reinforcement_schedule.dl`).
+local function write bim ifc reinforcement of {bim model record:modelValue} placed in {a pointer to a list:placements} body {integer:rebarContext} among {a pointer to a list:ownerIds} numbered {a pointer to a list:ownerEntities} planks {a pointer to a list:plankFloors} at {a pointer to a list:plankOrdinals} written {a pointer to a list:plankEntities} into {a pointer to a list:containedNumbers} owned {a pointer to a list:containedOwners} storeys {a pointer to a list:containedStoreys} with {a pointer to a bim step writer record:writer}:
+    execute:
+        if (the length of (modelValue's reinforcements's values)) = 0:
+            return nothing
+        set sink to @intrinsic("construct", a bim ifc rebar sink record, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of a string, a cad topology list of an integer, a cad topology list of a string, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of an integer)
+        set sinkAt to the address of sink
+        loop specCursor from 0 to the length of (modelValue's reinforcements's values):
+            set spec to the item at specCursor in (modelValue's reinforcements's values)
+            set resolved to the bim hostbound reinforcement spec in modelValue
+            set levelFound to the bim level index of resolved's levelId in modelValue
+            if levelFound's valid:
+                set holderId to spec's hostId
+                if holderId = the bim refused id:
+                    set holderId to spec's ownerId
+                if holderId = the bim refused id:
+                    set holderId to the bim owner of reinforcement spec in modelValue
+                set onFloor to (spec's kind = 6) and ((the bim curtain index of spec's hostId in modelValue)'s valid)
+                set pieceCount to 1
+                if onFloor:
+                    set floorPlanks to the bim strand planks of floor spec's hostId in modelValue
+                    set pieceCount to the length of (floorPlanks's values)
+                set nextSerial to spec's id * (100000 as a 64 bit integer)
+                loop pieceCursor from 0 to pieceCount:
+                    set ownerNumber to 0
+                    set ownerKey to (holderId * (1000 as a 64 bit integer)) + (levelFound's position as a 64 bit integer)
+                    set generated to a reinforcement refusal saying (the string form of "")
+                    if onFloor:
+                        set generated to the bim strand paths of spec on plank pieceCursor in modelValue
+                        set ownerKey to (((holderId * (100000 as a 64 bit integer)) + (pieceCursor as a 64 bit integer)) * (1000 as a 64 bit integer)) + (levelFound's position as a 64 bit integer)
+                        loop plankCursor from 0 to the length of plankFloors:
+                            if ((the item at plankCursor in plankFloors) = holderId) and ((the item at plankCursor in plankOrdinals) = pieceCursor):
+                                set ownerNumber to the item at plankCursor in plankEntities
+                    else:
+                        set generated to the bim reinforcement paths of spec in modelValue
+                        if holderId != the bim refused id:
+                            set ownerNumber to the bim ifc entity of holderId among ownerIds numbered ownerEntities
+                    if generated's valid:
+                        write bim ifc bars of generated for spec from serial nextSerial owned by ownerNumber keyed ownerKey on levelFound's position placed in placements body rebarContext into sinkAt with writer
+                        set nextSerial to nextSerial + ((the length of (generated's bars's values)) as a 64 bit integer)
+        # Each assembly in its storey, aggregating its bars, assigned to
+        # its element.
+        loop assemblyCursor from 0 to the length of (sink's assemblyNumbers's values):
+            set assemblyNumber to the item at assemblyCursor in (sink's assemblyNumbers's values)
+            append assemblyNumber to containedNumbers
+            append (the bim refused id) to containedOwners
+            append (the item at assemblyCursor in (sink's storeyPositions's values)) to containedStoreys
+            set members to an empty list of an integer
+            loop memberCursor from 0 to the length of (sink's memberAssemblies's values):
+                if (the item at memberCursor in (sink's memberAssemblies's values)) = assemblyCursor:
+                    append (the item at memberCursor in (sink's memberNumbers's values)) to members
+            relate bim (the string form of "IFCRELAGGREGATES") named 66 from assemblyNumber to members first true in writer
+            free members
+            set assignBody to ((the string form of "IFCRELASSIGNSTOPRODUCT(") + (the bim global id for kind 67 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,(")
+            set assignBody to ((assignBody + (the bim reference text of assemblyNumber)) + (the string form of "),$,")) + ((the bim reference text of (the item at assemblyCursor in (sink's ownerNumbers's values))) + (the string form of ")"))
+            ignore write bim entity assignBody to writer
+        loop looseCursor from 0 to the length of (sink's looseNumbers's values):
+            append (the item at looseCursor in (sink's looseNumbers's values)) to containedNumbers
+            append (the bim refused id) to containedOwners
+            append (the item at looseCursor in (sink's looseStoreys's values)) to containedStoreys
+        # The types with their occurrences, and each steel as a material.
+        set steelNames to an empty list of a string
+        loop typeCursor from 0 to the length of (sink's typeNumbers's values):
+            set occurrences to an empty list of an integer
+            loop occurrenceCursor from 0 to the length of (sink's occurrenceTypes's values):
+                if (the item at occurrenceCursor in (sink's occurrenceTypes's values)) = typeCursor:
+                    append (the item at occurrenceCursor in (sink's occurrenceNumbers's values)) to occurrences
+            relate bim (the string form of "IFCRELDEFINESBYTYPE") named 68 from (the item at typeCursor in (sink's typeNumbers's values)) to occurrences first false in writer
+            free occurrences
+            set steelName to the item at typeCursor in (sink's typeSteels's values)
+            set known to false
+            loop steelCursor from 0 to the length of steelNames:
+                if (the item at steelCursor in steelNames) = steelName:
+                    set known to true
+            if known = false:
+                append steelName to steelNames
+        loop steelCursor from 0 to the length of steelNames:
+            set steelName to the item at steelCursor in steelNames
+            set material to write bim entity (((the string form of "IFCMATERIAL(") + (the bim label text of steelName)) + (the string form of ",$,'steel')")) to writer
+            set steelTypes to an empty list of an integer
+            loop typeCursor from 0 to the length of (sink's typeNumbers's values):
+                if (the item at typeCursor in (sink's typeSteels's values)) = steelName:
+                    append (the item at typeCursor in (sink's typeNumbers's values)) to steelTypes
+            relate bim (the string form of "IFCRELASSOCIATESMATERIAL") named 69 from material to steelTypes first false in writer
+            free steelTypes
+        free steelNames
+
 function the bim ifc text of {bim model record:modelValue}:
     execute:
         return the bim ifc text of modelValue using schema43 false
@@ -670,6 +989,10 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
         append areaUnit to unitNumbers
         append volumeUnit to unitNumbers
         append angleUnit to unitNumbers
+        # Prestressing strands carry a force and a stress.
+        if bim model modelValue holds strands:
+            append (write bim entity (the string form of "IFCSIUNIT(*,.FORCEUNIT.,$,.NEWTON.)") to w) to unitNumbers
+            append (write bim entity (the string form of "IFCSIUNIT(*,.PRESSUREUNIT.,$,.PASCAL.)") to w) to unitNumbers
         # The project's currency (`bim_project_settings.dl`).
         set currencyName to the bim name of currency ((the bim project setting (bim project currency setting) in modelValue or (0 as a 64 bit integer)) as an integer)
         append (write bim entity (((the string form of "IFCMONETARYUNIT('") + currencyName) + (the string form of "')")) to w) to unitNumbers
@@ -1124,6 +1447,11 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 append (write bim entity ((meshBody + (the bim reference text of meshShape)) + (the string form of ",$,$)")) to w) to containedNumbers
                 append meshValue's id to containedOwners
                 append levelFound's position to containedStoreys
+        # A hollow-core floor's planks, for the strands they carry: the
+        # floor, the plank's place among its planks, its entity.
+        set plankFloors to an empty list of a 64 bit integer
+        set plankOrdinals to an empty list of an integer
+        set plankEntities to an empty list of an integer
         loop assemblyKind from 0 to 3:
             set count to the length of (modelValue's stairs's values)
             if assemblyKind = 1:
@@ -1172,6 +1500,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                     append levelFound's position to containedStoreys
                     set partCuts to the bim end cuts of parts (assemblyParts's values) in modelValue
                     set partNumbers to an empty list of an integer
+                    set plankOrdinal to 0
                     loop partCursor from 0 to the length of (assemblyParts's values):
                         set part to the item at partCursor in (assemblyParts's values)
                         set partMesh to the bim linear shape of part's element typed part's kind in modelValue within 0.002 cut by (the item at partCursor in (partCuts's values))
@@ -1182,7 +1511,13 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                             set partClass to the string form of "IfcPlate"
                         if assemblyKind < 2:
                             set partClass to the string form of "IfcMember"
-                        append (the bim ifc element partClass named part's kind's name for ((assemblyId * (100000 as a 64 bit integer)) + (partCursor as a 64 bit integer)) as kind 32 at partLocal shaped partShape with w) to partNumbers
+                        set partNumber to the bim ifc element partClass named part's kind's name for ((assemblyId * (100000 as a 64 bit integer)) + (partCursor as a 64 bit integer)) as kind 32 at partLocal shaped partShape with w
+                        append partNumber to partNumbers
+                        if (assemblyClass = (the string form of "IfcSlab")) and (part's kind's role = bim generic linear role):
+                            append assemblyId to plankFloors
+                            append plankOrdinal to plankOrdinals
+                            append partNumber to plankEntities
+                            set plankOrdinal to plankOrdinal + 1
                     relate bim (the string form of "IFCRELAGGREGATES") named 42 from assembly to partNumbers first true in w
                     free partNumbers
         # Ramps: an IfcRamp per flight aggregating one IfcRampFlight, the
@@ -1257,6 +1592,10 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 ignore write bim entity ((connectionBody + (the bim ifc list of realizing)) + (the string form of ",'Bearing')")) to w
                 free realizing
         free jointNumbers
+        write bim ifc reinforcement of modelValue placed in storeyPlacements body bodyContext among containedOwners numbered containedNumbers planks plankFloors at plankOrdinals written plankEntities into containedNumbers owned containedOwners storeys containedStoreys with w
+        free plankFloors
+        free plankOrdinals
+        free plankEntities
         loop storeyCursor from 0 to the length of storeyNumbers:
             set storeyContents to an empty list of an integer
             loop cursor from 0 to the length of containedNumbers:
