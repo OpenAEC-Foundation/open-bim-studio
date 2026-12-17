@@ -780,12 +780,16 @@ def corbel_tool(arguments: dict) -> dict:
 
 @tool("precast_flight", "Make a straight stair a monolithic precast concrete flight (one solid element: steps on a "
       "waist slab, nibs at its ends), with precast landings below and above it as separate pieces when their "
-      "lengths are above 0, and its reinforcement. The stair goes; the flight's id is returned.",
+      "lengths are above 0, and its reinforcement. Without lengths the landings fill the voids the stair starts "
+      "in and rises into (as the Precast flight button does). The stair goes; the flight's id and the landings' "
+      "lengths are returned.",
       {"stair": {"type": "integer", "description": "The stair's id."},
        "below": {"type": "number", "description": "The landing below the flight, its length in metres (0 none)."},
        "above": {"type": "number", "description": "The landing above the flight, its length in metres (0 none)."}},
       ["stair"])
 def precast_flight_tool(arguments: dict) -> dict:
+    if "below" not in arguments and "above" not in arguments:
+        return text_result(current_modeller().request("precastflight", str(arguments["stair"])))
     return text_result(current_modeller().request("precastflight", str(arguments["stair"]),
                                                   str(arguments.get("below", 0.0)), str(arguments.get("above", 0.0))))
 
