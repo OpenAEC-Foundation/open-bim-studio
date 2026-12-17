@@ -7,10 +7,10 @@
 **Native BIM-modellering, parametrische componenten en tekeningen uit het model, gebouwd op een eigen CAD-kernel in DynLex.**
 
 [![Release](https://img.shields.io/github/v/release/OpenAEC-Foundation/open-bim-studio?include_prereleases&label=preview&color=D97706)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases)
-[![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
+[![Windows release](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download de preview](https://github.com/OpenAEC-Foundation/open-bim-studio/releases)
+### [Download de preview](#download)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -18,33 +18,48 @@
 
 Open BIM Studio is een applicatie van de [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) om bouwmodellen te maken en te bewerken. Je modelleert wanden, vloeren, daken, kolommen, balken, palen, wapening en staalverbindingen, bekijkt ze in 2D en 3D, en maakt plattegronden, gevels, staten en bladen uit hetzelfde model.
 
-Het draait als native desktopapplicatie met een Vulkan/GLFW-interface op Linux; een Windows-port staat in de repository. De applicatie en haar CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio draait op Windows en Linux met Vulkan en GLFW. De applicatie en haar CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Ontwikkelpreview.** `main` is de gedeelde ontwikkelbasis, geen productierelease. Functies en bestandsformaten veranderen nog. Dat de compiler een build maakt, betekent niet dat de app, de installer of elke modelleerwerkwijze getest is.
 
-## Probeer het
-
-Installeer de [Linux-preview](#download) en start hem met het voorbeeldgebouw:
-
-```sh
-~/.local/bin/open-bim-studio --example
-```
-
-Je ziet een gebouw van twee verdiepingen op palen, met stramien, gelaagde wanden, ramen en deuren. Teken een wand vanuit het tabblad **Home**, versleep een grip met **Select**, ga naar het tabblad **3D**, of open links via **Views** een gevel of een hoeveelhedenstaat.
-
 ## Download
 
-Elke preview staat op de [releasepagina](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). De nieuwste is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
+Meld je aan bij GitHub en download het archief voor jouw systeem. Dit zijn tijdelijke GitHub Actions-previews van deze fork. Maak een back-up en test met een kopie van je project. Beide previews vereisen een videokaart en stuurprogramma met Vulkan-ondersteuning. Je hebt geen compiler of npm nodig.
 
-| Platform | Installer |
-|----------|-----------|
-| **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
-| **Windows** | Nog niet in een release; zie [Windows release](docs/notes/windows-release.md) |
-| **macOS** | Niet beschikbaar |
+### Windows 10/11 x64
 
-Installeren of bijwerken doe je met `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. De installer vervangt `~/.local/share/open-bim-studio` en de starter; je projectbestanden staan daar los van. Maak een back-up van je projecten voordat je een preview probeert.
+Pak de [Windows-download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17131972129) uit. Open in de uitgepakte map PowerShell in de submap met het tweede archief `Open-BIM-Studio.zip`. Kies een lege doelmap.
 
-De installer van 2026.47.0 is niet ondertekend; hij staat in `SHA256SUMS`, en `VERIFICATION.txt` legt de controle uit. De previews tot en met 0.1.1 zijn ondertekend met de OpenPGP-sleutel van OpenAEC. Linux heeft glibc 2.38 of nieuwer nodig, een X11-sessie (of XWayland) en Vulkan.
+~~~powershell
+Expand-Archive .\Open-BIM-Studio.zip -DestinationPath .\Studio
+Set-Location .\Studio
+.\bin\open-bim-studio.exe --example
+~~~
+
+Dubbelklik voor een gewone start op `bin\open-bim-studio.exe`. Houd de DLL’s en gegevensmappen bij elkaar. De preview is niet ondertekend. Als Windows de app blokkeert, controleer dan de herkomst en volg het beveiligingsbeleid van je organisatie.
+
+### Linux x86-64 · Ubuntu 24.04
+
+Pak de [Linux-download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17129390451) uit. Open een terminal naast `Open-BIM-Studio.tar.gz` in de uitgepakte map. Gebruik X11 of XWayland. Installeer op Ubuntu zo nodig de bibliotheken met de eerste twee opdrachten.
+
+~~~sh
+sudo apt update
+sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
+mkdir Studio
+tar -xzf Open-BIM-Studio.tar.gz -C Studio
+cd Studio
+./bin/open-bim-studio --example
+~~~
+
+Start normaal met `./bin/open-bim-studio`. Controleer ontbrekende bibliotheken met `ldd -r ./bin/open-bim-studio`.
+
+### Eerste controle
+
+Wissel in het voorbeeld tussen plattegrond en 3D, teken een wand, sla een nieuw bestand op en open het opnieuw. Vervang `--example` door het pad naar een `.ifcxb`-bestand tussen aanhalingstekens om het direct te openen. Met `--self-test` controleer je de opstart zonder het grafische venster te testen.
+
+Beide downloads zijn gebouwd met commit `4ecdc052` en missen de vertaalbestanden. Kopieer voor Engels, Nederlands en Laotiaans de map [localisation](localisation) uit de repository naar `Studio`, naast `bin`. Controleer vóór het herstarten of `Studio/localisation/messages/nl.json` bestaat.
+
+Is een download verlopen, kijk dan bij [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml) naar de laatste geslaagde taak voor jouw platform. Zie het [acceptatierapport](docs/notes/acceptatie-desktop-2026-12-17.md).
 
 ## Waarom gebruiken?
 
@@ -101,9 +116,9 @@ De editor biedt een lokale automatiserings-API via een map (`--api MAP`, of **Co
 
 ## Testen en betrouwbaarheid
 
-- **256 headless applicatietests.** Elke test is een DynLex-programma in de map `tests/` van een module, met een vastgelegde verwachte uitvoer (`*.expected.txt`); `build.sh test` compileert, draait en vergelijkt ze.
+- **456 headless applicatietests.** Elke test is een DynLex-programma in de map `tests/` van een module, met een vastgelegde verwachte uitvoer (`*.expected.txt`); `build.sh test` compileert, draait en vergelijkt ze.
 - **218 kerneltestprogramma's** in `kernel/tests/`. De laatste maatgevende run haalde 173 van de 212 fixtures; de 39 fouten zijn ouder dan de modulesplitsing en staan in [`kernel/tests/KNOWN-FAILURES.md`](kernel/tests/KNOWN-FAILURES.md).
-- **43 Python-tests** voor de MCP- en HTTP-adapters in `automation/mcp/test_mcp.py`.
+- **44 Python-tests** voor de MCP- en HTTP-adapters in `automation/mcp/test_mcp.py`.
 
 Bron van de getallen: bestanden `*/tests/*.expected.txt` buiten `kernel/`, `*.dl`-bestanden onder `kernel/tests/`, en `def test_` in `test_mcp.py`. Het [consolidatierapport](docs/CONSOLIDATIE.md) legt de geteste basis en bekende fouten vast; het is geen algemene groene buildbadge.
 
@@ -132,34 +147,51 @@ Houd privé-projecttekeningen, klantmodellen, inloggegevens en lokale toolchainp
 
 ## Snel beginnen (ontwikkelaars)
 
-```sh
-git clone https://github.com/OpenAEC-Foundation/open-bim-studio.git
-cd open-bim-studio
-export DYNLEX_ROOT="/absolute/path/to/dynlex-cadkernel"   # een gebouwde, passende DynLex-checkout
-export BIM_BUILD_DIR="$PWD/build/local-dev"
-bash ./build.sh toolchain-info                             # paden en compilerhash; compileert niets
-BIM_DEBUG=0 bash ./build.sh dev
-bash ./build.sh run-dev --example
-```
+Git haalt alleen de broncode op. Werk een bestaande schone kopie van deze fork als volgt bij. Ga voor de kant-en-klare app naar [Download](#download).
 
-Vereist:
+~~~sh
+git switch main
+git pull --ff-only origin main
+~~~
 
-- Een **checkout van de DynLex-fork** op de vastgezette commit (`codex/cadkernel-port` op `c2d32bea` met de patches uit `patches/`), ter plekke gebouwd in `build/dynlex`. Een willekeurige upstream-compiler wordt niet ondersteund. Zie de [toolchain notes](docs/notes/application-and-toolchain.md).
-- Bash, een C-compiler en `ar` voor de native platformbrug; Python 3 voor het bundelen van tests en hulpmiddelen voor tekeningimport.
-- Vulkan/GLFW en lettertypen (de installer verwacht Noto Sans).
-- Genoeg RAM. Draai **één DynLex-compiler per fysieke computer** en gebruik aparte buildmappen.
+Begin voor een nieuwe build in een lege bovenliggende map met Git en Python 3.12. Kloon beide repositories naast elkaar. De vastgezette compiler bevat de correctie voor geneste flex-aanroepen al. Laat de oude compilerpatches weg. Reserveer extra tijd en schijfruimte voor LLVM.
 
-Open BIM Studio hoort bij de familie van apps van de [OpenAEC Foundation](https://github.com/OpenAEC-Foundation).
+~~~sh
+git clone https://github.com/majd652/open-bim-studio.git
+git clone https://github.com/OpenAEC-Foundation/dynlex.git
+cd dynlex
+git checkout --detach 8df7b7292433046ad2126b4aabd5751ab9ce5204
+git -c "url.https://github.com/.insteadOf=git@github.com:" submodule update --init --recursive
+~~~
 
-### Bouwen en starten
+### Windows · PowerShell 7
 
-Open een project door `--example` te vervangen door het pad: `bash ./build.sh run-dev /absolute/path/to/project.ifcxb`. Het ontwikkelprogramma is `$BIM_BUILD_DIR/open-bim-studio-dev`; `bash ./build.sh app` en `bash ./build.sh run --example` bouwen en starten de geoptimaliseerde applicatie.
+Gebruik Git voor Windows, Visual Studio C++ Build Tools en PowerShell 7 (`winget install --id Microsoft.PowerShell`). Voer de opdrachten vanuit `dynlex` in hetzelfde PowerShell 7-venster uit. Ontbreekt `OSArchitecture`, stap dan van Windows PowerShell 5.1 over naar `pwsh`. Herhaal het installatiescript in elke nieuwe sessie voor de omgevingsvariabelen.
 
-In plaats van `DYNLEX_ROOT` kun je het pad naar de compilercheckout op één regel in `.dynlex-root.local` zetten (genegeerd door Git; `DYNLEX_ROOT` gaat voor). Noteer zowel de broncommit als de hash van de compiler als je een build meldt.
+~~~powershell
+.\scripts\install.ps1
+& 'C:\Program Files\Git\bin\bash.exe' ./scripts/build.sh --release
+Set-Location ..\open-bim-studio
+python -B tools/portable_build.py ..\dynlex\build\dynlex.exe --windows-checks
+.\build\desktop-native-win32\package\bin\open-bim-studio.exe --example
+~~~
 
-`build.sh` compileert vanuit de root van de repository: imports zoals `bim/x.dl` worden hier gevonden, `lib/std.dl` in de compilercheckout, en een bestand onder `lib/` hier gaat voor dat van de checkout (zie `lib/README.md`). Elke buildopdracht draait eerst `build.sh generate`, dat het modelrecord en de dispatchers uit de `MODULE`-manifests samenstelt in `generated/` (`tools/compose_modules.py`) en de voorgebouwde shaders naar `build/shaders` kopieert. Het wijzigt de compilercheckout niet.
+Voor de aparte route met `scripts/dev-windows.ps1 -App` kopieer je `scripts/dev-windows.example.ps1` naar `.dynlex-windows.local.ps1` en pas je de paden aan. Zet het absolute pad naar de compilermap in `.dynlex-root.local` in UTF-8 met `C:/...`. Start `build/windows-app/open-bim-studio.exe`.
 
-Op Windows compileert, draait en vergelijkt `scripts/dev-windows.ps1 -Tests evaluate,wall_base` benoemde tests, bouwt `-Kernel` de kernelbibliotheek en draait de seam-tests, en bouwt `-App` de applicatie in `build\windows-app`. Het leest de toolchain uit `.dynlex-windows.local.ps1` (zie `scripts/dev-windows.example.ps1`) en de compiler uit `.dynlex-root.local`.
+### Linux · Ubuntu 24.04
+
+Begin in `dynlex` met Clang, Ninja en GNU binutils beschikbaar.
+
+~~~sh
+./scripts/install.sh
+sudo apt-get install libglfw3-dev libharfbuzz-dev libfreetype-dev libvulkan-dev libpng-dev libx11-dev zlib1g-dev
+./scripts/build.sh --release
+cd ../open-bim-studio
+python3 -B tools/portable_build.py ../dynlex/build/dynlex
+./build/desktop-native-linux/package/bin/open-bim-studio --example
+~~~
+
+Test de buildhulpmiddelen vanuit de Studio-repository met `python -B -m unittest discover -s tools/tests` (op Linux met `python3`). Houd bij weinig geheugen één compiler per computer actief.
 
 ### Tests
 

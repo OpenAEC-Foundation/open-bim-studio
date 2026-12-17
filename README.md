@@ -7,10 +7,10 @@
 **Native BIM modelling, parametric components and model-based drawings, built on its own CAD kernel in DynLex.**
 
 [![Release](https://img.shields.io/github/v/release/OpenAEC-Foundation/open-bim-studio?include_prereleases&label=preview&color=D97706)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases)
-[![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
+[![Windows release](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#license)
 
-### [Download the preview](https://github.com/OpenAEC-Foundation/open-bim-studio/releases)
+### [Download the preview](#download)
 
 ![The example building in the 3D view: two storeys of layered walls with windows on piles, the grid, and a small plan inset](docs/images/readme/hero.png)
 
@@ -18,33 +18,48 @@
 
 Open BIM Studio is an [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) application for creating and editing building models. You model walls, floors, roofs, columns, beams, piles, reinforcement and steel connections, inspect them in 2D and 3D, and develop plans, elevations, schedules and sheets from the same model.
 
-It runs as a native desktop application with a Vulkan/GLFW interface on Linux; a Windows port is in the repository. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio runs on Windows and Linux with Vulkan and GLFW. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Development preview.** `main` is the shared development baseline, not a production release. Features and file formats are still evolving. A successful compiler build does not establish that the app, the installer or every modelling workflow has been tested.
 
-## Try it
-
-Install the [Linux preview](#download) and start it with the example building:
-
-```sh
-~/.local/bin/open-bim-studio --example
-```
-
-It opens a two-storey building on piles with grids, layered walls, windows and doors. Draw a wall from the **Home** tab, drag a grip with **Select**, switch to the **3D** tab, or open an elevation or a quantity schedule from **Views** on the left.
-
 ## Download
 
-Every preview is on the [releases page](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). The latest is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
+Sign in to GitHub and download the archive for your system. These are temporary GitHub Actions previews of this fork. Back up your projects and use a copy for testing. Both previews require a Vulkan-capable GPU and driver. No compiler or npm is needed.
 
-| Platform | Installer |
-|----------|-----------|
-| **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
-| **Windows** | Not in a release yet; see [Windows release](docs/notes/windows-release.md) |
-| **macOS** | Not available |
+### Windows 10/11 x64
 
-To install or update, run `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. It replaces `~/.local/share/open-bim-studio` and its launcher; your project files are stored apart from it. Back up projects before trying a preview.
+Extract the [Windows download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17131972129). In the extracted folder, open PowerShell in the directory containing the inner `Open-BIM-Studio.zip`. Use an empty destination.
 
-The 2026.47.0 installer is not signed; it is listed in `SHA256SUMS`, and `VERIFICATION.txt` explains the check. Previews up to 0.1.1 are signed with the OpenAEC OpenPGP key. Linux needs glibc 2.38 or newer, an X11 session (or XWayland) and Vulkan support.
+~~~powershell
+Expand-Archive .\Open-BIM-Studio.zip -DestinationPath .\Studio
+Set-Location .\Studio
+.\bin\open-bim-studio.exe --example
+~~~
+
+For a normal start, double-click `bin\open-bim-studio.exe`. Keep the DLLs and resource folders together. The preview is unsigned. If Windows blocks it, verify the source and follow your organisation’s security policy.
+
+### Linux x86-64 · Ubuntu 24.04
+
+Extract the [Linux download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17129390451). Open a terminal next to `Open-BIM-Studio.tar.gz` in the extracted folder. Use X11 or XWayland. Install missing runtime packages on Ubuntu with the first two commands.
+
+~~~sh
+sudo apt update
+sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
+mkdir Studio
+tar -xzf Open-BIM-Studio.tar.gz -C Studio
+cd Studio
+./bin/open-bim-studio --example
+~~~
+
+For a normal start, run `./bin/open-bim-studio`. If a library is missing, check `ldd -r ./bin/open-bim-studio`.
+
+### First check
+
+In the example, switch between the floor plan and 3D, draw a wall, save a new file and reopen it. Replace `--example` with a quoted path to an `.ifcxb` file to open it directly. Use `--self-test` for a startup check without testing the graphics window.
+
+Both downloads use commit `4ecdc052` and omit the translation files. To add English, Dutch and Lao, copy the [localisation](localisation) folder from the repository into `Studio` alongside `bin`. Check that `Studio/localisation/messages/nl.json` exists before restarting.
+
+If a download expires, check [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml) for the latest successful job for your platform. See the [acceptance report in Dutch](docs/notes/acceptatie-desktop-2026-12-17.md).
 
 ## Why use it?
 
@@ -101,9 +116,9 @@ The editor serves a local automation API through a folder (`--api FOLDER`, or **
 
 ## Testing and reliability
 
-- **256 headless application tests.** Each is a DynLex program in a module's `tests/` folder with a checked-in expected output (`*.expected.txt`); `build.sh test` compiles, runs and compares them.
+- **456 headless application tests.** Each is a DynLex program in a module's `tests/` folder with a checked-in expected output (`*.expected.txt`); `build.sh test` compiles, runs and compares them.
 - **218 kernel test programs** in `kernel/tests/`. The last authoritative run passed 173 of 212 fixtures; the 39 failures predate the module split and are listed in [`kernel/tests/KNOWN-FAILURES.md`](kernel/tests/KNOWN-FAILURES.md).
-- **43 Python tests** for the MCP and HTTP adapters in `automation/mcp/test_mcp.py`.
+- **44 Python tests** for the MCP and HTTP adapters in `automation/mcp/test_mcp.py`.
 
 Count sources: files matching `*/tests/*.expected.txt` outside `kernel/`, `*.dl` files under `kernel/tests/`, and `def test_` in `test_mcp.py`. The [consolidation report](docs/CONSOLIDATIE.md) records the tested baseline and known failures; it is not a general green build badge.
 
@@ -132,34 +147,51 @@ Keep private project drawings, customer models, credentials and local toolchain 
 
 ## Quick start (developers)
 
-```sh
-git clone https://github.com/OpenAEC-Foundation/open-bim-studio.git
-cd open-bim-studio
-export DYNLEX_ROOT="/absolute/path/to/dynlex-cadkernel"   # a built, compatible DynLex checkout
-export BIM_BUILD_DIR="$PWD/build/local-dev"
-bash ./build.sh toolchain-info                             # paths and compiler hash; compiles nothing
-BIM_DEBUG=0 bash ./build.sh dev
-bash ./build.sh run-dev --example
-```
+Git downloads the source code only. In an existing clean checkout of this fork, update with the following commands. For a ready-to-run app, use [Download](#download).
 
-Requires:
+~~~sh
+git switch main
+git pull --ff-only origin main
+~~~
 
-- A **DynLex fork checkout** at the pinned commit (`codex/cadkernel-port` at `c2d32bea` with the patches of `patches/`), built in place at `build/dynlex`. An arbitrary upstream compiler is not a supported substitute. See the [toolchain notes](docs/notes/application-and-toolchain.md).
-- Bash, a C compiler and `ar` for the native platform bridge; Python 3 for test bundling and drawing-import helpers.
-- Vulkan/GLFW runtime support and fonts (the installer expects Noto Sans).
-- Enough RAM. Run **one DynLex compiler per physical computer** and use separate build directories.
+For a fresh build, start in an empty parent directory with Git and Python 3.12. Clone the two repositories side by side. The pinned compiler already contains the nested flex fix. Do not apply the old compiler patches. Allow extra time and disk space for LLVM.
 
-Open BIM Studio is part of the [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) family of apps.
+~~~sh
+git clone https://github.com/majd652/open-bim-studio.git
+git clone https://github.com/OpenAEC-Foundation/dynlex.git
+cd dynlex
+git checkout --detach 8df7b7292433046ad2126b4aabd5751ab9ce5204
+git -c "url.https://github.com/.insteadOf=git@github.com:" submodule update --init --recursive
+~~~
 
-### Building and running
+### Windows · PowerShell 7
 
-To open a project, replace `--example` with its path: `bash ./build.sh run-dev /absolute/path/to/project.ifcxb`. The development executable is `$BIM_BUILD_DIR/open-bim-studio-dev`; `bash ./build.sh app` and `bash ./build.sh run --example` build and run the optimised application. `OBS_CSG_DETAIL=1` opens the experimental fastener CSG detail panel at startup; see [the fastener guide](docs/notes/fastener-components.md#csg-detail-in-obs).
+Use Git for Windows, Visual Studio C++ Build Tools and PowerShell 7 (`winget install --id Microsoft.PowerShell`). Run these commands from `dynlex` in the same PowerShell 7 window. If `OSArchitecture` is missing, switch from Windows PowerShell 5.1 to `pwsh`. Rerun the install script in each new session to set the environment.
 
-Instead of `DYNLEX_ROOT` you can save the compiler-checkout path on one line in `.dynlex-root.local` (ignored by Git; `DYNLEX_ROOT` wins). Record both the source commit and the compiler-binary hash when you report a build.
+~~~powershell
+.\scripts\install.ps1
+& 'C:\Program Files\Git\bin\bash.exe' ./scripts/build.sh --release
+Set-Location ..\open-bim-studio
+python -B tools/portable_build.py ..\dynlex\build\dynlex.exe --windows-checks
+.\build\desktop-native-win32\package\bin\open-bim-studio.exe --example
+~~~
 
-`build.sh` compiles from the repository root: imports such as `bim/x.dl` resolve here, `lib/std.dl` in the compiler checkout, and a file under `lib/` here shadows the checkout's (see `lib/README.md`). Every build command first runs `build.sh generate`, which composes the model record and dispatchers from the `MODULE` manifests into `generated/` (`tools/compose_modules.py`) and copies the prebuilt shaders to `build/shaders`. It does not edit the compiler checkout.
+For the separate `scripts/dev-windows.ps1 -App` workflow, copy `scripts/dev-windows.example.ps1` to `.dynlex-windows.local.ps1` and adjust the paths. Write the absolute compiler checkout path to `.dynlex-root.local` in UTF-8 using `C:/...`. Start `build/windows-app/open-bim-studio.exe`.
 
-On Windows, `scripts/dev-windows.ps1 -Tests evaluate,wall_base` compiles, runs and compares named tests, `-Kernel` builds the kernel library and runs its seam tests, and `-App` builds the application into `build\windows-app`. It reads the toolchain from `.dynlex-windows.local.ps1` (see `scripts/dev-windows.example.ps1`) and the compiler from `.dynlex-root.local`.
+### Linux · Ubuntu 24.04
+
+Start in `dynlex` with Clang, Ninja and GNU binutils available.
+
+~~~sh
+./scripts/install.sh
+sudo apt-get install libglfw3-dev libharfbuzz-dev libfreetype-dev libvulkan-dev libpng-dev libx11-dev zlib1g-dev
+./scripts/build.sh --release
+cd ../open-bim-studio
+python3 -B tools/portable_build.py ../dynlex/build/dynlex
+./build/desktop-native-linux/package/bin/open-bim-studio --example
+~~~
+
+Run the build tool tests from the Studio repository with `python -B -m unittest discover -s tools/tests` (Linux uses `python3`). Keep one compiler active per machine if memory is limited.
 
 ### Tests
 
