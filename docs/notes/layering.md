@@ -86,3 +86,6 @@ facade import inside a unit and a below import outside its unit. The panels,
 the plan panel, the view panel, the automation and the shell became five
 more units (panels, plan, viewpanel, automation, shell), which removed five
 more edges (35 to 30); `units/app/UNIT` lists the program's own files.
+On 2026-12-17 the model and the panels units each gave up a group of files
+to a new unit directly above them (connections above model, windows above
+panels), so both have headroom under the 30,000-line ceiling.

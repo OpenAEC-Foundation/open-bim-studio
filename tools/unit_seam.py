@@ -62,7 +62,9 @@ Usage:
 """
 import argparse
 import collections
+import contextlib
 import hashlib
+import io
 import pathlib
 import re
 import sys
@@ -1237,12 +1239,32 @@ def command_check(repo, args):
                 rewritten = True
         if not rewritten:
             break
+    # A unit whose seam did not change keeps its facades and records, which
+    # import the facades and records of the units that held its files'
+    # imports when they were written: when such a file moved to another unit,
+    # they must follow. Writing them needs no probe compile (about 0.05 s a
+    # unit), so every unit's are written again and reported when they changed.
+    for name in args.names:
+        unit = Unit(repo, name)
+        if not (unit.folder / "seam.txt").exists():
+            continue
+        before = generated_files(unit)
+        with contextlib.redirect_stdout(io.StringIO()):
+            command_generate(repo, argparse.Namespace(name=name))
+        if generated_files(unit) != before:
+            print(f"units/{name}: a file its files import moved to another unit; commit units/{name}")
     # A program's own files: no seam, only what they call of the units.
     for name in program_units(repo):
         if name not in args.names and write_below(repo, Unit(repo, name), [Unit(repo, other) for other in order[:order.index(name)]]):
             print(f"units/{name}: what the program calls of the units changed; commit units/{name}/below")
     quick.parent.mkdir(parents=True, exist_ok=True)
     quick.write_text(tree_digest(repo) + "\n", encoding="utf-8")
+
+
+def generated_files(unit):
+    """The facades, records and entry of a unit as written: path -> text."""
+    paths = list((unit.folder / "facade").rglob("*.dl")) + [unit.folder / "records.dl", unit.folder / "exposed.dl"]
+    return {str(path): path.read_text(encoding="utf-8") for path in paths if path.exists()}
 
 
 def command_refresh(repo, args):
