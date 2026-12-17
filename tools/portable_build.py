@@ -115,7 +115,15 @@ def link_and_package(stage, compiler, objects, target):
     elif target == 'darwin':
         prefix = subprocess.check_output(['brew', '--prefix'], text=True).strip()
         cc.append(f'-I{prefix}/include')
-        flags += [f'-L{prefix}/lib', f'-Wl,-rpath,{prefix}/lib', '-Wl,-needed-lharfbuzz']
+        flags += [f'-L{prefix}/lib', f'-Wl,-rpath,{prefix}/lib']
+        if os.environ.get('OBS_MAC_HARFBUZZ'):
+            bundled = package / 'lib/libharfbuzz.0.dylib'
+            bundled.parent.mkdir(exist_ok=True)
+            shutil.copy2(os.environ['OBS_MAC_HARFBUZZ'], bundled)
+            flags += ['-Wl,-rpath,@executable_path/../lib', '-Xlinker', '-needed_library',
+                      '-Xlinker', str(bundled)]
+        else:
+            flags.append('-Wl,-needed-lharfbuzz')
         sources.append(ROOT / 'platform/obs_macos_vulkan.c')
     # COFF and Mach-O lack GNU linker groups. Give duplicated callbacks a
     # unit-specific name while keeping compiler-generated shared constants.

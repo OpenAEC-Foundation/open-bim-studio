@@ -378,7 +378,8 @@ static int obs_hb_load(void) {
 } while (0)
 #else
 #ifdef __APPLE__
-    void *module = dlopen("libharfbuzz.0.dylib", RTLD_NOW | RTLD_LOCAL);
+    void *module = dlopen("@executable_path/../lib/libharfbuzz.0.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (!module) module = dlopen("libharfbuzz.0.dylib", RTLD_NOW | RTLD_LOCAL);
 #else
     void *module = dlopen("libharfbuzz.so.0", RTLD_NOW | RTLD_LOCAL);
 #endif
