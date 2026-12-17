@@ -19,10 +19,12 @@
 # - Masses (pushed sketch faces): the footprint area and the volume.
 # - Components, each: the instances placed, and the footprint area and the
 #   volume of the masses in all of them.
-# - The element list: one row per piece mark of the precast elements
-#   (`bim_element_list.dl`), with the count, kind, size and length, one
-#   piece's concrete volume, its concrete and reinforcement weight, and the
-#   weight of a piece and of all pieces of the mark; a total row last.
+# - The element list: one row per piece mark of the precast elements and
+#   the steel members (`bim_element_list.dl`), with the count, kind, size
+#   and length, one piece's concrete volume, its concrete and steel
+#   (reinforcement, or the member itself) weight, and the weight of a piece
+#   and of all pieces of the mark; the precast joints and the steel
+#   connections' plates and bolts under them; a total row last.
 #
 # A quantity that does not apply to a row is negative and shown as blank.
 import units/views/below/architectural/spaces/bim_spaces.dl
@@ -403,8 +405,10 @@ function append bim element list rows of {bim model record:modelValue} to {a poi
                 set row's count to row's count + 1
                 replace item at index rowIndex in listRows with row
         # The joints (bearing pads, dowels, grouted joints) after the
-        # pieces, and the total under them all.
+        # pieces, then the steel connections' plates and bolts, and the
+        # total under them all.
         append bim precast joint rows of modelValue to listRows
+        append bim steel connection part rows of modelValue to listRows
         set totalRow to a bim schedule row in (the bim element list group) named (the bim element list total name)
         set totalRow's volume to 0.0
         set totalRow's concreteMass to 0.0
@@ -413,7 +417,9 @@ function append bim element list rows of {bim model record:modelValue} to {a poi
             set row to the item at rowCursor in listRows
             set counted to row's count as a 64 bit floating-point number
             set totalRow's count to totalRow's count + row's count
-            set totalRow's volume to totalRow's volume + (row's volume * counted)
+            # A steel member holds no concrete: its volume is blank.
+            if row's volume > 0.0:
+                set totalRow's volume to totalRow's volume + (row's volume * counted)
             set totalRow's concreteMass to totalRow's concreteMass + (row's concreteMass * counted)
             set totalRow's steelMass to totalRow's steelMass + (row's steelMass * counted)
             append row to target
@@ -475,6 +481,78 @@ function append bim precast joint rows of {bim model record:modelValue} to {a po
             append (the item at rowCursor in jointRows) to target
         free jointRows
         free kindCounts
+
+# The parts of the steel connections that join steel members of
+# `modelValue` (`bim material … is structural steel`), below the element
+# list's joints: a row per connection kind (`the bim connection kind
+# named`), part and size, in the order they first occur, marked PL (a
+# plate), BT (bolts) or AN (anchors) and numbered per part, with the
+# count over every node and one part's weight at 7850 kg/m3: a plate's
+# width by height by thickness, a bolt's or anchor's shank (its diameter
+# over its length; head, nut and washers left out). Welds are not counted.
+function append bim steel connection part rows of {bim model record:modelValue} to {a pointer to a list:target}:
+    execute:
+        set partRows to an empty list of a bim schedule row record
+        set partCounts to an empty list of an integer
+        loop partCursor from 0 to 4:
+            append 0 to partCounts
+        loop nodeCursor from 0 to the length of (modelValue's connections's values):
+            set nodeValue to the item at nodeCursor in (modelValue's connections's values)
+            set joinsSteel to false
+            loop memberCursor from 0 to the length of (nodeValue's members's values):
+                set memberFound to the bim linear index of (the item at memberCursor in (nodeValue's members's values))'s elementId in modelValue
+                if memberFound's valid:
+                    set memberType to the bim type of linear (the item at memberFound's position in (modelValue's linears's values)) in modelValue
+                    if bim material memberType's material is structural steel:
+                        set joinsSteel to true
+            if joinsSteel:
+                set nodeKind to the bim connection kind named nodeValue's name
+                loop additionCursor from 0 to the length of (nodeValue's additions's values):
+                    set addition to the item at additionCursor in (nodeValue's additions's values)
+                    set partCode to addition's kind
+                    if (partCode = 0) or ((partCode = 1) or (partCode = 3)):
+                        set partName to the string form of "Plate"
+                        set prefix to the string form of "PL"
+                        set sizeText to ((((the bim schedule millimetres of addition's width) + (the string form of " x ")) + (the bim schedule millimetres of addition's height)) + (the string form of " x ")) + (the bim schedule millimetres of addition's thickness)
+                        set pieces to 1
+                        set partLength to addition's height
+                        set partWeight to ((addition's width * addition's height) * addition's thickness) * (the bim steel density)
+                        if partCode != 0:
+                            set partName to the string form of "Bolt"
+                            set prefix to the string form of "BT"
+                            if partCode = 3:
+                                set partName to the string form of "Anchor"
+                                set prefix to the string form of "AN"
+                            set sizeText to (((the string form of "M") + (the bim schedule millimetres of addition's diameter)) + (the string form of " x ")) + (the bim schedule millimetres of addition's length)
+                            set pieces to the maximum of 1 and (addition's rows * addition's columns)
+                            set partLength to addition's length
+                            set partWeight to (((3.141592653589793 * addition's diameter) * addition's diameter) * 0.25) * (addition's length * (the bim steel density))
+                        set rowIndex to -1
+                        loop rowCursor from 0 to the length of partRows:
+                            set earlier to the item at rowCursor in partRows
+                            if (((rowIndex < 0) and (earlier's name = nodeKind)) and (earlier's kind = partName)) and (earlier's size = sizeText):
+                                set rowIndex to rowCursor
+                        if rowIndex < 0:
+                            set ordinal to (the item at partCode in partCounts) + 1
+                            replace item at index partCode in partCounts with ordinal
+                            set row to a bim schedule row in (the bim element list group) named nodeKind
+                            set row's number to prefix + (the string form of ordinal)
+                            set row's kind to partName
+                            set row's size to sizeText
+                            set row's count to pieces
+                            set row's length to partLength
+                            set row's volume to -1.0
+                            set row's concreteMass to 0.0
+                            set row's steelMass to partWeight
+                            append row to partRows
+                        else:
+                            set row to the item at rowIndex in partRows
+                            set row's count to row's count + pieces
+                            replace item at index rowIndex in partRows with row
+        loop rowCursor from 0 to the length of partRows:
+            append (the item at rowCursor in partRows) to target
+        free partRows
+        free partCounts
 
 # `value` with no, one or three decimals (`decimals` 0, 1, 3), or blank
 # when it is negative.
@@ -934,7 +1012,7 @@ function the bim schedule csv of {a pointer to a list:rows}:
     execute:
         # The element list: the type's name too, and the weights in kg.
         if bim schedule rows lists precast pieces:
-            set text to the string form of "Mark,Kind,Type,Size (mm),Count,Length (mm),Concrete each (m3),Concrete each (kg),Reinforcement each (kg),Weight each (kg),Weight of mark (kg)\n"
+            set text to the string form of "Mark,Kind,Type,Size (mm),Count,Length (mm),Concrete each (m3),Concrete each (kg),Steel each (kg),Weight each (kg),Weight of mark (kg)\n"
             loop cursor from 0 to the length of rows:
                 set row to the item at cursor in rows
                 set line to ((row's number + (the string form of ",")) + (row's kind + (the string form of ","))) + ((row's name with "," replaced by " ") + (the string form of ","))
