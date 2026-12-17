@@ -83,7 +83,40 @@ def build_objects(stage, compiler, jobs):
         return list(pool.map(compile_one, sources))
 
 
-def link_and_package(stage, compiler, objects, target):
+def check_windows(stage, compiler, binary, link, libraries):
+    """Run the Windows checks against the same objects as the packaged program."""
+    suites = {
+        'kernel/api': ['link', 'mesh_round_trip', 'body_round_trip', 'construction_round_trip',
+                       'wireframe_round_trip'],
+        'ui/shell': ['platform'],
+        'ui/panels': ['ui_layout', 'plan_pan'],
+        'ui/editor': ['text_glyphs'],
+        'localisation': ['text_atlas_paths', 'interface_language', 'lao_shaping'],
+        'views/export': ['png_library'],
+    }
+    checks = stage / 'checks'
+    checks.mkdir(exist_ok=True)
+    shutil.copytree(binary, checks, dirs_exist_ok=True, ignore=shutil.ignore_patterns('*.exe'))
+    shutil.copytree(ROOT / 'ui/shell/fonts', stage / 'ui/shell/fonts', dirs_exist_ok=True)
+    for folder, names in suites.items():
+        for name in names:
+            source = Path(folder) / 'tests' / (name + '.dl')
+            expected = (ROOT / source.with_suffix('.expected.txt')).read_text(encoding='utf-8')
+            obj, exe = checks / (name + '.o'), checks / (name + '.exe')
+            with (checks / (name + '.log')).open('w') as log:
+                subprocess.run([compiler, source, '--no-incremental', '--emit-object', '-O0', '-o', obj],
+                               cwd=stage, stdout=log, stderr=subprocess.STDOUT, check=True)
+                subprocess.run([*link, obj, *libraries, '-o', exe], stdout=log,
+                               stderr=subprocess.STDOUT, check=True)
+            result = subprocess.run([exe], cwd=stage, capture_output=True, text=True,
+                                    encoding='utf-8', timeout=120)
+            (checks / (name + '.out')).write_text(result.stdout + result.stderr, encoding='utf-8')
+            if result.returncode or result.stdout.rstrip() != expected.rstrip():
+                raise RuntimeError(f'{name} failed, see {checks}')
+            print('PASS', name, flush=True)
+
+
+def link_and_package(stage, compiler, objects, target, windows_checks=False):
     package = stage / 'package'
     binary = package / 'bin'
     binary.mkdir(parents=True, exist_ok=True)
@@ -145,7 +178,11 @@ def link_and_package(stage, compiler, objects, target):
             subprocess.run([shutil.which('llvm-objcopy') or 'objcopy', f'--redefine-syms={mapping}',
                             obj, renamed], check=True)
             objects[index] = renamed
-    subprocess.run([*cc, '-std=c11', '-O2', *sources, *objects, runtime, *flags, '-o', program], check=True)
+    link = [*cc, '-std=c11', '-O2', *sources]
+    if windows and windows_checks:
+        libs = [obj for obj in objects if obj.stem != 'app']
+        check_windows(stage, compiler, binary, link, [*libs, runtime, *flags])
+    subprocess.run([*link, *objects, runtime, *flags, '-o', program], check=True)
     for folder in ['fonts', 'icons']:
         shutil.copytree(ROOT / 'ui/shell' / folder, package / folder, dirs_exist_ok=True)
     for source, folder, pattern in [('viewer/shaders', 'shaders', '*.spv'),
@@ -171,6 +208,7 @@ def main():
     parser.add_argument('compiler', type=Path)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--prepare-only', action='store_true')
+    parser.add_argument('--windows-checks', action='store_true')
     args = parser.parse_args()
     compiler = args.compiler.resolve(strict=True)
     target = sys.platform
@@ -180,7 +218,7 @@ def main():
     if args.prepare_only:
         return
     objects = build_objects(stage, compiler, args.jobs)
-    link_and_package(stage, compiler, objects, target)
+    link_and_package(stage, compiler, objects, target, args.windows_checks)
 
 
 if __name__ == '__main__':

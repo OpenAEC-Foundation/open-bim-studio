@@ -2,7 +2,9 @@ name: Windows application release candidate
 
 on:
   push:
-    branches: [main]
+    branches: [main, bim]
+    paths-ignore: ['docs/**']
+  workflow_call:
   workflow_dispatch:
     inputs:
       source_ref:
@@ -21,13 +23,12 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  # A draft release's assets may need `contents: write` to be listed; the
-  # download step says so when it cannot find the asset.
   contents: read
 
 jobs:
   compiler:
-    runs-on: windows-latest
+    if: github.event_name != 'push' || github.ref != 'refs/heads/bim' || contains(github.event.head_commit.message, '[windows-release]')
+    runs-on: windows-2025
     # The pinned LLVM fork is built from source on the first run.
     timeout-minutes: 360
     defaults:
@@ -61,43 +62,16 @@ jobs:
           git rev-parse HEAD | Set-Content "$env:RUNNER_TEMP/app-source-sha.txt"
 
 
-      - name: Download the v0.1 source snapshot
-        working-directory: .
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v0.1 --repo "${{ github.repository }}" `
-            --pattern "Open-BIM-Studio-0.1-source.tar.gz" --dir snapshot
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not download the v0.1 source asset; a draft release may need contents: write."
-          }
-          $expectedHash = '086aa0704607372473f0604a6f9bdd7143589cea9b18f3d3a65e1705b3efbf5a'
-          $actualHash = (Get-FileHash snapshot/Open-BIM-Studio-0.1-source.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) { throw "Source snapshot SHA256 mismatch: $actualHash" }
-          New-Item -ItemType Directory -Force dynlex | Out-Null
-          tar -xzf snapshot/Open-BIM-Studio-0.1-source.tar.gz -C dynlex
-          if ($LASTEXITCODE -ne 0) { throw "Could not unpack the source snapshot." }
-          if (-not (Test-Path dynlex/scripts/install.ps1)) {
-            throw "The snapshot has no scripts/install.ps1 at its root."
-          }
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenAEC-Foundation/dynlex
+          ref: 8df7b7292433046ad2126b4aabd5751ab9ce5204
+          path: dynlex
+          submodules: true
 
-      - name: Apply the slice's compiler patches
-        shell: pwsh
-        run: |
-          $patches = "../open-bim-studio/patches"
-          foreach ($name in "dynlex-compiler-local", "dynlex-pattern-reference-index", "dynlex-pattern-precedence-families", "dynlex-shader-extensions", "dynlex-windows-library-names", "dynlex-windows-compiler-stack", "dynlex-linux-libm-for-named-libraries") {
-            $patch = "$patches/$name.patch"
-            git apply --check -p1 --whitespace=nowarn $patch 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              git apply -p1 --whitespace=nowarn $patch
-              if ($LASTEXITCODE -ne 0) { throw "Patch $name failed after its applicability check." }
-            } else {
-              git apply --reverse --check -p1 --whitespace=nowarn $patch 2>$null
-              if ($LASTEXITCODE -ne 0) { throw "Patch $name neither applies nor is already applied." }
-              Write-Host "Already applied: $name"
-            }
-          }
+      - name: Test build tools
+        working-directory: open-bim-studio
+        run: python -B -m unittest discover -s tools/tests
 
       - name: Restore pinned dependencies
         id: dependency-cache
@@ -114,7 +88,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: dynlex/.cache/llvm-toolchain
-          key: obs-windows-llvm-v2-${{ runner.arch }}-${{ hashFiles('dynlex/metadata/LLVM_TOOLCHAIN', 'dynlex/scripts/llvm_toolchain.sh') }}
+          key: desktop-llvm-Windows-${{ runner.arch }}-${{ hashFiles('dynlex/metadata/LLVM_TOOLCHAIN', 'dynlex/scripts/llvm_toolchain.sh') }}
 
       - name: Install dependencies
         shell: pwsh
@@ -149,7 +123,11 @@ jobs:
 
       - name: Check compiler pattern regressions and scaling
         shell: pwsh
-        run: python ../open-bim-studio/tools/check_compiler_patterns.py --compiler build/dynlex.exe
+        run: |
+          # Restore only the regression fixtures, never the old compiler source patches.
+          git apply --include='tests/required/*' ../open-bim-studio/patches/dynlex-pattern-reference-index.patch ../open-bim-studio/patches/dynlex-pattern-precedence-families.patch
+          if ($LASTEXITCODE) { throw 'Cannot prepare compiler regression fixtures.' }
+          python -B ../open-bim-studio/tools/check_compiler_patterns.py --compiler build/dynlex.exe
 
       - name: Save LLVM before staging and app work
         if: steps.llvm-cache.outputs.cache-hit != 'true'
@@ -174,7 +152,7 @@ jobs:
       - name: Upload the staged compiler
         uses: actions/upload-artifact@v7
         with:
-          name: dynlex-windows-x64-v0.1
+          name: dynlex-windows-x64-8df7b729
           path: dynlex/build/windows-stage
           if-no-files-found: error
 
@@ -191,9 +169,16 @@ jobs:
       - name: Build current app and package Windows ZIP and MSI
         shell: pwsh
         run: |
-          & ../open-bim-studio/scripts/build-windows-app.ps1 `
-            -CompilerTree . -Repo ../open-bim-studio `
-            -Output build/app-release -Version '${{ steps.release_version.outputs.version }}'
+          $studio = (Resolve-Path ../open-bim-studio).Path
+          $env:BIM_VERSION = '${{ steps.release_version.outputs.version }}'
+          python -B "$studio/tools/portable_build.py" build/dynlex.exe --windows-checks
+          if ($LASTEXITCODE) { throw 'Desktop build or Windows regressions failed.' }
+          $bin = "$studio/build/desktop-native-win32/package/bin"
+          $pe = @(Get-ChildItem "$bin/*" -File -Include *.exe,*.dll).FullName
+          ./scripts/verify-windows-pe-files.ps1 -Files $pe -Architecture x64 -DynlexCommand (Resolve-Path build/dynlex.exe).Path
+          if ($LASTEXITCODE) { throw 'Windows PE verification failed.' }
+          & "$studio/installer/make-windows-package.ps1" -Program "$bin/open-bim-studio.exe" -Repo $studio `
+            -Shaders "$studio/viewer/shaders" -Output build/app-release/packages -Version $env:BIM_VERSION -RequireMsi
           Copy-Item "$env:RUNNER_TEMP/app-source-sha.txt" build/app-release/packages/
           Get-FileHash build/app-release/packages/*.msi, build/app-release/packages/*.zip -Algorithm SHA256 | Format-List | Out-File build/app-release/packages/SHA256SUMS.txt
 
@@ -214,6 +199,7 @@ jobs:
         with:
           name: windows-build-diagnostics
           path: |
-            dynlex/build/app-release/*.diag
-            dynlex/build/app-release/*.out
+            open-bim-studio/build/desktop-native-win32/*.log
+            open-bim-studio/build/desktop-native-win32/checks/*.log
+            open-bim-studio/build/desktop-native-win32/checks/*.out
           if-no-files-found: ignore
