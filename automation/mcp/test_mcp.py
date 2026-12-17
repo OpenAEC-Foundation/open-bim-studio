@@ -75,7 +75,8 @@ class ProtocolTests(unittest.TestCase):
                   ("grid", "A", 0.0, 0.0, 0.0, 10.0, 0.0, 3.0)),
                  ("repeat_grid", {"source": "selected", "pattern": "5000 3x5400", "unit_code": 0},
                   ("gridrepeat", "selected", "5000 3x5400", 0)),
-                 ("set_cursor", {"x": 1.2, "y": 3.4}, ("cursor", 1.2, 3.4))]
+                 ("set_cursor", {"x": 1.2, "y": 3.4}, ("cursor", 1.2, 3.4)),
+                 ("orbit", {"yaw": 225, "pitch": 30}, ("orbit", 225.0, 30.0))]
         for name, arguments, expected in calls:
             with self.subTest(name=name), patch.object(server.MODELLER, "request", return_value={"ok": True}) as request:
                 self.assertNotIn("error", self.call(name, arguments))

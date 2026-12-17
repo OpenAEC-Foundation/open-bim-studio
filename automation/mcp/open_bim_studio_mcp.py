@@ -686,8 +686,8 @@ def fit_tool(arguments: dict) -> dict:
     return text_result(current_modeller().request("fit"))
 
 
-@tool("open_view", "Open the plan, section, elevation or schedule view named `name` (an elevation turns the 3D tab level "
-      "toward its side), or the sheet so numbered or named, as its tab "
+@tool("open_view", "Open the plan, section, elevation, 3D or schedule view named `name` (an elevation turns the 3D tab "
+      "level toward its side; '3D' opens the 3D tab, see `orbit`), or the sheet so numbered or named, as its tab "
       "(as a click in the project browser), on the window's next frame.",
       {"name": {"type": "string"}}, ["name"])
 def open_view_tool(arguments: dict) -> dict:
@@ -712,6 +712,16 @@ def run_sentence_tool(arguments: dict) -> dict:
       {"x": {"type": "number"}, "y": {"type": "number"}, "scale": {"type": "number"}}, ["x", "y", "scale"])
 def zoom_plan_tool(arguments: dict) -> dict:
     return text_result(current_modeller().request("zoom", arguments["x"], arguments["y"], arguments["scale"]))
+
+
+@tool("orbit", "Open the 3D view's tab and turn its camera: `yaw` degrees clockwise from north is the direction "
+      "it looks toward (0 looks north from the south side, 90 east from the west side, 225 south-west from the "
+      "north-east), `pitch` degrees down from level (negative looks up; at most 85 either way). The model is "
+      "fitted in the view, so the same two numbers give the same picture; take a `screenshot` after it.",
+      {"yaw": {"type": "number"}, "pitch": {"type": "number"}}, ["yaw", "pitch"])
+def orbit_tool(arguments: dict) -> dict:
+    return text_result(current_modeller().request("orbit", number(arguments["yaw"], "yaw"),
+                                                  number(arguments["pitch"], "pitch")))
 
 
 @tool("save", "Save the model to its file, as File > Save (Ctrl+S) does, on the window's next frame. "
