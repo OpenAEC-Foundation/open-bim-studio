@@ -8,6 +8,15 @@ import portable_build as build
 
 
 class PortableBuildTest(unittest.TestCase):
+    def test_test_programs_import_existing_unit_files(self):
+        for source in build.ROOT.glob('*/*/tests/*.dl'):
+            if source.parts[-4] in ('build', 'tools'):
+                continue
+            for line in source.read_text(encoding='utf-8-sig').splitlines():
+                if line.startswith('import units/'):
+                    target = line.split()[1]
+                    self.assertTrue((build.ROOT / target).is_file(), f'{source}: {target}')
+
     def test_imports_only(self):
         source = 'import ui\\shell\\screen.dl\nprint "a\\b"\n'
         self.assertEqual(build.normalize(source), 'import ui/shell/screen.dl\nprint "a\\b"\n')
