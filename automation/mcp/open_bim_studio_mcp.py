@@ -778,6 +778,18 @@ def corbel_tool(arguments: dict) -> dict:
     return text_result(current_modeller().request(verb, *[str(v) for v in values]))
 
 
+@tool("precast_flight", "Make a straight stair a monolithic precast concrete flight (one solid element: steps on a "
+      "waist slab, nibs at its ends), with precast landings below and above it as separate pieces when their "
+      "lengths are above 0, and its reinforcement. The stair goes; the flight's id is returned.",
+      {"stair": {"type": "integer", "description": "The stair's id."},
+       "below": {"type": "number", "description": "The landing below the flight, its length in metres (0 none)."},
+       "above": {"type": "number", "description": "The landing above the flight, its length in metres (0 none)."}},
+      ["stair"])
+def precast_flight_tool(arguments: dict) -> dict:
+    return text_result(current_modeller().request("precastflight", str(arguments["stair"]),
+                                                  str(arguments.get("below", 0.0)), str(arguments.get("above", 0.0))))
+
+
 # The tab codes of `ui/panels/bim_ui.dl`; the discipline (Discipline menu) decides which of them show.
 RIBBON_TABS = ("Home", "MEP", "Sketch", "Modify", "View", "Model", "Collaborate", "Concrete+Rebar",
                "Structural Steel", "Wood/Steel Framing", "Fabrication", "Structural", "IFC")

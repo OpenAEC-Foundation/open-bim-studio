@@ -17,6 +17,7 @@ import architectural/spaces/bim_spaces.dl
 import units/scene/below/views/common/bim_view.dl
 import units/scene/below/elements/object/bim_component.dl
 import units/scene/below/architectural/stairs/bim_stair.dl
+import units/scene/below/architectural/stairs/bim_system_cuts.dl
 import units/scene/below/mep/common/bim_network.dl
 import structural/rebar/bim_reinforcement.dl
 import units/scene/below/elements/connection/bim_connections.dl
@@ -2464,3 +2465,109 @@ function the bim space object pick along {bim ray record:ray} in {bim model reco
                         set best to @intrinsic("construct", a bim pick record, bim space object picked, spaceValue's id, hitTravel)
                     set edge to edge + 2
         return best
+
+# ---------------------------------------------------------------- planks
+
+# Which plank each of a hollow-core floor's parts `partList` belongs to:
+# its planks are its parts of the generic role, cut into pieces around a
+# hole or a column (`the bim plank pieces of`); pieces whose boxes meet
+# (within a millimetre) are one plank, while planks lie a joint apart. The
+# first piece's place in `partList` for each piece, -1 for every other part.
+function the bim plank groups of parts {a pointer to a list:partList} in {bim model record:modelValue}:
+    execute:
+        set groupList to an empty list of an integer
+        set lows to an empty list of a cad vector3
+        set highs to an empty list of a cad vector3
+        loop partCursor from 0 to the length of partList:
+            set piece to the item at partCursor in partList
+            set low to a cad vector3 with x 1e300, y 1e300 and z 1e300
+            set high to a cad vector3 with x -1e300, y -1e300 and z -1e300
+            if piece's kind's role = bim generic linear role:
+                set pieceShape to the bim linear shape of piece's element typed piece's kind in modelValue within 0.002
+                loop corner from 0 to the length of (pieceShape's positions's values):
+                    set spot to the item at corner in (pieceShape's positions's values)
+                    set low to a cad vector3 with x (the minimum of low's x and spot's x), y (the minimum of low's y and spot's y) and z (the minimum of low's z and spot's z)
+                    set high to a cad vector3 with x (the maximum of high's x and spot's x), y (the maximum of high's y and spot's y) and z (the maximum of high's z and spot's z)
+                append partCursor to groupList
+            else:
+                append -1 to groupList
+            append low to lows
+            append high to highs
+        set merging to true
+        loop while merging:
+            set merging to false
+            loop firstCursor from 0 to the length of groupList:
+                loop secondCursor from (firstCursor + 1) to the length of groupList:
+                    set firstGroup to the item at firstCursor in groupList
+                    set secondGroup to the item at secondCursor in groupList
+                    if ((firstGroup >= 0) and (secondGroup >= 0)) and (firstGroup != secondGroup):
+                        set firstLow to the item at firstCursor in lows
+                        set firstHigh to the item at firstCursor in highs
+                        set secondLow to the item at secondCursor in lows
+                        set secondHigh to the item at secondCursor in highs
+                        set meetX to (firstLow's x <= (secondHigh's x + 0.001)) and (secondLow's x <= (firstHigh's x + 0.001))
+                        set meetY to (firstLow's y <= (secondHigh's y + 0.001)) and (secondLow's y <= (firstHigh's y + 0.001))
+                        set meetZ to (firstLow's z < (secondHigh's z - 0.001)) and (secondLow's z < (firstHigh's z - 0.001))
+                        if (meetX and meetY) and meetZ:
+                            set kept to the minimum of firstGroup and secondGroup
+                            set dropped to the maximum of firstGroup and secondGroup
+                            loop renameCursor from 0 to the length of groupList:
+                                if (the item at renameCursor in groupList) = dropped:
+                                    replace item at index renameCursor in groupList with kept
+                            set merging to true
+        free lows
+        free highs
+        return groupList
+
+# The body of the plank `groupCode` of `partList` (`the bim plank groups of
+# parts` in `groupList`): its pieces' plan outlines joined into one
+# (`join bim touching plan rings`) and raised from the pieces' underside
+# to their top as one prism, so that a notched plank is one solid; its
+# pieces' own bodies together when they do not join into one outline.
+function the bim plank body of parts {a pointer to a list:partList} grouped {a pointer to a list:groupList} as {integer:groupCode} in {bim model record:modelValue}:
+    execute:
+        set combined to an empty fast mesh
+        set planRings to an empty list of the type of (an empty list of a cad vector2)
+        set planKeys to an empty list of a string
+        set planOwners to an empty list of an integer
+        set bottom to 1e300
+        set top to -1e300
+        loop partCursor from 0 to the length of partList:
+            if (the item at partCursor in groupList) = groupCode:
+                set piece to the item at partCursor in partList
+                set pieceShape to the bim linear shape of piece's element typed piece's kind in modelValue within 0.002
+                set base to the length of (combined's positions's values)
+                loop corner from 0 to the length of (pieceShape's positions's values):
+                    set spot to the item at corner in (pieceShape's positions's values)
+                    set bottom to the minimum of bottom and spot's z
+                    set top to the maximum of top and spot's z
+                    append spot to (combined's positions's values)
+                    append (the item at corner in (pieceShape's normals's values)) to (combined's normals's values)
+                loop corner from 0 to the length of (pieceShape's triangles's values):
+                    append (base + (the item at corner in (pieceShape's triangles's values))) to (combined's triangles's values)
+                append (the bim plan outline of linear piece's element typed piece's kind in modelValue) to planRings
+                append (the string form of "plank") to planKeys
+                append partCursor to planOwners
+        if (the length of planRings) > 1:
+            join bim touching plan rings planRings keyed planKeys owned by planOwners
+            if (the length of planRings) = 1:
+                set noHoles to an empty list of the type of (an empty list of a cad vector2)
+                set built to the fast prism over (the item at 0 in planRings) with holes noHoles from bottom rising (top - bottom) within 0.0001
+                if built's reason = fast prism built:
+                    set combined to an empty fast mesh
+                    append fast mesh of built's shape to (the address of combined)
+        loop ringCursor from 0 to the length of planRings:
+            free (the item at ringCursor in planRings)
+        free planRings
+        free planKeys
+        free planOwners
+        return combined
+
+# The view category of elements of linear type `linearType`: a precast
+# stair's flight or landing (`bim precast stair piece setting`) is a stair,
+# any other its role's (`the bim category of linear role`).
+function the bim category of linear type {bim linear type record:linearType} in {bim model record:modelValue}:
+    execute:
+        if (the bim precast stair piece of type linearType's id in modelValue) != bim no stair piece:
+            return bim stair category
+        return the bim category of linear role linearType's role
