@@ -66,7 +66,7 @@ write_self_test_bundle() {
     mkdir -p generated
     python3 tools/bundle_tests.py make . generated/app_checks "$@"
     awk '
-        /^print \(the string form of "=== / && !footer {
+        /^print line \(the string form of "=== / && !footer {
             print "function run bim app checks:"
             print "    execute:"
             footer = 1

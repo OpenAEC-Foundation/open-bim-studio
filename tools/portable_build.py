@@ -16,8 +16,6 @@ UNITS = re.search(r'^library_units="([^"]+)"', (ROOT / 'build.sh').read_text(), 
 
 def normalize(source):
     source = re.sub(r'^import (.+)$', lambda match: match[0].replace('\\', '/'), source, flags=re.M)
-    if any(token in source for token in ('the remainder of', 'the inverse of', 'as a line')):
-        source = 'import lib/compat.dl\n' + source
     return source
 
 
@@ -41,7 +39,6 @@ def prepare(stage, target):
             source = source.replace('"vulkan", "vkCreateInstance"', '"obs_platform", "obs_create_instance"')
             source = source.replace('"vulkan", "vkCreateDevice"', '"obs_platform", "obs_create_device"')
         path.write_text(source, encoding='utf-8')
-    shutil.copyfile(ROOT / 'tools/compat.dl', stage / 'lib/compat.dl')
     generated = stage / 'generated'
     generated.mkdir(exist_ok=True)
     for tool in ['compose_modules', 'write_version']:
@@ -162,7 +159,7 @@ def main():
     args = parser.parse_args()
     compiler = args.compiler.resolve(strict=True)
     target = sys.platform
-    stage = ROOT / 'build' / f'desktop-{target}'
+    stage = ROOT / 'build' / f'desktop-native-{target}'
     stage.mkdir(exist_ok=True, parents=True)
     prepare(stage, target)
     if args.prepare_only:

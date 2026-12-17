@@ -12,10 +12,9 @@ class PortableBuildTest(unittest.TestCase):
         source = 'import ui\\shell\\screen.dl\nprint "a\\b"\n'
         self.assertEqual(build.normalize(source), 'import ui/shell/screen.dl\nprint "a\\b"\n')
 
-    def test_compatibility_is_opt_in(self):
-        self.assertEqual(build.normalize('ignore 0\n'), 'ignore 0\n')
-        for expression in ['the inverse of ready', 'the remainder of a divided by b', 'print x as a line']:
-            self.assertTrue(build.normalize(expression).startswith('import lib/compat.dl\n'))
+    def test_migrated_syntax_is_preserved(self):
+        source = 'if not (x mod 2 = 0):\n    print line "odd"\n'
+        self.assertEqual(build.normalize(source), source)
 
     def test_target_specific_linking(self):
         self.assertIn('-lX11', build.libraries('linux'))
