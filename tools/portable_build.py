@@ -102,9 +102,16 @@ def link_and_package(stage, compiler, objects, target):
         for dll in (deps / 'bin').glob('*.dll'):
             shutil.copy2(dll, binary)
         dependency_tree = Path(os.environ.get('OBS_DEPENDENCY_TREE', compiler.parent.parent))
+        install = stage / 'text-shaper'
         subprocess.run(['pwsh', '-NoProfile', '-File', ROOT / 'scripts/install-text-shaper-windows.ps1',
-                        '-CompilerTree', dependency_tree, '-Output', binary], check=True)
-        flags.insert(0, f'-L{ROOT / ".cache/text-shaper-windows/x64-windows-static-crt/lib"}')
+                        '-CompilerTree', dependency_tree, '-Output', binary, '-InstallRoot', install],
+                       check=True)
+        flags.insert(0, f'-L{install / "x64-windows-static-crt/lib"}')
+        notices = package / 'licenses/vcpkg'
+        notices.mkdir(parents=True, exist_ok=True)
+        for notice in (deps / 'share').glob('*/copyright'):
+            shutil.copy2(notice, notices / (notice.parent.name + '.txt'))
+        shutil.copy2(tools / 'LICENSE.TXT', notices.parent / 'llvm-mingw.txt')
     elif target == 'darwin':
         prefix = subprocess.check_output(['brew', '--prefix'], text=True).strip()
         cc.append(f'-I{prefix}/include')

@@ -79,7 +79,7 @@ for spec in sorted(pathlib.Path("units").glob("*/UNIT")):
 roots = "bim viewer exchange ifc views materials localisation automation ui elements pattern structural architectural mep".split()
 for root in roots:
     for path in sorted(pathlib.Path(root).rglob("*.dl")):
-        if "tests" in path.parts or str(path) in files:
+        if "tests" in path.parts or path.as_posix() in files:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = re.match(r"import (\S+)", line)
