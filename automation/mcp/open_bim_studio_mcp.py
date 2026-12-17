@@ -744,6 +744,30 @@ def element_list_tool(arguments: dict) -> dict:
                        else current_modeller().request("elementlist", timeout=120.0))
 
 
+@tool("corbel", "Add, change, remove or list the corbels (consoles) cast with precast columns. A corbel is part "
+      "of its column: its body, volume and piece mark. Omit `action` to list them.",
+      {"action": {"type": "string", "description": "add, set, delete or list (default list)."},
+       "id": {"type": "integer", "description": "add: the column's id; set and delete: the corbel's id."},
+       "side": {"type": "integer", "description": "The column face: 0 +width axis, 1 +depth axis, 2 -width, 3 -depth."},
+       "top": {"type": "number", "description": "Height of its top above the column's storey, metres."},
+       "offset": {"type": "number", "description": "Along the face from its middle, metres (default 0)."},
+       "width": {"type": "number", "description": "Width along the face, metres."},
+       "depth": {"type": "number", "description": "How far it stands out of the face, metres."},
+       "height": {"type": "number", "description": "Its depth at the face, metres."},
+       "tip": {"type": "number", "description": "Its depth at its outer end, metres (default its height)."}}, [])
+def corbel_tool(arguments: dict) -> dict:
+    action = arguments.get("action", "list")
+    if action == "list":
+        return text_result(current_modeller().request("corbels"))
+    if action == "delete":
+        return text_result(current_modeller().request("corbeldelete", str(arguments["id"])))
+    verb = "corbel" if action == "add" else "corbelset"
+    height = float(arguments["height"])
+    values = [arguments["id"], arguments.get("side", 0), arguments["top"], arguments.get("offset", 0.0),
+              arguments["width"], arguments["depth"], height, arguments.get("tip", height)]
+    return text_result(current_modeller().request(verb, *[str(v) for v in values]))
+
+
 # The tab codes of `ui/panels/bim_ui.dl`; the discipline (Discipline menu) decides which of them show.
 RIBBON_TABS = ("Home", "MEP", "Sketch", "Modify", "View", "Model", "Collaborate", "Concrete+Rebar",
                "Structural Steel", "Wood/Steel Framing", "Fabrication", "Structural", "IFC")

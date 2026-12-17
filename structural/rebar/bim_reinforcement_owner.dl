@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: MPL-2.0
+# The element unhosted reinforcement belongs to (`ownerId` of `reinforcement
+# definition`): a free cage, bar, L or U bar that lies inside a column or
+# beam, its corbels included, belongs to it. A hosted cage takes its host's
+# axis and size, so reinforcement drawn on its own into an element (a cage
+# shorter than its beam, a hairpin in a corbel) is not hosted but held:
+# the element list counts its steel with the element and the element
+# drawing shows it. Storing reinforcement finds its owner again (`store bim
+# reinforcement`); Fabrication > Host reinforcement does so for all of a
+# model's (one undo step). Meshes and area reinforcement are hosted by
+# their wall or slab and are left alone; a bar that leaves its element (a
+# dowel into the next) belongs to none.
+import bim/bim_model.dl
+import elements/linear/records.dl
+import elements/linear/bim_corbels.dl
+import structural/rebar/reinforcement.dl
+
+# The ribbon's command (Fabrication tab).
+function bim host reinforcement command:
+    replacement:
+        2484
+
+# How far a bar may stand out of its element's faces and still lie in it
+# (metres): a centreline lies inside its cover, so this is slack only.
+function the bim reinforcement owner slack:
+    replacement:
+        0.03
+
+# Whether `spot` (model coordinates) lies in linear `linearValue`'s
+# bounding prism or in one of its corbels, `slack` to spare.
+local function bim spot {cad vector3:probeSpot} lies in linear {bim linear record:linearValue} within {a 64 bit floating-point number:slack} in {bim model record:modelValue}:
+    execute:
+        set linearType to the bim type of linear linearValue in modelValue
+        set lift to 0.0
+        set levelFound to the bim level index of linearValue's levelId in modelValue
+        if levelFound's valid:
+            set lift to (the item at levelFound's position in (modelValue's levels's values))'s elevation
+        set first to a cad vector3 with x linearValue's start's x, y linearValue's start's y and z (linearValue's start's z + lift)
+        set axisVector to the cad difference of linearValue's finish and linearValue's start
+        set axisLength to the cad length of axisVector
+        if axisLength < 1e-9:
+            return false
+        set along to axisVector scaled by (1.0 / axisLength)
+        set across to a cad vector3 with x 1.0, y 0.0 and z 0.0
+        set upward to a cad vector3 with x 0.0, y 0.0 and z 1.0
+        if (the absolute value of along's z) < 0.999:
+            set square to the cad difference of upward and (along scaled by along's z)
+            set upward to square scaled by (1.0 / (the cad length of square))
+            set across to the cad cross of upward and along
+        else:
+            set upward to the cad cross of along and across
+        set c to the cosine of linearValue's angle
+        set sn to the sine of linearValue's angle
+        set widthAxis to the cad sum of (across scaled by c) and (upward scaled by sn)
+        set depthAxis to the cad difference of (upward scaled by c) and (across scaled by sn)
+        set offset to the cad difference of probeSpot and first
+        set run to the cad dot of offset and along
+        set sideways to the absolute value of (the cad dot of offset and widthAxis)
+        set heightwise to the absolute value of (the cad dot of offset and depthAxis)
+        set withinRun to (run >= (0.0 - slack)) and (run <= (axisLength + slack))
+        set withinProfile to (sideways <= ((linearType's width * 0.5) + slack)) and (heightwise <= ((linearType's depth * 0.5) + slack))
+        if linearType's round:
+            set radial to the square root of ((sideways * sideways) + (heightwise * heightwise))
+            set withinProfile to radial <= ((linearType's width * 0.5) + slack)
+        if withinRun and withinProfile:
+            return true
+        loop corbelCursor from 0 to the length of (modelValue's corbels's values):
+            set corbelValue to the item at corbelCursor in (modelValue's corbels's values)
+            if corbelValue's hostId = linearValue's id:
+                set corbelFrame to the bim corbel frame of corbelValue on linearValue in modelValue
+                if corbelFrame's valid:
+                    set fromRoot to the cad difference of probeSpot and corbelFrame's root
+                    set out to the cad dot of fromRoot and corbelFrame's outward
+                    set lateral to the absolute value of (the cad dot of fromRoot and corbelFrame's across)
+                    set down to 0.0 - (the cad dot of fromRoot and corbelFrame's upward)
+                    set inCorbel to ((out >= (0.0 - slack)) and (out <= (corbelValue's depth + slack))) and ((lateral <= ((corbelValue's width * 0.5) + slack)) and ((down >= (0.0 - slack)) and (down <= (corbelValue's height + slack))))
+                    if inCorbel:
+                        return true
+        return false
+
+# Whether every spot of `spots` lies in linear `linearValue`.
+local function bim spots {a pointer to a list:probeSpots} lie in linear {bim linear record:linearValue} in {bim model record:modelValue}:
+    execute:
+        loop spotCursor from 0 to the length of probeSpots:
+            if (bim spot (the item at spotCursor in probeSpots) lies in linear linearValue within (the bim reinforcement owner slack) in modelValue) = false:
+                return false
+        return true
+
+# The column or beam unhosted reinforcement `spec` lies in: its start, its
+# finish and its middle (above its storey), and for an L or U bar its
+# return legs' ends too, all in one element; the smallest such when
+# several hold it. The bim refused id when it is hosted, a mesh or area
+# reinforcement, or lies in none.
+function the bim owner of reinforcement {reinforcement definition:spec} in {bim model record:modelValue}:
+    execute:
+        if (spec's hostId != the bim refused id) or ((spec's kind = 2) or (spec's kind = 5)):
+            return the bim refused id
+        set lift to 0.0
+        set levelFound to the bim level index of spec's levelId in modelValue
+        if levelFound's valid:
+            set lift to (the item at levelFound's position in (modelValue's levels's values))'s elevation
+        set raise to a cad vector3 with x 0.0, y 0.0 and z lift
+        set ownedSpots to an empty list of a cad vector3
+        set startSpot to the cad sum of spec's start and raise
+        set finishSpot to the cad sum of spec's finish and raise
+        append startSpot to ownedSpots
+        append finishSpot to ownedSpots
+        append ((the cad sum of startSpot and finishSpot) scaled by 0.5) to ownedSpots
+        if (spec's kind = 3) or (spec's kind = 4):
+            # The legs return `width` across the axis (`the reinforcement
+            # position` frame: y level across it).
+            set extent to the cad distance from spec's start to spec's finish
+            append (the cad sum of (the reinforcement position (a cad vector3 with x extent, y spec's width and z 0.0) in spec) and raise) to ownedSpots
+            if spec's kind = 4:
+                append (the cad sum of (the reinforcement position (a cad vector3 with x 0.0, y spec's width and z 0.0) in spec) and raise) to ownedSpots
+        set chosen to the bim refused id
+        set chosenSize to 0.0
+        loop linearCursor from 0 to the length of (modelValue's linears's values):
+            set linearValue to the item at linearCursor in (modelValue's linears's values)
+            set linearType to the bim type of linear linearValue in modelValue
+            if (linearType's role = bim column role) or (linearType's role = bim beam role):
+                if bim spots ownedSpots lie in linear linearValue in modelValue:
+                    set holderSize to ((linearType's width * linearType's depth) * (the cad length of (the cad difference of linearValue's finish and linearValue's start)))
+                    if (chosen = the bim refused id) or (holderSize < chosenSize):
+                        set chosen to linearValue's id
+                        set chosenSize to holderSize
+        free ownedSpots
+        return chosen
+
+# Every unhosted reinforcement of `target` given the element it lies in
+# (`the bim owner of reinforcement`); the number whose owner changed.
+function assign bim reinforcement owners in {a pointer to a bim model record:target}:
+    execute:
+        set changedCount to 0
+        loop specCursor from 0 to the length of (target's reinforcements's values):
+            set spec to the item at specCursor in (target's reinforcements's values)
+            set ownerFound to the bim owner of reinforcement spec in (@intrinsic("dereference", target))
+            if ownerFound != spec's ownerId:
+                set spec's ownerId to ownerFound
+                replace item at index specCursor in (target's reinforcements's values) with spec
+                note bim change of spec's id in target
+                set changedCount to changedCount + 1
+        return changedCount
+
+# How many reinforcement objects of `modelValue` an element holds unhosted.
+function the bim held reinforcement count in {bim model record:modelValue}:
+    execute:
+        set heldCount to 0
+        loop specCursor from 0 to the length of (modelValue's reinforcements's values):
+            if (the item at specCursor in (modelValue's reinforcements's values))'s ownerId != the bim refused id:
+                set heldCount to heldCount + 1
+        return heldCount

@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: MPL-2.0
+# Bars cut around a host's openings: the mesh or area reinforcement of a
+# straight wall with doors or windows stops its bars its cover short of each
+# rough opening (from its sill to its head, its rough width across), so a
+# bar crossing an opening becomes the two pieces either side of it and a
+# bar wholly inside it is left out. Pieces shorter than twice their
+# diameter are left out too. Trimming bars around the opening (extra bars
+# along its edges) is not made here.
+import bim/bim_model.dl
+import structural/rebar/reinforcement.dl
+
+# The rough openings of wall `wallId` grown by `margin`, as rectangles on
+# the wall's face: for each, along the wall from its start (low, high) and
+# up from its base (low, high), four numbers in a row.
+local function the bim void rectangles of wall {a 64 bit integer:wallId} grown {a 64 bit floating-point number:margin} in {bim model record:modelValue}:
+    execute:
+        set bounds to an empty list of a 64 bit floating-point number
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at openingCursor in (modelValue's openings's values)
+            if openingValue's hostId = wallId:
+                set typeFound to the bim opening type index of openingValue's typeId in modelValue
+                if typeFound's valid:
+                    set openingType to the item at typeFound's position in (modelValue's openingTypes's values)
+                    set halfWidth to (the bim rough width of openingType) * 0.5
+                    append ((openingValue's offset - halfWidth) - margin) to bounds
+                    append ((openingValue's offset + halfWidth) + margin) to bounds
+                    append (openingType's sill - margin) to bounds
+                    append ((the bim head height of openingType) + margin) to bounds
+        return bounds
+
+# Whether wall `wallId` hosts an opening.
+function bim wall {a 64 bit integer:wallId} has openings in {bim model record:modelValue}:
+    execute:
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            if (the item at openingCursor in (modelValue's openings's values))'s hostId = wallId:
+                return true
+        return false
+
+# The share of segment `first`-`second` (0 to 1 along it, as `low` and
+# `high` of the result) that lies in the rectangle at `rectangleIndex` of
+# `rectangles`, on the face whose start is `origin`, `along` the wall and
+# up; low above high when it misses.
+local function the bim void span of {cad vector3:first} to {cad vector3:second} in rectangle {integer:rectangleIndex} of {a pointer to a list:rectangles} from {cad vector3:origin} along {cad vector3:alongWall}:
+    execute:
+        set uFirst to the cad dot of (the cad difference of first and origin) and alongWall
+        set uSecond to the cad dot of (the cad difference of second and origin) and alongWall
+        set vFirst to first's z - origin's z
+        set vSecond to second's z - origin's z
+        set lowShare to 0.0
+        set highShare to 1.0
+        loop axisCursor from 0 to 2:
+            set startValue to uFirst
+            set endValue to uSecond
+            set lowBound to the item at (rectangleIndex * 4) in rectangles
+            set highBound to the item at ((rectangleIndex * 4) + 1) in rectangles
+            if axisCursor = 1:
+                set startValue to vFirst
+                set endValue to vSecond
+                set lowBound to the item at ((rectangleIndex * 4) + 2) in rectangles
+                set highBound to the item at ((rectangleIndex * 4) + 3) in rectangles
+            set change to endValue - startValue
+            if (the absolute value of change) < 1e-12:
+                if (startValue < lowBound) or (startValue > highBound):
+                    set lowShare to 1.0
+                    set highShare to 0.0
+            else:
+                set enterShare to (lowBound - startValue) / change
+                set leaveShare to (highBound - startValue) / change
+                if enterShare > leaveShare:
+                    set swapped to enterShare
+                    set enterShare to leaveShare
+                    set leaveShare to swapped
+                set lowShare to the maximum of lowShare and enterShare
+                set highShare to the minimum of highShare and leaveShare
+        return a cad vector2 with x lowShare and y highShare
+
+# The bars of `generated` (reinforcement `resolved` on straight wall
+# `wallId`, its start on the wall's face at the wall's base) cut around
+# the wall's openings. Bars of more than two points (bent) are kept whole.
+function clip bim reinforcement {a pointer to a reinforcement result:generated} of {reinforcement definition:resolved} around openings of wall {a 64 bit integer:wallId} in {bim model record:modelValue}:
+    execute:
+        if (bim wall wallId has openings in modelValue) = false:
+            return nothing
+        set voidRects to the bim void rectangles of wall wallId grown resolved's cover in modelValue
+        set rectangleCount to (the length of voidRects) / 4
+        set run to the cad difference of resolved's finish and resolved's start
+        set flatRun to a cad vector3 with x run's x, y run's y and z 0.0
+        if (the cad length of flatRun) < 1e-9:
+            free voidRects
+            return nothing
+        set alongWall to flatRun scaled by (1.0 / (the cad length of flatRun))
+        set kept to a cad topology list of a reinforcement bar
+        loop barCursor from 0 to the length of (generated's bars's values):
+            set barValue to the item at barCursor in (generated's bars's values)
+            if (the length of (barValue's points's values)) != 2:
+                append barValue to (kept's values)
+            else:
+                set first to the item at 0 in (barValue's points's values)
+                set second to the item at 1 in (barValue's points's values)
+                # The shares of the bar left after taking out every opening.
+                set pieceStarts to an empty list of a 64 bit floating-point number
+                set pieceEnds to an empty list of a 64 bit floating-point number
+                append 0.0 to pieceStarts
+                append 1.0 to pieceEnds
+                loop rectangleCursor from 0 to rectangleCount:
+                    set voidSpan to the bim void span of first to second in rectangle rectangleCursor of voidRects from resolved's start along alongWall
+                    if voidSpan's x < voidSpan's y:
+                        set nextStarts to an empty list of a 64 bit floating-point number
+                        set nextEnds to an empty list of a 64 bit floating-point number
+                        loop pieceCursor from 0 to the length of pieceStarts:
+                            set pieceStart to the item at pieceCursor in pieceStarts
+                            set pieceEnd to the item at pieceCursor in pieceEnds
+                            if (voidSpan's y <= pieceStart) or (voidSpan's x >= pieceEnd):
+                                append pieceStart to nextStarts
+                                append pieceEnd to nextEnds
+                            else:
+                                if voidSpan's x > pieceStart:
+                                    append pieceStart to nextStarts
+                                    append voidSpan's x to nextEnds
+                                if voidSpan's y < pieceEnd:
+                                    append voidSpan's y to nextStarts
+                                    append pieceEnd to nextEnds
+                        free pieceStarts
+                        free pieceEnds
+                        set pieceStarts to nextStarts
+                        set pieceEnds to nextEnds
+                set fullLength to the cad distance from first to second
+                loop pieceCursor from 0 to the length of pieceStarts:
+                    set pieceStart to the item at pieceCursor in pieceStarts
+                    set pieceEnd to the item at pieceCursor in pieceEnds
+                    set pieceLength to (pieceEnd - pieceStart) * fullLength
+                    if pieceLength >= (2.0 * barValue's diameter):
+                        set piecePoints to a cad topology list of a cad vector3
+                        append (the cad sum of first and ((the cad difference of second and first) scaled by pieceStart)) to (piecePoints's values)
+                        append (the cad sum of first and ((the cad difference of second and first) scaled by pieceEnd)) to (piecePoints's values)
+                        append (@intrinsic("construct", a reinforcement bar, barValue's mark, barValue's diameter, piecePoints, pieceLength, false)) to (kept's values)
+                free pieceStarts
+                free pieceEnds
+        set generated's bars to kept
+        free voidRects

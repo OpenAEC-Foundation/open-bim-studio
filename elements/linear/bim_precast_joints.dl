@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: MPL-2.0
+# Precast connections at a beam's bearings (`bim precast joint record`,
+# records.dl): where a beam rests on a corbel of a column, a bearing pad
+# (elastomer, 10 mm) on the corbel's top under the beam's end, a dowel
+# standing up through it from the corbel into a grouted sleeve in the beam,
+# and the grouted joint between the beam's end and the column's face. One
+# command places them at both ends of a beam (`place bim precast bearings
+# of`): a dowel modelled before as a free upright bar there becomes the
+# joint's dowel, with the bar's diameter and length. They are drawn in 3D,
+# plans, sections and the element drawings of the members they join, and
+# counted per kind and size in the element list.
+#
+# Only bearings on corbels are found; a beam resting on another member's
+# ledge has none placed yet.
+import lib/string.dl
+import bim/bim_model.dl
+import elements/linear/records.dl
+import elements/linear/bim_corbels.dl
+import kernel/fast/polyhedron.dl
+
+# The ribbon's command (Fabrication tab).
+function bim precast bearings command:
+    replacement:
+        2485
+
+function bim dowel joint:
+    replacement:
+        0
+function bim bearing pad joint:
+    replacement:
+        1
+function bim grouted joint:
+    replacement:
+        2
+
+# The defaults: a pad 10 mm thick, set back 20 mm from the bearing's
+# edges; a dowel of 25 mm, 250 mm into the corbel and 250 mm into the beam.
+function the bim bearing pad thickness:
+    replacement:
+        0.01
+function the bim bearing pad setback:
+    replacement:
+        0.02
+function the bim dowel diameter:
+    replacement:
+        0.025
+function the bim dowel reach:
+    replacement:
+        0.25
+
+function the bim precast joint index of {a 64 bit integer:wanted} in {bim model record:modelValue}:
+    execute:
+        return the bim position of wanted among (modelValue's precastJoints's values)
+
+# What a joint of `kindCode` is called.
+function the bim precast joint name of {integer:kindCode}:
+    execute:
+        if kindCode = bim dowel joint:
+            return the string form of "Dowel"
+        if kindCode = bim bearing pad joint:
+            return the string form of "Bearing pad"
+        return the string form of "Grouted joint"
+
+# The material a joint of `kindCode` is drawn in.
+function the bim precast joint material of {integer:kindCode}:
+    execute:
+        if kindCode = bim dowel joint:
+            return the string form of "steel"
+        if kindCode = bim bearing pad joint:
+            return the string form of "elastomer"
+        return the string form of "grout"
+
+local function the bim joint millimetres of {a 64 bit floating-point number:metres}:
+    execute:
+        return the string form of ((the rounded value of (metres * 1000.0)) as a 64 bit integer)
+
+# A joint's size in millimetres: a dowel "ø25 x 500", a pad or a joint its
+# length by width by height.
+function the bim precast joint size of {bim precast joint record:jointValue}:
+    execute:
+        if jointValue's kind = bim dowel joint:
+            return ((the string form of "ø") + (the bim joint millimetres of jointValue's width)) + ((the string form of " x ") + (the bim joint millimetres of jointValue's height))
+        set text to ((the bim joint millimetres of jointValue's length) + (the string form of " x ")) + (the bim joint millimetres of jointValue's width)
+        return (text + (the string form of " x ")) + (the bim joint millimetres of jointValue's height)
+
+# A joint's volume (m3): a dowel's steel, a pad's elastomer, a joint's grout.
+function the bim precast joint volume of {bim precast joint record:jointValue}:
+    execute:
+        if jointValue's kind = bim dowel joint:
+            return ((jointValue's width * jointValue's width) * 0.7853981633974483) * jointValue's height
+        return (jointValue's length * jointValue's width) * jointValue's height
+
+# Quad `first`..`fourth` into `shape`, its normal turned away from `inside`.
+local function append bim joint quad at {cad vector3:first} next {cad vector3:second} opposite {cad vector3:third} last {cad vector3:fourth} around {cad vector3:inside} into {a pointer to a fast mesh record:shape}:
+    execute:
+        set normal to the cad cross of (the cad difference of second and first) and (the cad difference of third and first)
+        set size to the cad length of normal
+        if size < 1e-15:
+            return nothing
+        set normal to normal scaled by (1.0 / size)
+        set base to the length of (shape's positions's values)
+        if (the cad dot of normal and (the cad difference of first and inside)) < 0.0:
+            set normal to normal scaled by -1.0
+            append fourth to (shape's positions's values)
+            append third to (shape's positions's values)
+            append second to (shape's positions's values)
+            append first to (shape's positions's values)
+        else:
+            append first to (shape's positions's values)
+            append second to (shape's positions's values)
+            append third to (shape's positions's values)
+            append fourth to (shape's positions's values)
+        loop corner from 0 to 4:
+            append normal to (shape's normals's values)
+        append base to (shape's triangles's values)
+        append (base + 1) to (shape's triangles's values)
+        append (base + 2) to (shape's triangles's values)
+        append base to (shape's triangles's values)
+        append (base + 2) to (shape's triangles's values)
+        append (base + 3) to (shape's triangles's values)
+
+# The body of `jointValue`: a box `length` by `width` by `height` about its
+# centre; a dowel an upright octagonal bar.
+function the bim precast joint shape of {bim precast joint record:jointValue}:
+    execute:
+        set jointBody to an empty fast mesh
+        set upward to a cad vector3 with x 0.0, y 0.0 and z 1.0
+        set alongAxis to jointValue's along
+        set acrossAxis to the cad cross of upward and alongAxis
+        set halfUp to upward scaled by (jointValue's height * 0.5)
+        set ringCorners to an empty list of a cad vector3
+        if jointValue's kind = bim dowel joint:
+            loop cornerCursor from 0 to 8:
+                set turn to ((cornerCursor as a 64 bit floating-point number) + 0.5) * 0.7853981633974483
+                set reach to jointValue's width * 0.5
+                append (the cad sum of (alongAxis scaled by ((the cosine of turn) * reach)) and (acrossAxis scaled by ((the sine of turn) * reach))) to ringCorners
+        else:
+            set halfAlong to alongAxis scaled by (jointValue's length * 0.5)
+            set halfAcross to acrossAxis scaled by (jointValue's width * 0.5)
+            append (the cad sum of halfAlong and halfAcross) to ringCorners
+            append (the cad difference of halfAlong and halfAcross) to ringCorners
+            append (the cad difference of (halfAlong scaled by -1.0) and halfAcross) to ringCorners
+            append (the cad sum of (halfAlong scaled by -1.0) and halfAcross) to ringCorners
+        set count to the length of ringCorners
+        set lowCentre to the cad difference of jointValue's centre and halfUp
+        set highCentre to the cad sum of jointValue's centre and halfUp
+        loop cornerCursor from 0 to count:
+            set here to the item at cornerCursor in ringCorners
+            set following to the item at (the remainder of (cornerCursor + 1) divided by count) in ringCorners
+            append bim joint quad at (the cad sum of lowCentre and here) next (the cad sum of lowCentre and following) opposite (the cad sum of highCentre and following) last (the cad sum of highCentre and here) around jointValue's centre into (the address of jointBody)
+        # The ends, as fans round their middles.
+        loop cornerCursor from 0 to count:
+            set here to the item at cornerCursor in ringCorners
+            set following to the item at (the remainder of (cornerCursor + 1) divided by count) in ringCorners
+            append bim joint quad at highCentre next (the cad sum of highCentre and here) opposite (the cad sum of highCentre and following) last highCentre around jointValue's centre into (the address of jointBody)
+            append bim joint quad at lowCentre next (the cad sum of lowCentre and here) opposite (the cad sum of lowCentre and following) last lowCentre around jointValue's centre into (the address of jointBody)
+        free ringCorners
+        return jointBody
+
+# Whether joint `jointValue` joins element `elementId`.
+function bim precast joint {bim precast joint record:jointValue} joins {a 64 bit integer:elementId}:
+    execute:
+        return (jointValue's beamId = elementId) or (jointValue's supportId = elementId)
+
+local function add bim precast joint {bim precast joint record:jointValue} to {a pointer to a bim model record:target}:
+    execute:
+        set made to jointValue
+        set made's id to the bim new id in target
+        append made to (target's precastJoints's values)
+        note bim change of made's id in target
+        return made's id
+
+# Every joint of beam `beamId` removed; how many.
+function remove bim precast joints of beam {a 64 bit integer:beamId} in {a pointer to a bim model record:target}:
+    execute:
+        set removed to 0
+        set jointCursor to (the length of (target's precastJoints's values)) - 1
+        loop while jointCursor >= 0:
+            set jointValue to the item at jointCursor in (target's precastJoints's values)
+            if jointValue's beamId = beamId:
+                note bim change of jointValue's id in target
+                remove item jointCursor from (target's precastJoints's values)
+                set removed to removed + 1
+            set jointCursor to jointCursor - 1
+        return removed
+
+# Every joint that joins element `elementId` removed (it is deleted).
+function drop bim precast joints of {a 64 bit integer:elementId} in {a pointer to a bim model record:target}:
+    execute:
+        set jointCursor to (the length of (target's precastJoints's values)) - 1
+        loop while jointCursor >= 0:
+            set jointValue to the item at jointCursor in (target's precastJoints's values)
+            if bim precast joint jointValue joins elementId:
+                note bim change of jointValue's id in target
+                remove item jointCursor from (target's precastJoints's values)
+            set jointCursor to jointCursor - 1
+
+# The id of the free upright straight bar standing through `spot` (model
+# coordinates) within `reachValue` across, a dowel modelled as a bar; the
+# bim refused id when there is none.
+local function the bim dowel bar at {cad vector3:spot} within {a 64 bit floating-point number:reachValue} in {bim model record:modelValue}:
+    execute:
+        loop specCursor from 0 to the length of (modelValue's reinforcements's values):
+            set spec to the item at specCursor in (modelValue's reinforcements's values)
+            if ((spec's kind = 0) and (spec's hostId = the bim refused id)) and (spec's ownerId = the bim refused id):
+                set lift to 0.0
+                set levelFound to the bim level index of spec's levelId in modelValue
+                if levelFound's valid:
+                    set lift to (the item at levelFound's position in (modelValue's levels's values))'s elevation
+                set run to the cad difference of spec's finish and spec's start
+                set runLength to the cad length of run
+                if (runLength > 0.01) and ((the absolute value of run's z) > (runLength * 0.95)):
+                    set lowZ to (the minimum of spec's start's z and spec's finish's z) + lift
+                    set highZ to (the maximum of spec's start's z and spec's finish's z) + lift
+                    set dx to spec's start's x - spot's x
+                    set dy to spec's start's y - spot's y
+                    if (((dx * dx) + (dy * dy)) <= (reachValue * reachValue)) and ((lowZ < spot's z) and (highZ > spot's z)):
+                        return spec's id
+        return the bim refused id
+
+# The joints at both ends of beam `beamId` where it rests on a corbel: a
+# bearing pad, a dowel and, when the beam's end stands clear of the
+# column's face, the grouted joint between; the beam's earlier joints are
+# replaced. A free upright bar where the dowel goes is taken as the dowel
+# (its diameter and length) and removed. The number of joints made.
+function place bim precast bearings of {a 64 bit integer:beamId} in {a pointer to a bim model record:target}:
+    execute:
+        set beamFound to the bim linear index of beamId in (@intrinsic("dereference", target))
+        if beamFound's valid = false:
+            return 0
+        set beamValue to the item at beamFound's position in (target's linears's values)
+        set beamType to the bim type of linear beamValue in (@intrinsic("dereference", target))
+        if beamType's role = bim column role:
+            return 0
+        set run to the cad difference of beamValue's finish and beamValue's start
+        set levelRun to a cad vector3 with x run's x, y run's y and z 0.0
+        if (the cad length of levelRun) < 0.01:
+            return 0
+        set beamAlong to levelRun scaled by (1.0 / (the cad length of levelRun))
+        ignore remove bim precast joints of beam beamId in target
+        set lift to 0.0
+        set levelFound to the bim level index of beamValue's levelId in (@intrinsic("dereference", target))
+        if levelFound's valid:
+            set lift to (the item at levelFound's position in (target's levels's values))'s elevation
+        set made to 0
+        loop endCursor from 0 to 2:
+            set endSpot to beamValue's start
+            set inward to beamAlong
+            if endCursor = 1:
+                set endSpot to beamValue's finish
+                set inward to beamAlong scaled by -1.0
+            set endSpot to a cad vector3 with x endSpot's x, y endSpot's y and z (endSpot's z + lift)
+            set bottom to endSpot's z - (beamType's depth * 0.5)
+            set found to false
+            loop corbelCursor from 0 to the length of (target's corbels's values):
+                set corbelValue to the item at corbelCursor in (target's corbels's values)
+                set hostFound to the bim linear index of corbelValue's hostId in (@intrinsic("dereference", target))
+                if (found = false) and hostFound's valid:
+                    set hostValue to the item at hostFound's position in (target's linears's values)
+                    set corbelFrame to the bim corbel frame of corbelValue on hostValue in (@intrinsic("dereference", target))
+                    if corbelFrame's valid:
+                        set fromRoot to the cad difference of endSpot and corbelFrame's root
+                        set out to the cad dot of fromRoot and corbelFrame's outward
+                        set lateral to the cad dot of fromRoot and corbelFrame's across
+                        set onTop to (the absolute value of (corbelFrame's root's z - bottom)) <= 0.025
+                        set facesOut to (the cad dot of inward and corbelFrame's outward) > 0.7
+                        set inReach to ((out >= -0.01) and (out < (corbelValue's depth - 0.05))) and ((the absolute value of lateral) <= ((corbelValue's width * 0.5) + 0.01))
+                        if (onTop and facesOut) and inReach:
+                            set found to true
+                            set endOut to the maximum of out and 0.0
+                            set bearing to corbelValue's depth - endOut
+                            set padWidth to (the minimum of beamType's width and corbelValue's width) - (2.0 * (the bim bearing pad setback))
+                            set padLength to bearing - (2.0 * (the bim bearing pad setback))
+                            set slack to (corbelValue's width - padWidth) * 0.5
+                            set padLateral to the maximum of (0.0 - slack) and (the minimum of lateral and slack)
+                            set topZ to corbelFrame's root's z
+                            set padMiddle to the cad sum of corbelFrame's root and (the cad sum of (corbelFrame's outward scaled by (endOut + (bearing * 0.5))) and (corbelFrame's across scaled by padLateral))
+                            set padCentre to a cad vector3 with x padMiddle's x, y padMiddle's y and z (topZ + ((the bim bearing pad thickness) * 0.5))
+                            if (padWidth > 0.01) and (padLength > 0.01):
+                                ignore add bim precast joint (@intrinsic("construct", a bim precast joint record, the bim refused id, bim bearing pad joint, beamId, corbelValue's hostId, padCentre, corbelFrame's outward, padLength, padWidth, the bim bearing pad thickness)) to target
+                                set made to made + 1
+                            # The dowel: a bar modelled there, else the default.
+                            set dowelSize to the bim dowel diameter
+                            set dowelLow to topZ - (the bim dowel reach)
+                            set dowelHigh to topZ + (the bim dowel reach)
+                            set barId to the bim dowel bar at (a cad vector3 with x padMiddle's x, y padMiddle's y and z topZ) within 0.08 in (@intrinsic("dereference", target))
+                            if barId != the bim refused id:
+                                set barFound to the bim position of barId among (target's reinforcements's values)
+                                set barSpec to the item at barFound's position in (target's reinforcements's values)
+                                set barLevelFound to the bim level index of barSpec's levelId in (@intrinsic("dereference", target))
+                                set barLift to 0.0
+                                if barLevelFound's valid:
+                                    set barLift to (the item at barLevelFound's position in (target's levels's values))'s elevation
+                                set dowelSize to barSpec's diameter
+                                set dowelLow to (the minimum of barSpec's start's z and barSpec's finish's z) + barLift
+                                set dowelHigh to (the maximum of barSpec's start's z and barSpec's finish's z) + barLift
+                                drop bim reinforcement tags of barId in target
+                                remove item barFound's position from (target's reinforcements's values)
+                                note bim change of barId in target
+                            set dowelCentre to a cad vector3 with x padMiddle's x, y padMiddle's y and z ((dowelLow + dowelHigh) * 0.5)
+                            ignore add bim precast joint (@intrinsic("construct", a bim precast joint record, the bim refused id, bim dowel joint, beamId, corbelValue's hostId, dowelCentre, corbelFrame's outward, dowelSize, dowelSize, dowelHigh - dowelLow)) to target
+                            set made to made + 1
+                            # The grouted joint between the end and the face.
+                            if endOut > 0.005:
+                                set columnType to the bim type of linear hostValue in (@intrinsic("dereference", target))
+                                set faceWidth to columnType's width
+                                if (corbelValue's side = 1) or (corbelValue's side = 3):
+                                    set faceWidth to columnType's depth
+                                set groutWidth to the minimum of beamType's width and faceWidth
+                                set groutMiddle to the cad sum of corbelFrame's root and (corbelFrame's outward scaled by (endOut * 0.5))
+                                set groutCentre to a cad vector3 with x groutMiddle's x, y groutMiddle's y and z endSpot's z
+                                ignore add bim precast joint (@intrinsic("construct", a bim precast joint record, the bim refused id, bim grouted joint, beamId, corbelValue's hostId, groutCentre, corbelFrame's outward, endOut, groutWidth, beamType's depth)) to target
+                                set made to made + 1
+        return made
+
+# The bearings of every beam of `target` (`place bim precast bearings
+# of`); the number of joints made.
+function place bim precast bearings in {a pointer to a bim model record:target}:
+    execute:
+        set beamIds to an empty list of a 64 bit integer
+        loop linearCursor from 0 to the length of (target's linears's values):
+            set linearValue to the item at linearCursor in (target's linears's values)
+            if (the bim type of linear linearValue in (@intrinsic("dereference", target)))'s role = bim beam role:
+                append linearValue's id to beamIds
+        set made to 0
+        loop beamCursor from 0 to the length of beamIds:
+            set made to made + (place bim precast bearings of (the item at beamCursor in beamIds) in target)
+        free beamIds
+        return made

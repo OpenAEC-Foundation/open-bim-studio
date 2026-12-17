@@ -15,6 +15,13 @@
 #   instance inherits it and carries a `usd::xformop` placing it on its
 #   storey, so the geometry is written once however often it is placed.
 # - Grid lines and sketch lines are `usd::usdgeom::basiscurves`.
+# - Reinforcement is its bars' centre lines: a reinforcement object (a bar,
+#   a cage, a mesh) has one child per bar holding its centre line as
+#   `usd::usdgeom::basiscurves` to a tenth of a millimetre, its
+#   NominalDiameter and its BarLength, not a meshed tube: a cage meshed
+#   round took megabytes. The model's own reinforcement parameters travel
+#   in the project's `reinforcementV1`, from which a file opened again
+#   makes its bars anew.
 #
 # Paths are UUIDs in the canonical 8-4-4-4-12 form, derived from a project
 # key, a kind code and the element id: an unchanged element keeps its path
@@ -75,6 +82,11 @@ function bim ifcx part kind:
 function bim ifcx part body kind:
     replacement:
         10
+# A reinforcement bar's centre line (its element number: `the bim ifcx
+# number of item` its bar within its reinforcement object).
+function bim ifcx bar kind:
+    replacement:
+        11
 
 # The element number of part `partIndex` of component `componentId`, and of
 # space `spaceIndex` of storey `levelId`, for their paths.
@@ -470,6 +482,21 @@ local function the bim ifcx curve through {a pointer to a list:corners} at {a 64
         loop cursor from 0 to total:
             set point to the item at (the remainder of cursor divided by count) in corners
             append (((the string form of "[") + (the bim json number of point's x)) + ((the string form of ",") + ((the bim json number of point's y) + ((the string form of ",") + ((the bim json number of elevation) + (the string form of "]")))))) to texts
+        set text to ((the string form of "\"usd::usdgeom::basiscurves\": {\"points\": [") + (texts joined with ",")) + (the string form of "]}")
+        free texts
+        return text
+
+# A bar's centre line through `corners` (storey coordinates) lifted by
+# `lift`, as a polyline to a tenth of a millimetre.
+local function the bim ifcx bar curve through {a pointer to a list:corners} lifted {a 64 bit floating-point number:lift}:
+    execute:
+        set texts to an empty list of a string
+        loop cursor from 0 to the length of corners:
+            set point to the item at cursor in corners
+            set xText to the bim json number of ((the rounded value of (point's x * 10000.0)) / 10000.0)
+            set yText to the bim json number of ((the rounded value of (point's y * 10000.0)) / 10000.0)
+            set zText to the bim json number of ((the rounded value of ((point's z + lift) * 10000.0)) / 10000.0)
+            append ((((the string form of "[") + xText) + ((the string form of ",") + yText)) + (((the string form of ",") + zText) + (the string form of "]"))) to texts
         set text to ((the string form of "\"usd::usdgeom::basiscurves\": {\"points\": [") + (texts joined with ",")) + (the string form of "]}")
         free texts
         return text
@@ -1055,6 +1082,10 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
             set projectFields to (projectFields + (the string form of ", \"reinforcementV1\": ")) + (the bim json string of (the bim reinforcement payload of modelValue))
         if (the length of (modelValue's pileTipLevels's values)) > 0:
             set projectFields to (projectFields + (the string form of ", \"pileTipLevelsV1\": ")) + (the bim json string of (the bim pile tip level payload of modelValue))
+        if (the length of (modelValue's corbels's values)) > 0:
+            set projectFields to (projectFields + (the string form of ", \"corbelsV1\": ")) + (the bim json string of (the bim corbel payload of modelValue))
+        if (the length of (modelValue's precastJoints's values)) > 0:
+            set projectFields to (projectFields + (the string form of ", \"precastJointsV1\": ")) + (the bim json string of (the bim precast joint payload of modelValue))
         # The materials the model defines, as their native file lines.
         set definedLooks to the bim material payload of modelValue
         if (the length of definedLooks) > 0:
@@ -1515,10 +1546,15 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                 set spec to the item at extraCursor in (modelValue's reinforcements's values)
                 if spec's levelId = levelValue's id:
                     set extraPath to the bim ifcx uuid of kind bim ifcx element kind for spec's id serial 0 in writer
-                    set extraBody to the bim ifcx uuid of kind bim ifcx body kind for spec's id serial 0 in writer
-                    set extraShape to the bim reinforcement shape of spec in modelValue
-                    append (the string form of "Body") to pairs
-                    append extraBody to pairs
+                    set boundSpec to the bim hostbound reinforcement spec in modelValue
+                    set barLift to 0.0
+                    set barLevelFound to the bim level index of boundSpec's levelId in modelValue
+                    if barLevelFound's valid:
+                        set barLift to (the item at barLevelFound's position in (modelValue's levels's values))'s elevation
+                    set generatedBars to the bim reinforcement paths of boundSpec in modelValue
+                    loop barCursor from 0 to the length of (generatedBars's bars's values):
+                        append ((the string form of "Bar_") + (the string form of (barCursor + 1))) to pairs
+                        append (the bim ifcx uuid of kind bim ifcx bar kind for (the bim ifcx number of item barCursor within spec's id) serial 0 in writer) to pairs
                     set className to the string form of "IfcReinforcingBar"
                     if (spec's kind = 1) or (spec's kind = 5):
                         set className to the string form of "IfcElementAssembly"
@@ -1529,7 +1565,14 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     write bim ifcx node extraPath with children pairs inheriting noPairs and attributes to writer
                     clear pairs
                     clear attributes
-                    write bim ifcx body extraBody of extraShape shifted by (a cad vector3 with x 0.0, y 0.0 and z 0.0) coloured (the bim material colour of (the string form of "steel")) in category bim other category of material (the string form of "steel") among materials to writer
+                    loop barCursor from 0 to the length of (generatedBars's bars's values):
+                        set barValue to the item at barCursor in (generatedBars's bars's values)
+                        append (the bim ifcx bar curve through (barValue's points's values) lifted barLift) to attributes
+                        append (the bim ifcx property (the string form of "NominalDiameter") as (the bim json number of barValue's diameter)) to attributes
+                        append (the bim ifcx property (the string form of "BarLength") as (the bim json number of ((the rounded value of (barValue's length * 10000.0)) / 10000.0))) to attributes
+                        append ((the string form of "\"bsi::ifc::presentation::diffuseColor\": ") + (the bim ifcx colour of (the bim material colour of (the string form of "steel")))) to attributes
+                        write bim ifcx node (the bim ifcx uuid of kind bim ifcx bar kind for (the bim ifcx number of item barCursor within spec's id) serial 0 in writer) with children pairs inheriting noPairs and attributes to writer
+                        clear attributes
             loop extraCursor from 0 to the length of (modelValue's connections's values):
                 set spec to the item at extraCursor in (modelValue's connections's values)
                 if spec's levelId = levelValue's id:
