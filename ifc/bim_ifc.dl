@@ -4,7 +4,10 @@
 # carry material layer sets; walls are extrusions of their junction-resolved
 # footprints with their type and material layer set usage; openings are
 # opening elements voiding their host and filled by a door or window; slabs
-# are extrusions of their outline down from their level. GlobalIds are
+# are extrusions of their outline down from their level. Steel connections
+# are element assemblies of plates, welds and fasteners typed by shared
+# types (`write bim ifc steel connection`); sketch solids and component
+# instances are building element proxies. GlobalIds are
 # derived from the stable element ids, so an unchanged element keeps its
 # GlobalId across exports.
 import units/ifcwrite/below/elements/planar/bim_evaluate.dl
@@ -18,6 +21,13 @@ import units/ifcwrite/below/elements/linear/bim_precast_joints.dl
 import units/ifcwrite/below/structural/rebar/bim_reinforcement.dl
 import units/ifcwrite/below/structural/rebar/bim_reinforcement_owner.dl
 import units/ifcwrite/below/structural/rebar/bim_strands.dl
+import units/ifcwrite/below/elements/connection/connections.dl
+import units/ifcwrite/below/elements/connection/fastener_catalog.dl
+import units/ifcwrite/below/elements/connection/fastener_parameters.dl
+import units/ifcwrite/below/elements/connection/bim_connections.dl
+import units/ifcwrite/below/elements/connection/bim_connection_geometry.dl
+import units/ifcwrite/below/elements/connection/bim_fastener_components.dl
+import units/ifcwrite/below/elements/object/bim_component.dl
 import localisation/bim_utf8.dl
 
 class:
@@ -213,6 +223,13 @@ local function the bim ifc plane of grid {bim grid record:gridValue} above {a 64
 
 local function the bim ifc tessellation of {fast mesh record:triangles} in context {integer:context} with {a pointer to a bim step writer record:writer}:
     execute:
+        set faceSet to the bim ifc face set of triangles with writer
+        set representation to write bim entity ((((the string form of "IFCSHAPEREPRESENTATION(") + (the bim reference text of context)) + (the string form of ",'Body','Tessellation',(")) + ((the bim reference text of faceSet) + (the string form of "))"))) to writer
+        return write bim entity (((the string form of "IFCPRODUCTDEFINITIONSHAPE($,$,(") + (the bim reference text of representation)) + (the string form of "))")) to writer
+
+# The triangles `triangles` as an IfcTriangulatedFaceSet: its entity.
+local function the bim ifc face set of {fast mesh record:triangles} with {a pointer to a bim step writer record:writer}:
+    execute:
         set pointText to the string form of "IFCCARTESIANPOINTLIST3D(("
         loop cursor from 0 to the length of (triangles's positions's values):
             set spot to the item at cursor in (triangles's positions's values)
@@ -231,9 +248,7 @@ local function the bim ifc tessellation of {fast mesh record:triangles} in conte
                 set indexText to indexText + (the string form of ",")
             set indexText to indexText + ((((the string form of "(") + (the string form of ((the item at cursor in (triangles's triangles's values)) + 1))) + (((the string form of ",") + (the string form of ((the item at (cursor + 1) in (triangles's triangles's values)) + 1))) + (the string form of ","))) + ((the string form of ((the item at (cursor + 2) in (triangles's triangles's values)) + 1)) + (the string form of ")")))
             set cursor to cursor + 3
-        set faceSet to write bim entity ((((the string form of "IFCTRIANGULATEDFACESET(") + (the bim reference text of pointList)) + (the string form of ",$,.T.,")) + (indexText + (the string form of "),$)"))) to writer
-        set representation to write bim entity ((((the string form of "IFCSHAPEREPRESENTATION(") + (the bim reference text of context)) + (the string form of ",'Body','Tessellation',(")) + ((the bim reference text of faceSet) + (the string form of "))"))) to writer
-        return write bim entity (((the string form of "IFCPRODUCTDEFINITIONSHAPE($,$,(") + (the bim reference text of representation)) + (the string form of "))")) to writer
+        return write bim entity ((((the string form of "IFCTRIANGULATEDFACESET(") + (the bim reference text of pointList)) + (the string form of ",$,.T.,")) + (indexText + (the string form of "),$)"))) to writer
 
 # An element of IFC class `className` (IfcColumn, IfcMember...) named
 # `label`, placed at `placement` with body `shape` (0 for none), its global
@@ -1000,6 +1015,839 @@ local function write bim ifc reinforcement of {bim model record:modelValue} plac
             free steelTypes
         free steelNames
 
+# ---------------------------------------------------------------- shared types
+
+# What the steel connections and the components share: the types written
+# (keyed by what makes their occurrences alike), each with its name, the
+# product shape every occurrence of it places (its representation map as
+# it stands) and its material (empty for none); the occurrences of each;
+# and the directions, origins and the identity transformation, each
+# written once.
+class:
+    patterns:
+        [a|] bim ifc shared type sink record
+    members:
+        typeKeys as the type of (a cad topology list of a string)
+        typeNames as the type of (a cad topology list of a string)
+        typeNumbers as the type of (a cad topology list of an integer)
+        typeShapes as the type of (a cad topology list of an integer)
+        typeMaterials as the type of (a cad topology list of a string)
+        occurrenceTypes as the type of (a cad topology list of an integer)
+        occurrenceNumbers as the type of (a cad topology list of an integer)
+        directionKeys as the type of (a cad topology list of a string)
+        directionNumbers as the type of (a cad topology list of an integer)
+        zeroPoint as an integer
+        flatOrigin as an integer
+        spaceOrigin as an integer
+        identity as an integer
+        context as an integer
+
+local function a new bim ifc shared type sink in context {integer:bodyContext}:
+    execute:
+        return @intrinsic("construct", a bim ifc shared type sink record, a cad topology list of a string, a cad topology list of a string, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of a string, a cad topology list of an integer, a cad topology list of an integer, a cad topology list of a string, a cad topology list of an integer, 0, 0, 0, 0, bodyContext)
+
+# The IfcDirection of `wanted` (made a unit vector), written when first asked.
+local function the bim ifc shared direction {cad vector3:wanted} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set unitValue to wanted
+        set magnitude to the cad length of wanted
+        if magnitude > 1e-12:
+            set unitValue to wanted scaled by (1.0 / magnitude)
+        set keyText to ((the string form of "IFCDIRECTION((") + (the bim short real text of unitValue's x)) + ((the string form of ",") + (the bim short real text of unitValue's y))
+        set keyText to keyText + (((the string form of ",") + (the bim short real text of unitValue's z)) + (the string form of "))"))
+        loop directionCursor from 0 to the length of (sink's directionKeys's values):
+            if (the item at directionCursor in (sink's directionKeys's values)) = keyText:
+                return the item at directionCursor in (sink's directionNumbers's values)
+        set made to write bim entity keyText to writer
+        append keyText to (sink's directionKeys's values)
+        append made to (sink's directionNumbers's values)
+        return made
+
+# An IfcCartesianPoint at `spot`, to a hundredth of a millimetre.
+local function the bim ifc short point {cad vector3:spot} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set body to ((the string form of "IFCCARTESIANPOINT((") + (the bim short real text of spot's x)) + ((the string form of ",") + (the bim short real text of spot's y))
+        return write bim entity ((body + (the string form of ",")) + ((the bim short real text of spot's z) + (the string form of "))"))) to writer
+
+# The same in a plane.
+local function the bim ifc short flat point {cad vector2:spot} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set body to ((the string form of "IFCCARTESIANPOINT((") + (the bim short real text of spot's x)) + ((the string form of ",") + (the bim short real text of spot's y))
+        return write bim entity (body + (the string form of "))")) to writer
+
+# The point at the origin, the origin's 2D and 3D placements and the
+# identity transformation, each written when first asked.
+local function the bim ifc shared zero point of {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        if sink's zeroPoint = 0:
+            set sink's zeroPoint to write bim entity (the string form of "IFCCARTESIANPOINT((0.,0.,0.))") to writer
+        return sink's zeroPoint
+
+local function the bim ifc shared flat origin of {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        if sink's flatOrigin = 0:
+            set flatPoint to write bim entity (the string form of "IFCCARTESIANPOINT((0.,0.))") to writer
+            set sink's flatOrigin to write bim entity (((the string form of "IFCAXIS2PLACEMENT2D(") + (the bim reference text of flatPoint)) + (the string form of ",$)")) to writer
+        return sink's flatOrigin
+
+local function the bim ifc shared space origin of {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        if sink's spaceOrigin = 0:
+            set originPoint to the bim ifc shared zero point of sink with writer
+            set sink's spaceOrigin to write bim entity (((the string form of "IFCAXIS2PLACEMENT3D(") + (the bim reference text of originPoint)) + (the string form of ",$,$)")) to writer
+        return sink's spaceOrigin
+
+local function the bim ifc shared identity of {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        if sink's identity = 0:
+            set originPoint to the bim ifc shared zero point of sink with writer
+            set sink's identity to write bim entity (((the string form of "IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,") + (the bim reference text of originPoint)) + (the string form of ",$,$)")) to writer
+        return sink's identity
+
+# A local placement relative to `parent` at `spot`, its z along
+# `axisValue` and its x as near `acrossValue` as is square to that (the
+# world's x, else y, when `acrossValue` runs along it).
+local function the bim ifc shared placement at {cad vector3:spot} along {cad vector3:axisValue} across {cad vector3:acrossValue} relative to {integer:parent} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set zUnit to axisValue scaled by (1.0 / (the cad length of axisValue))
+        set xValue to the cad difference of acrossValue and (zUnit scaled by (the cad dot of acrossValue and zUnit))
+        if (the cad length of xValue) < 1e-9:
+            set xValue to the cad difference of (a cad vector3 with x 1.0, y 0.0 and z 0.0) and (zUnit scaled by zUnit's x)
+        if (the cad length of xValue) < 1e-9:
+            set xValue to the cad difference of (a cad vector3 with x 0.0, y 1.0 and z 0.0) and (zUnit scaled by zUnit's y)
+        set xUnit to xValue scaled by (1.0 / (the cad length of xValue))
+        set location to the bim ifc short point spot with writer
+        set axesText to the string form of ",$,$)"
+        if ((zUnit's z < 0.9999999999) or (xUnit's x < 0.9999999999)):
+            set zNumber to the bim ifc shared direction zUnit into sink with writer
+            set xNumber to the bim ifc shared direction xUnit into sink with writer
+            set axesText to ((the string form of ",") + (the bim reference text of zNumber)) + (((the string form of ",") + (the bim reference text of xNumber)) + (the string form of ")"))
+        set axes to write bim entity (((the string form of "IFCAXIS2PLACEMENT3D(") + (the bim reference text of location)) + axesText) to writer
+        return write bim entity ((((the string form of "IFCLOCALPLACEMENT(") + (the bim reference text of parent)) + (the string form of ",")) + ((the bim reference text of axes) + (the string form of ")"))) to writer
+
+# A closed profile through `corners` (in its plane) with a round hole at
+# each of `holeList` (x and y its centre, z its radius).
+local function the bim ifc shared profile through {a pointer to a list:corners} holes {a pointer to a list:holeList} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set pointList to the string form of ""
+        loop cornerCursor from 0 to (the length of corners) + 1:
+            set pointNumber to the bim ifc short flat point (the item at (the remainder of cornerCursor divided by (the length of corners)) in corners) with writer
+            if cornerCursor > 0:
+                set pointList to pointList + (the string form of ",")
+            set pointList to pointList + (the bim reference text of pointNumber)
+        set polyline to write bim entity (((the string form of "IFCPOLYLINE((") + pointList) + (the string form of "))")) to writer
+        if (the length of holeList) = 0:
+            return write bim entity (((the string form of "IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,") + (the bim reference text of polyline)) + (the string form of ")")) to writer
+        set circles to an empty list of an integer
+        loop holeCursor from 0 to the length of holeList:
+            set hole to the item at holeCursor in holeList
+            set centre to the bim ifc short flat point (a cad vector2 with x hole's x and y hole's y) with writer
+            set centrePlacement to write bim entity (((the string form of "IFCAXIS2PLACEMENT2D(") + (the bim reference text of centre)) + (the string form of ",$)")) to writer
+            append (write bim entity ((((the string form of "IFCCIRCLE(") + (the bim reference text of centrePlacement)) + (the string form of ",")) + ((the bim short real text of hole's z) + (the string form of ")"))) to writer) to circles
+        set profileBody to ((the string form of "IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,") + (the bim reference text of polyline)) + (the string form of ",")
+        set profileNumber to write bim entity ((profileBody + (the bim ifc list of circles)) + (the string form of ")")) to writer
+        free circles
+        return profileNumber
+
+# Profile `profileNumber` extruded up its z from `bottom` by `rise`.
+local function the bim ifc shared solid of profile {integer:profileNumber} from {a 64 bit floating-point number:bottom} rising {a 64 bit floating-point number:rise} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set position to the bim ifc shared space origin of sink with writer
+        if bottom != 0.0:
+            set lifted to the bim ifc short point (a cad vector3 with x 0.0, y 0.0 and z bottom) with writer
+            set position to write bim entity (((the string form of "IFCAXIS2PLACEMENT3D(") + (the bim reference text of lifted)) + (the string form of ",$,$)")) to writer
+        set upward to the bim ifc shared direction (a cad vector3 with x 0.0, y 0.0 and z 1.0) into sink with writer
+        set solidBody to ((the string form of "IFCEXTRUDEDAREASOLID(") + (the bim reference text of profileNumber)) + (((the string form of ",") + (the bim reference text of position)) + (the string form of ","))
+        return write bim entity ((solidBody + (the bim reference text of upward)) + (((the string form of ",") + (the bim short real text of rise)) + (the string form of ")"))) to writer
+
+# A round bar of `outerRadius` (a ring when `boreRadius` is above zero)
+# from `bottom` up by `rise`.
+local function the bim ifc shared round {a 64 bit floating-point number:outerRadius} bored {a 64 bit floating-point number:boreRadius} from {a 64 bit floating-point number:bottom} rising {a 64 bit floating-point number:rise} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set origin to the bim ifc shared flat origin of sink with writer
+        set profileText to ((the string form of "IFCCIRCLEPROFILEDEF(.AREA.,$,") + (the bim reference text of origin)) + (((the string form of ",") + (the bim short real text of outerRadius)) + (the string form of ")"))
+        if boreRadius > 0.0:
+            set profileText to ((the string form of "IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,$,") + (the bim reference text of origin)) + (((the string form of ",") + (the bim short real text of outerRadius)) + (the string form of ","))
+            set profileText to (profileText + (the bim short real text of (outerRadius - boreRadius))) + (the string form of ")")
+        set profileNumber to write bim entity profileText to writer
+        return the bim ifc shared solid of profile profileNumber from bottom rising rise into sink with writer
+
+# A hexagon `flats` across its flats (a nut when `boreRadius` is above
+# zero) from `bottom` up by `rise`.
+local function the bim ifc shared hexagon {a 64 bit floating-point number:flats} bored {a 64 bit floating-point number:boreRadius} from {a 64 bit floating-point number:bottom} rising {a 64 bit floating-point number:rise} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set reach to flats / 1.7320508075688772
+        set corners to an empty list of a cad vector2
+        loop cornerCursor from 0 to 6:
+            set turn to 0.5235987755982988 + ((cornerCursor as a 64 bit floating-point number) * 1.0471975511965976)
+            append (a cad vector2 with x (reach * (the cosine of turn)) and y (reach * (the sine of turn))) to corners
+        set bores to an empty list of a cad vector3
+        if boreRadius > 0.0:
+            append (a cad vector3 with x 0.0, y 0.0 and z boreRadius) to bores
+        set profileNumber to the bim ifc shared profile through corners holes bores with writer
+        free corners
+        free bores
+        return the bim ifc shared solid of profile profileNumber from bottom rising rise into sink with writer
+
+# The representation map of the body `items` (of representation type
+# `shapeKind`) as it stands.
+local function the bim ifc shared map of {a pointer to a list:items} as {a string:shapeKind} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set representationBody to ((the string form of "IFCSHAPEREPRESENTATION(") + (the bim reference text of sink's context)) + (((the string form of ",'Body','") + shapeKind) + (the string form of "',"))
+        set representation to write bim entity ((representationBody + (the bim ifc list of items)) + (the string form of ")")) to writer
+        set origin to the bim ifc shared space origin of sink with writer
+        return write bim entity ((((the string form of "IFCREPRESENTATIONMAP(") + (the bim reference text of origin)) + (the string form of ",")) + ((the bim reference text of representation) + (the string form of ")"))) to writer
+
+# The product shape placing map `mapNumber` as it stands: one for every
+# occurrence of its type, each placed by its own placement.
+local function the bim ifc shared shape placing {integer:mapNumber} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set identityNumber to the bim ifc shared identity of sink with writer
+        set mapped to write bim entity ((((the string form of "IFCMAPPEDITEM(") + (the bim reference text of mapNumber)) + (the string form of ",")) + ((the bim reference text of identityNumber) + (the string form of ")"))) to writer
+        set representationBody to ((the string form of "IFCSHAPEREPRESENTATION(") + (the bim reference text of sink's context)) + (the string form of ",'Body','MappedRepresentation',(")
+        set representation to write bim entity ((representationBody + (the bim reference text of mapped)) + (the string form of "))")) to writer
+        return write bim entity (((the string form of "IFCPRODUCTDEFINITIONSHAPE($,$,(") + (the bim reference text of representation)) + (the string form of "))")) to writer
+
+# The index of the type keyed `keyText`, or -1.
+local function the bim ifc shared type keyed {a string:keyText} in {a pointer to a bim ifc shared type sink record:sink}:
+    execute:
+        loop typeCursor from 0 to the length of (sink's typeKeys's values):
+            if (the item at typeCursor in (sink's typeKeys's values)) = keyText:
+                return typeCursor
+        return -1
+
+# Type entity `typeNumber`, named `typeName`, keyed `keyText`, its
+# occurrences placing map `mapNumber`, of `materialName`: its index.
+local function keep bim ifc shared type {integer:typeNumber} named {a string:typeName} keyed {a string:keyText} placing {integer:mapNumber} of {a string:materialName} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        append keyText to (sink's typeKeys's values)
+        append typeName to (sink's typeNames's values)
+        append typeNumber to (sink's typeNumbers's values)
+        append (the bim ifc shared shape placing mapNumber into sink with writer) to (sink's typeShapes's values)
+        append materialName to (sink's typeMaterials's values)
+        return (the length of (sink's typeKeys's values)) - 1
+
+# An occurrence `occurrenceNumber` of type `typeIndex`.
+local function note bim ifc shared occurrence {integer:occurrenceNumber} of {integer:typeIndex} in {a pointer to a bim ifc shared type sink record:sink}:
+    execute:
+        append typeIndex to (sink's occurrenceTypes's values)
+        append occurrenceNumber to (sink's occurrenceNumbers's values)
+
+# Every type with its occurrences (IfcRelDefinesByType), and each material
+# once (IfcMaterial, category steel) with the types of it
+# (IfcRelAssociatesMaterial).
+local function write bim ifc shared types of {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set materialNames to an empty list of a string
+        loop typeCursor from 0 to the length of (sink's typeNumbers's values):
+            set occurrences to an empty list of an integer
+            loop occurrenceCursor from 0 to the length of (sink's occurrenceTypes's values):
+                if (the item at occurrenceCursor in (sink's occurrenceTypes's values)) = typeCursor:
+                    append (the item at occurrenceCursor in (sink's occurrenceNumbers's values)) to occurrences
+            relate bim (the string form of "IFCRELDEFINESBYTYPE") named 83 from (the item at typeCursor in (sink's typeNumbers's values)) to occurrences first false in writer
+            free occurrences
+            set materialName to the item at typeCursor in (sink's typeMaterials's values)
+            set known to (the length of materialName) = 0
+            loop materialCursor from 0 to the length of materialNames:
+                if (the item at materialCursor in materialNames) = materialName:
+                    set known to true
+            if known = false:
+                append materialName to materialNames
+        loop materialCursor from 0 to the length of materialNames:
+            set materialName to the item at materialCursor in materialNames
+            set material to write bim entity (((the string form of "IFCMATERIAL(") + (the bim label text of materialName)) + (the string form of ",$,'steel')")) to writer
+            set typesOfIt to an empty list of an integer
+            loop typeCursor from 0 to the length of (sink's typeNumbers's values):
+                if (the item at typeCursor in (sink's typeMaterials's values)) = materialName:
+                    append (the item at typeCursor in (sink's typeNumbers's values)) to typesOfIt
+            relate bim (the string form of "IFCRELASSOCIATESMATERIAL") named 84 from material to typesOfIt first false in writer
+            free typesOfIt
+        free materialNames
+
+# ---------------------------------------------------------------- steel connections
+
+# What a steel connection of style `styleCode` is, as its assembly's
+# ObjectType and its connection's ConnectionType.
+local function the bim ifc steel connection object of {integer:styleCode}:
+    execute:
+        if styleCode = 2:
+            return the string form of "BasePlate"
+        if styleCode = 3:
+            return the string form of "EndPlate"
+        if styleCode = 4:
+            return the string form of "FinPlate"
+        if styleCode = 5:
+            return the string form of "DoubleCleat"
+        if styleCode = 6:
+            return the string form of "Splice"
+        if styleCode = 7:
+            return the string form of "Gusset"
+        if styleCode = 8:
+            return the string form of "EndCap"
+        return the string form of "SteelConnection"
+
+# What the `plateOrdinal`th plate of connection `spec` is: a base plate's
+# first plate the base plate, its others stiffeners; a splice's plates
+# square to the members' depth flange covers, the others web covers.
+local function the bim ifc steel plate role of {connection definition:spec} at {integer:plateOrdinal}:
+    execute:
+        set seen to 0
+        set localAxis to a cad vector3 with x 0.0, y 0.0 and z 1.0
+        loop additionCursor from 0 to the length of (spec's additions's values):
+            set addition to the item at additionCursor in (spec's additions's values)
+            if addition's kind = 0:
+                if seen = plateOrdinal:
+                    set localAxis to addition's axis
+                set seen to seen + 1
+        if spec's style = 2:
+            if plateOrdinal = 0:
+                return the string form of "BasePlate"
+            return the string form of "Stiffener"
+        if spec's style = 3:
+            return the string form of "EndPlate"
+        if spec's style = 4:
+            return the string form of "FinPlate"
+        if spec's style = 5:
+            return the string form of "CleatLeg"
+        if spec's style = 6:
+            if (the absolute value of localAxis's y) > 0.9:
+                return the string form of "FlangeCover"
+            return the string form of "WebCover"
+        if spec's style = 7:
+            return the string form of "Gusset"
+        if spec's style = 8:
+            return the string form of "EndCap"
+        return the string form of "Plate"
+
+# The PredefinedType of a plate type of role `roleName`: IFC 4.3's
+# IfcPlateTypeEnum names base, stiffener, web, splice, gusset and cover
+# plates; IFC4's has none of them (USERDEFINED, the role its ElementType).
+local function the bim ifc steel plate predefined of {a string:roleName} in schema43 {boolean:newer}:
+    execute:
+        if newer:
+            if roleName = (the string form of "BasePlate"):
+                return the string form of ".BASE_PLATE."
+            if roleName = (the string form of "Stiffener"):
+                return the string form of ".STIFFENER_PLATE."
+            if roleName = (the string form of "FinPlate"):
+                return the string form of ".WEB_PLATE."
+            if (roleName = (the string form of "FlangeCover")) or (roleName = (the string form of "WebCover")):
+                return the string form of ".SPLICE_PLATE."
+            if roleName = (the string form of "Gusset"):
+                return the string form of ".GUSSET_PLATE."
+            if roleName = (the string form of "EndCap"):
+                return the string form of ".COVER_PLATE."
+        return the string form of ".USERDEFINED."
+
+# The round holes `cutters` (connection voids) make square through plate
+# `plateFrame` (`plateWidth` by `plateDepth`, as thick as the frame is
+# long), in its plane: x and y the centre, z the radius. A hole beside the
+# plate, slanting through it or running off its edge is left out.
+local function the bim ifc steel holes among {a pointer to a list:cutters} square to {bim linear frame record:plateFrame} sized {a 64 bit floating-point number:plateWidth} by {a 64 bit floating-point number:plateDepth}:
+    execute:
+        set found to an empty list of a cad vector3
+        set halfWidth to plateWidth * 0.5
+        set halfDepth to plateDepth * 0.5
+        loop cutCursor from 0 to the length of cutters:
+            set cutValue to the item at cutCursor in cutters
+            if (cutValue's kind = 1) and (cutValue's depth > 0.0):
+                set radius to cutValue's diameter * 0.5
+                set fromFirst to the cad difference of cutValue's origin and plateFrame's first
+                set startX to the cad dot of fromFirst and plateFrame's widthAxis
+                set startY to the cad dot of fromFirst and plateFrame's depthAxis
+                set startZ to the cad dot of fromFirst and plateFrame's along
+                set slope to the cad dot of cutValue's direction and plateFrame's along
+                set finishZ to startZ + (slope * cutValue's depth)
+                set upright to (the absolute value of slope) > 0.999999
+                set through to ((the minimum of startZ and finishZ) <= 1e-8) and ((the maximum of startZ and finishZ) >= (plateFrame's length - 1e-8))
+                set inside to (((the absolute value of startX) + radius) < (halfWidth - 1e-8)) and (((the absolute value of startY) + radius) < (halfDepth - 1e-8))
+                if (upright and through) and inside:
+                    set repeated to false
+                    loop earlier from 0 to the length of found:
+                        set previous to the item at earlier in found
+                        if ((the absolute value of (previous's x - startX)) < 1e-8) and ((the absolute value of (previous's y - startY)) < 1e-8):
+                            set repeated to true
+                    if repeated = false:
+                        append (a cad vector3 with x startX, y startY and z radius) to found
+        return found
+
+# The IfcPlateType of plates of role `roleName`, `plateWidth` by
+# `plateDepth` and `plateThickness` thick with the holes `holeList` (as
+# `the bim ifc steel holes among` gives them), of `materialName`: written when
+# first met, its body the outline less the holes extruded through the
+# thickness; its index among the shared types.
+local function the bim ifc steel plate type {a string:roleName} sized {a 64 bit floating-point number:plateWidth} by {a 64 bit floating-point number:plateDepth} thick {a 64 bit floating-point number:plateThickness} holed {a pointer to a list:holeList} of {a string:materialName} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set keyText to ((the string form of "PL|") + roleName) + ((the string form of "|") + (the bim millimetre text of plateWidth))
+        set keyText to ((keyText + (the string form of "|")) + (the bim millimetre text of plateDepth)) + ((the string form of "|") + (the bim millimetre text of plateThickness))
+        set keyText to (keyText + (the string form of "|")) + materialName
+        loop holeCursor from 0 to the length of holeList:
+            set hole to the item at holeCursor in holeList
+            set keyText to ((keyText + (the string form of "|")) + (the bim millimetre text of hole's x)) + ((the string form of ",") + (the bim millimetre text of hole's y))
+            set keyText to (keyText + (the string form of ",")) + (the bim millimetre text of (hole's z * 2.0))
+        set known to the bim ifc shared type keyed keyText in sink
+        if known >= 0:
+            return known
+        set corners to an empty list of a cad vector2
+        append (a cad vector2 with x (0.0 - (plateWidth * 0.5)) and y (0.0 - (plateDepth * 0.5))) to corners
+        append (a cad vector2 with x (plateWidth * 0.5) and y (0.0 - (plateDepth * 0.5))) to corners
+        append (a cad vector2 with x (plateWidth * 0.5) and y (plateDepth * 0.5)) to corners
+        append (a cad vector2 with x (0.0 - (plateWidth * 0.5)) and y (plateDepth * 0.5)) to corners
+        set profileNumber to the bim ifc shared profile through corners holes holeList with writer
+        free corners
+        set items to an empty list of an integer
+        append (the bim ifc shared solid of profile profileNumber from 0.0 rising plateThickness into sink with writer) to items
+        set mapNumber to the bim ifc shared map of items as (the string form of "SweptSolid") into sink with writer
+        free items
+        set typeName to ((the string form of "PL ") + (the bim millimetre text of plateThickness)) + ((the string form of "x") + (the bim millimetre text of plateWidth))
+        set typeName to (typeName + (the string form of "x")) + (the bim millimetre text of plateDepth)
+        if (the length of holeList) > 0:
+            set typeName to ((typeName + (the string form of ", ")) + (the string form of (the length of holeList))) + (the string form of " holes")
+        set ordinal to the length of (sink's typeKeys's values)
+        set typeBody to ((the string form of "IFCPLATETYPE(") + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
+        set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + ((the string form of "),$,") + (the bim label text of roleName))
+        set typeBody to ((typeBody + (the string form of ",")) + (the bim ifc steel plate predefined of roleName in schema43 writer's schema43)) + (the string form of ")")
+        set typeNumber to write bim entity typeBody to writer
+        return keep bim ifc shared type typeNumber named typeName keyed keyText placing mapNumber of materialName into sink with writer
+
+# The IfcFastenerType (WELD) of weld runs of kind `weldKind` (4 fillet, 5
+# butt), `legSize` their leg (a fillet's; a butt weld's section side) and
+# `runLength` long: written when first met, its body the weld's section
+# (a fillet's triangle, a butt weld's square) along the run; its index.
+local function the bim ifc steel weld type {integer:weldKind} sized {a 64 bit floating-point number:legSize} long {a 64 bit floating-point number:runLength} of {a string:materialName} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set keyText to ((the string form of "W|") + (the string form of weldKind)) + ((the string form of "|") + (the bim millimetre text of legSize))
+        set keyText to ((keyText + (the string form of "|")) + (the bim millimetre text of runLength)) + ((the string form of "|") + materialName)
+        set known to the bim ifc shared type keyed keyText in sink
+        if known >= 0:
+            return known
+        set half to legSize * 0.5
+        set corners to an empty list of a cad vector2
+        append (a cad vector2 with x (0.0 - half) and y (0.0 - half)) to corners
+        append (a cad vector2 with x half and y (0.0 - half)) to corners
+        if weldKind = 5:
+            append (a cad vector2 with x half and y half) to corners
+        append (a cad vector2 with x (0.0 - half) and y half) to corners
+        set noHoles to an empty list of a cad vector3
+        set profileNumber to the bim ifc shared profile through corners holes noHoles with writer
+        free corners
+        free noHoles
+        set items to an empty list of an integer
+        append (the bim ifc shared solid of profile profileNumber from 0.0 rising runLength into sink with writer) to items
+        set mapNumber to the bim ifc shared map of items as (the string form of "SweptSolid") into sink with writer
+        free items
+        set weldName to the string form of "Fillet weld"
+        set elementName to the string form of "FilletWeld"
+        if weldKind = 5:
+            set weldName to the string form of "Butt weld"
+            set elementName to the string form of "ButtWeld"
+        set typeName to ((weldName + (the string form of " ")) + (the bim millimetre text of legSize)) + ((the string form of " x ") + (the bim millimetre text of runLength))
+        set ordinal to the length of (sink's typeKeys's values)
+        set typeBody to ((the string form of "IFCFASTENERTYPE(") + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
+        set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + ((the string form of "),$,") + (the bim label text of elementName))
+        set typeNumber to write bim entity (typeBody + (the string form of ",.WELD.)")) to writer
+        return keep bim ifc shared type typeNumber named typeName keyed keyText placing mapNumber of materialName into sink with writer
+
+# A bent anchor rod (L or J) of `fastenerValue`: a disk of its diameter
+# swept up its straight part, round its bend and along its tail, as its
+# anchor solid has them (`the connection anchor csg of`).
+local function the bim ifc steel bent rod of {connection fastener:fastenerValue} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set parameters to fastenerValue's parameters
+        set bendValue to parameters's bendRadius
+        if bendValue = 0.0:
+            set bendValue to fastenerValue's diameter * 3.0
+        set tailValue to parameters's tailLength
+        if tailValue = 0.0:
+            set tailValue to fastenerValue's diameter * 4.0
+        set sweepAngle to 1.5707963267948966
+        if parameters's anchorShape = 2:
+            set sweepAngle to 3.141592653589793
+        set bendStart to fastenerValue's length - bendValue
+        set path to an empty list of a cad vector3
+        append (a cad vector3 with x 0.0, y 0.0 and z 0.0) to path
+        loop step from 0 to 9:
+            set turn to (sweepAngle * (step as a 64 bit floating-point number)) / 8.0
+            append (a cad vector3 with x (bendValue * (1.0 - (the cosine of turn))), y 0.0 and z (bendStart + (bendValue * (the sine of turn)))) to path
+        set tailAxis to a cad vector3 with x (the sine of sweepAngle), y 0.0 and z (the cosine of sweepAngle)
+        append (the cad sum of (the last item of path) and (tailAxis scaled by tailValue)) to path
+        set pointList to the string form of ""
+        loop pathCursor from 0 to the length of path:
+            set pointNumber to the bim ifc short point (the item at pathCursor in path) with writer
+            if pathCursor > 0:
+                set pointList to pointList + (the string form of ",")
+            set pointList to pointList + (the bim reference text of pointNumber)
+        free path
+        set polyline to write bim entity (((the string form of "IFCPOLYLINE((") + pointList) + (the string form of "))")) to writer
+        return write bim entity ((((the string form of "IFCSWEPTDISKSOLID(") + (the bim reference text of polyline)) + (the string form of ",")) + ((the bim short real text of (fastenerValue's diameter * 0.5)) + (the string form of ",$,$,$)"))) to writer
+
+# The body of fastener `fastenerValue` in its own coordinates (its axis z,
+# its origin under the head) appended to `items`, as its catalogue
+# solids stand (`the connection fastener constructions of`): a bolt's hex
+# head and shank, an anchor's rod (swept round its bend when bent), its
+# nuts on the station they sit at, its washers and an anchor's end
+# plate; a nut or washer alone as itself. A schematic fastener (no
+# catalogue size) has a round shank and a square head 1.7 diameters wide
+# and 0.65 high, as the 3D view shows it. Whether a swept disk is among
+# them.
+local function the bim ifc steel fastener body of {connection fastener:fastenerValue} onto {a pointer to a list:items} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set parameters to fastenerValue's parameters
+        set sizeValue to the connection metric fastener size of fastenerValue's diameter
+        set shankRadius to fastenerValue's diameter * 0.5
+        if (parameters's catalogue = false) or (sizeValue's valid = false):
+            append (the bim ifc shared round shankRadius bored 0.0 from 0.0 rising fastenerValue's length into sink with writer) to items
+            set headHalf to fastenerValue's diameter * 0.85
+            set headCorners to an empty list of a cad vector2
+            append (a cad vector2 with x (0.0 - headHalf) and y (0.0 - headHalf)) to headCorners
+            append (a cad vector2 with x headHalf and y (0.0 - headHalf)) to headCorners
+            append (a cad vector2 with x headHalf and y headHalf) to headCorners
+            append (a cad vector2 with x (0.0 - headHalf) and y headHalf) to headCorners
+            set noHoles to an empty list of a cad vector3
+            set headProfile to the bim ifc shared profile through headCorners holes noHoles with writer
+            free headCorners
+            free noHoles
+            append (the bim ifc shared solid of profile headProfile from (0.0 - (fastenerValue's diameter * 0.65)) rising (fastenerValue's diameter * 0.65) into sink with writer) to items
+            return false
+        set flats to sizeValue's headFlats
+        if parameters's headSeries = 1:
+            set flats to sizeValue's dinFlats
+        if fastenerValue's kind = 6:
+            append (the bim ifc shared hexagon flats bored shankRadius from 0.0 rising sizeValue's nutHeight into sink with writer) to items
+            return false
+        if fastenerValue's kind = 7:
+            append (the bim ifc shared round (sizeValue's washerOuter * 0.5) bored (sizeValue's washerInner * 0.5) from 0.0 rising sizeValue's washerThickness into sink with writer) to items
+            return false
+        set sweptDisk to false
+        set headLift to 0.0
+        if (the remainder of parameters's washers divided by 2) = 1:
+            set headLift to 0.0 - sizeValue's washerThickness
+            append (the bim ifc shared round (sizeValue's washerOuter * 0.5) bored (sizeValue's washerInner * 0.5) from headLift rising sizeValue's washerThickness into sink with writer) to items
+        if fastenerValue's kind = 1:
+            append (the bim ifc shared hexagon flats bored 0.0 from (headLift - sizeValue's headHeight) rising sizeValue's headHeight into sink with writer) to items
+            append (the bim ifc shared round shankRadius bored 0.0 from headLift rising fastenerValue's length into sink with writer) to items
+        else if (parameters's anchorShape = 1) or (parameters's anchorShape = 2):
+            append (the bim ifc steel bent rod of fastenerValue with writer) to items
+            set sweptDisk to true
+        else:
+            append (the bim ifc shared round shankRadius bored 0.0 from 0.0 rising fastenerValue's length into sink with writer) to items
+        set nutStation to the connection nut station of fastenerValue
+        loop nutCursor from 0 to parameters's nuts:
+            append (the bim ifc shared hexagon flats bored shankRadius from (nutStation + (sizeValue's nutHeight * (nutCursor as a 64 bit floating-point number))) rising sizeValue's nutHeight into sink with writer) to items
+        if parameters's washers >= 2:
+            set washerStation to nutStation - sizeValue's washerThickness
+            if fastenerValue's kind = 3:
+                set washerStation to nutStation + (sizeValue's nutHeight * (parameters's nuts as a 64 bit floating-point number))
+            append (the bim ifc shared round (sizeValue's washerOuter * 0.5) bored (sizeValue's washerInner * 0.5) from washerStation rising sizeValue's washerThickness into sink with writer) to items
+        if (fastenerValue's kind = 3) and (parameters's anchorShape = 3):
+            append (the bim ifc shared round (sizeValue's diameter * 2.0) bored shankRadius from fastenerValue's length rising (sizeValue's diameter * 0.5) into sink with writer) to items
+        return sweptDisk
+
+# What fastener kind `kindCode` is: its IfcMechanicalFastenerTypeEnum
+# value, and in words.
+local function the bim ifc steel fastener predefined of {integer:kindCode}:
+    execute:
+        if kindCode = 1:
+            return the string form of ".BOLT."
+        if kindCode = 2:
+            return the string form of ".SCREW."
+        if kindCode = 3:
+            return the string form of ".ANCHORBOLT."
+        return the string form of ".USERDEFINED."
+
+local function the bim ifc steel fastener word of {integer:kindCode}:
+    execute:
+        if kindCode = 2:
+            return the string form of "Screw"
+        if kindCode = 3:
+            return the string form of "Anchor"
+        if kindCode = 6:
+            return the string form of "Nut"
+        if kindCode = 7:
+            return the string form of "Washer"
+        return the string form of "Bolt"
+
+# One property of a set: `valueText` its typed value.
+local function the bim ifc steel property {a string:propertyName} valued {a string:valueText} with {a pointer to a bim step writer record:writer}:
+    execute:
+        return write bim entity ((((the string form of "IFCPROPERTYSINGLEVALUE(") + (the bim label text of propertyName)) + (the string form of ",$,")) + (valueText + (the string form of ",$)"))) to writer
+
+# Property set `setName` of `propertyNumbers`: its entity.
+local function the bim ifc steel property set {a string:setName} of {a pointer to a list:propertyNumbers} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set setBody to ((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 90 of ((writer's nextEntity) as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of setName))
+        return write bim entity ((setBody + (the string form of ",$,")) + ((the bim ifc list of propertyNumbers) + (the string form of ")"))) to writer
+
+# The IfcMechanicalFastenerType of fasteners like `fastenerValue` (kind,
+# size, length and what is fitted to it): written when first met, with
+# its nominal diameter and length, its body (`the bim ifc steel fastener
+# body of`), Pset_MechanicalFastenerBolt (thread, nuts, washers) or for an
+# anchor Pset_MechanicalFastenerAnchorBolt, and OBS_Fastener (its
+# property class and coating); its steel is named after its property
+# class. Its index among the shared types.
+local function the bim ifc steel fastener type of {connection fastener:fastenerValue} into {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set parameters to fastenerValue's parameters
+        set keyText to ((the string form of "F|") + (the string form of fastenerValue's kind)) + ((the string form of "|") + (the bim millimetre text of fastenerValue's diameter))
+        set keyText to ((keyText + (the string form of "|")) + (the bim millimetre text of fastenerValue's length)) + ((the string form of "|") + (the string form of parameters's catalogue))
+        set keyText to ((keyText + (the string form of "|")) + (the string form of parameters's nuts)) + ((the string form of "|") + (the string form of parameters's washers))
+        set keyText to ((keyText + (the string form of "|")) + (the string form of parameters's grade)) + ((the string form of "|") + (the string form of parameters's headSeries))
+        set keyText to ((keyText + (the string form of "|")) + (the string form of parameters's anchorShape)) + ((the string form of "|") + (the bim millimetre text of parameters's grip))
+        set keyText to ((keyText + (the string form of "|")) + (the bim millimetre text of parameters's bendRadius)) + ((the string form of "|") + (the bim millimetre text of parameters's tailLength))
+        set keyText to ((keyText + (the string form of "|")) + (the string form of parameters's coating)) + ((the string form of "|") + (the bim millimetre text of parameters's threadLength))
+        set keyText to (keyText + (the string form of "|")) + (the bim short real text of parameters's pitch)
+        set known to the bim ifc shared type keyed keyText in sink
+        if known >= 0:
+            return known
+        set items to an empty list of an integer
+        set sweptDisk to the bim ifc steel fastener body of fastenerValue onto items using sink with writer
+        set shapeKind to the string form of "SweptSolid"
+        if sweptDisk:
+            set shapeKind to the string form of "AdvancedSweptSolid"
+        set mapNumber to the bim ifc shared map of items as shapeKind into sink with writer
+        free items
+        set gradeText to the connection grade name of parameters's grade
+        set fastenerWord to the bim ifc steel fastener word of fastenerValue's kind
+        set typeName to ((fastenerWord + (the string form of " M")) + (the bim millimetre text of fastenerValue's diameter)) + ((the string form of "x") + (the bim millimetre text of fastenerValue's length))
+        set materialName to the string form of "steel"
+        if (parameters's grade = 46) or (parameters's grade = 88):
+            set typeName to (typeName + (the string form of " ")) + gradeText
+            set materialName to (the string form of "Steel ") + gradeText
+        # Its property sets.
+        set threadSpan to the connection thread interval of fastenerValue
+        set threadLength to threadSpan's y - threadSpan's x
+        set standardNumbers to an empty list of an integer
+        set standardName to the string form of "Pset_MechanicalFastenerBolt"
+        if fastenerValue's kind = 3:
+            set standardName to the string form of "Pset_MechanicalFastenerAnchorBolt"
+            append (the bim ifc steel property (the string form of "AnchorBoltLength") valued ((the string form of "IFCPOSITIVELENGTHMEASURE(") + ((the bim short real text of fastenerValue's length) + (the string form of ")"))) with writer) to standardNumbers
+            append (the bim ifc steel property (the string form of "AnchorBoltDiameter") valued ((the string form of "IFCPOSITIVELENGTHMEASURE(") + ((the bim short real text of fastenerValue's diameter) + (the string form of ")"))) with writer) to standardNumbers
+            append (the bim ifc steel property (the string form of "AnchorBoltThreadLength") valued ((the string form of "IFCPOSITIVELENGTHMEASURE(") + ((the bim short real text of threadLength) + (the string form of ")"))) with writer) to standardNumbers
+        else:
+            append (the bim ifc steel property (the string form of "ThreadDiameter") valued ((the string form of "IFCPOSITIVELENGTHMEASURE(") + ((the bim short real text of fastenerValue's diameter) + (the string form of ")"))) with writer) to standardNumbers
+            append (the bim ifc steel property (the string form of "ThreadLength") valued ((the string form of "IFCPOSITIVELENGTHMEASURE(") + ((the bim short real text of threadLength) + (the string form of ")"))) with writer) to standardNumbers
+        set washerCount to 0
+        if (the remainder of parameters's washers divided by 2) = 1:
+            set washerCount to washerCount + 1
+        if parameters's washers >= 2:
+            set washerCount to washerCount + 1
+        if (fastenerValue's kind != 6) and (fastenerValue's kind != 7):
+            append (the bim ifc steel property (the string form of "NutsCount") valued ((the string form of "IFCCOUNTMEASURE(") + ((the string form of parameters's nuts) + (the string form of ")"))) with writer) to standardNumbers
+            append (the bim ifc steel property (the string form of "WashersCount") valued ((the string form of "IFCCOUNTMEASURE(") + ((the string form of washerCount) + (the string form of ")"))) with writer) to standardNumbers
+        set psetNumbers to an empty list of an integer
+        append (the bim ifc steel property set standardName of standardNumbers with writer) to psetNumbers
+        free standardNumbers
+        set ownNumbers to an empty list of an integer
+        append (the bim ifc steel property (the string form of "PropertyClass") valued ((the string form of "IFCLABEL(") + ((the bim label text of gradeText) + (the string form of ")"))) with writer) to ownNumbers
+        append (the bim ifc steel property (the string form of "Coating") valued ((the string form of "IFCLABEL(") + ((the bim label text of (the connection coating name of parameters's coating)) + (the string form of ")"))) with writer) to ownNumbers
+        append (the bim ifc steel property set (the string form of "OBS_Fastener") of ownNumbers with writer) to psetNumbers
+        free ownNumbers
+        set ordinal to the length of (sink's typeKeys's values)
+        set typeBody to ((the string form of "IFCMECHANICALFASTENERTYPE(") + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
+        set typeBody to ((typeBody + (the string form of ",$,$,")) + (the bim ifc list of psetNumbers)) + ((the string form of ",(") + (the bim reference text of mapNumber))
+        set typeBody to ((typeBody + (the string form of "),$,")) + (the bim label text of fastenerWord)) + ((the string form of ",") + (the bim ifc steel fastener predefined of fastenerValue's kind))
+        set typeBody to ((typeBody + (the string form of ",")) + (the bim short real text of fastenerValue's diameter)) + (((the string form of ",") + (the bim short real text of fastenerValue's length)) + (the string form of ")"))
+        free psetNumbers
+        set typeNumber to write bim entity typeBody to writer
+        return keep bim ifc shared type typeNumber named typeName keyed keyText placing mapNumber of materialName into sink with writer
+
+# An IfcMechanicalFastener of type `typeIndex` (fastener `fastenerValue`)
+# at `placement`, its GlobalId kind `kindCode` of `serial`: its entity.
+local function the bim ifc steel fastener occurrence of {connection fastener:fastenerValue} typed {integer:typeIndex} at {integer:placement} as kind {integer:kindCode} for {a 64 bit integer:serial} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set predefinedText to the bim ifc steel fastener predefined of fastenerValue's kind
+        set objectText to the string form of "$"
+        if predefinedText = (the string form of ".USERDEFINED."):
+            set objectText to the bim label text of (the bim ifc steel fastener word of fastenerValue's kind)
+        set body to ((the string form of "IFCMECHANICALFASTENER(") + (the bim global id for kind kindCode of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
+        set body to ((body + (the string form of ",$,")) + objectText) + (((the string form of ",") + (the bim reference text of placement)) + (the string form of ","))
+        set body to ((body + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values)))) + (the string form of ",$,")) + ((the bim short real text of fastenerValue's diameter) + (the string form of ","))
+        set fastenerNumber to write bim entity (((body + (the bim short real text of fastenerValue's length)) + (the string form of ",")) + (predefinedText + (the string form of ")"))) to writer
+        note bim ifc shared occurrence fastenerNumber of typeIndex in sink
+        return fastenerNumber
+
+# Steel connection `spec` (`structural/steel`, `elements/connection`) as an
+# IfcElementAssembly (USERDEFINED, ObjectType its style: EndPlate,
+# FinPlate, BasePlate...; put together on SITE when bolted, in the
+# FACTORY otherwise) placed at its node on its storey and aggregating its
+# parts: each plate an IfcPlate, its body its outline less its bolt and
+# anchor holes; each weld run an IfcFastener (WELD); each bolt, screw and
+# anchor its own IfcMechanicalFastener (BOLT, SCREW, ANCHORBOLT) with its
+# nominal diameter and length. Each part is typed by a shared type
+# (`the bim ifc steel plate type`, `weld type`, `fastener type`) whose
+# representation map holds its body, placed by the part's placement. A
+# connection of two members realises an IfcRelConnectsWithRealizingElements
+# between them (the supporting member relating, the member that ends on it
+# related); one of a single member (a base plate, an end cap) is assigned
+# to it (IfcRelAssignsToProduct). A connection whose parts the model cannot
+# make now is left out.
+local function write bim ifc steel connection {connection definition:spec} of {bim model record:modelValue} placed in {a pointer to a list:placements} among {a pointer to a list:ownerIds} numbered {a pointer to a list:ownerEntities} into {a pointer to a list:containedNumbers} owned {a pointer to a list:containedOwners} storeys {a pointer to a list:containedStoreys} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        set generated to the bim connection evaluation of spec in modelValue
+        if generated's valid = false:
+            return nothing
+        set primaryReference to the item at 0 in (spec's members's values)
+        set primaryFound to the bim linear index of primaryReference's elementId in modelValue
+        if primaryFound's valid = false:
+            return nothing
+        set primaryHost to the item at primaryFound's position in (modelValue's linears's values)
+        set levelFound to the bim level index of spec's levelId in modelValue
+        if levelFound's valid = false:
+            set levelFound to the bim level index of primaryHost's levelId in modelValue
+        if levelFound's valid = false:
+            return nothing
+        set elevation to (the item at levelFound's position in (modelValue's levels's values))'s elevation
+        set node to the bim connection anchor of primaryReference on (the bim frame of linear primaryHost in modelValue)
+        set upward to a cad vector3 with x 0.0, y 0.0 and z 1.0
+        set eastward to a cad vector3 with x 1.0, y 0.0 and z 0.0
+        set assemblyLocal to the bim ifc shared placement at (the cad difference of node and (upward scaled by elevation)) along upward across eastward relative to (the item at levelFound's position in placements) into sink with writer
+        set objectText to the bim ifc steel connection object of spec's style
+        set assemblyPlace to the string form of ".FACTORY."
+        if (the length of (generated's fasteners's values)) > 0:
+            set assemblyPlace to the string form of ".SITE."
+        set assemblyBody to ((the string form of "IFCELEMENTASSEMBLY(") + (the bim global id for kind 89 of spec's id)) + ((the string form of ",$,") + (the bim label text of spec's name))
+        set assemblyBody to ((assemblyBody + (the string form of ",$,")) + (the bim label text of objectText)) + (((the string form of ",") + (the bim reference text of assemblyLocal)) + (the string form of ",$,$,"))
+        set assemblyNumber to write bim entity (assemblyBody + (assemblyPlace + (the string form of ",.USERDEFINED.)"))) to writer
+        append assemblyNumber to containedNumbers
+        append spec's id to containedOwners
+        append levelFound's position to containedStoreys
+        set materialName to (the bim type of linear primaryHost in modelValue)'s material
+        set partNumbers to an empty list of an integer
+        set serial to spec's id * (1000000 as a 64 bit integer)
+        # Plates and weld runs, as the 3D view has them (`the bim parts of
+        # connection`).
+        set pieces to the bim parts of connection spec in modelValue
+        set cutterList to the bim plate perforations of connection spec in modelValue
+        set plateOrdinal to 0
+        loop pieceCursor from 0 to the length of (pieces's values):
+            set piece to the item at pieceCursor in (pieces's values)
+            set pieceFrame to the bim frame of linear piece's element in modelValue
+            set pieceName to piece's kind's name
+            set pieceStart to the cad difference of pieceFrame's first and node
+            if pieceName = (the string form of "Connection plate"):
+                set plateWidth to piece's kind's width
+                set plateDepth to piece's kind's depth
+                set plateHoles to the bim ifc steel holes among cutterList square to pieceFrame sized plateWidth by plateDepth
+                set roleName to the bim ifc steel plate role of spec at plateOrdinal
+                set plateOrdinal to plateOrdinal + 1
+                set typeIndex to the bim ifc steel plate type roleName sized plateWidth by plateDepth thick (pieceFrame's length) holed plateHoles of materialName into sink with writer
+                free plateHoles
+                set plateLocal to the bim ifc shared placement at pieceStart along pieceFrame's along across pieceFrame's widthAxis relative to assemblyLocal into sink with writer
+                set plateBody to ((the string form of "IFCPLATE(") + (the bim global id for kind 86 of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
+                set plateBody to ((plateBody + (the string form of ",$,$,")) + (the bim reference text of plateLocal)) + ((the string form of ",") + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values))))
+                set plateNumber to write bim entity (plateBody + (the string form of ",$,$)")) to writer
+                note bim ifc shared occurrence plateNumber of typeIndex in sink
+                append plateNumber to partNumbers
+                set serial to serial + (1 as a 64 bit integer)
+            else if (pieceName = (the string form of "Fillet weld")) or (pieceName = (the string form of "Butt weld")):
+                set weldKind to 4
+                if pieceName = (the string form of "Butt weld"):
+                    set weldKind to 5
+                set typeIndex to the bim ifc steel weld type weldKind sized (piece's kind's width) long (pieceFrame's length) of materialName into sink with writer
+                set weldLocal to the bim ifc shared placement at pieceStart along pieceFrame's along across pieceFrame's widthAxis relative to assemblyLocal into sink with writer
+                set weldBody to ((the string form of "IFCFASTENER(") + (the bim global id for kind 87 of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
+                set weldBody to ((weldBody + (the string form of ",$,$,")) + (the bim reference text of weldLocal)) + ((the string form of ",") + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values))))
+                set weldNumber to write bim entity (weldBody + (the string form of ",$,.WELD.)")) to writer
+                note bim ifc shared occurrence weldNumber of typeIndex in sink
+                append weldNumber to partNumbers
+                set serial to serial + (1 as a 64 bit integer)
+        free cutterList
+        # One mechanical fastener per bolt, screw and anchor.
+        loop fastenerCursor from 0 to the length of (generated's fasteners's values):
+            set fastenerValue to the item at fastenerCursor in (generated's fasteners's values)
+            set typeIndex to the bim ifc steel fastener type of fastenerValue into sink with writer
+            set fastenerAcross to the cad cross of fastenerValue's axis and upward
+            set fastenerLocal to the bim ifc shared placement at (the cad difference of fastenerValue's origin and node) along fastenerValue's axis across fastenerAcross relative to assemblyLocal into sink with writer
+            append (the bim ifc steel fastener occurrence of fastenerValue typed typeIndex at fastenerLocal as kind 88 for serial using sink with writer) to partNumbers
+            set serial to serial + (1 as a 64 bit integer)
+        relate bim (the string form of "IFCRELAGGREGATES") named 80 from assemblyNumber to partNumbers first true in writer
+        free partNumbers
+        # The members it joins.
+        set primaryNumber to the bim ifc entity of primaryReference's elementId among ownerIds numbered ownerEntities
+        if (the length of (spec's members's values)) >= 2:
+            set secondaryNumber to the bim ifc entity of (the item at 1 in (spec's members's values))'s elementId among ownerIds numbered ownerEntities
+            if (primaryNumber > 0) and (secondaryNumber > 0):
+                set connectionBody to ((the string form of "IFCRELCONNECTSWITHREALIZINGELEMENTS(") + (the bim global id for kind 81 of spec's id)) + ((the string form of ",$,") + (the bim label text of spec's name))
+                set connectionBody to ((connectionBody + (the string form of ",$,$,")) + (the bim reference text of primaryNumber)) + (((the string form of ",") + (the bim reference text of secondaryNumber)) + (the string form of ",("))
+                ignore write bim entity ((connectionBody + (the bim reference text of assemblyNumber)) + (((the string form of "),") + (the bim label text of objectText)) + (the string form of ")"))) to writer
+        else if primaryNumber > 0:
+            set assignBody to ((the string form of "IFCRELASSIGNSTOPRODUCT(") + (the bim global id for kind 82 of spec's id)) + (the string form of ",$,$,$,(")
+            ignore write bim entity (((assignBody + (the bim reference text of assemblyNumber)) + (the string form of "),$,")) + ((the bim reference text of primaryNumber) + (the string form of ")"))) to writer
+
+# Every steel connection of `modelValue` with parts (Complex or
+# Parametric), as `write bim ifc steel connection` writes it.
+local function write bim ifc steel connections of {bim model record:modelValue} placed in {a pointer to a list:placements} among {a pointer to a list:ownerIds} numbered {a pointer to a list:ownerEntities} into {a pointer to a list:containedNumbers} owned {a pointer to a list:containedOwners} storeys {a pointer to a list:containedStoreys} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        loop specCursor from 0 to the length of (modelValue's connections's values):
+            set spec to the item at specCursor in (modelValue's connections's values)
+            if (spec's category >= 1) and ((the length of (spec's additions's values)) > 0):
+                write bim ifc steel connection spec of modelValue placed in placements among ownerIds numbered ownerEntities into containedNumbers owned containedOwners storeys containedStoreys using sink with writer
+
+# Sketch solids, which are no building element of a kind the model knows:
+# a pushed sketch face as an IfcBuildingElementProxy, its outline
+# extruded over its height (down from its storey when pushed down); and
+# every model instance of a component (a box modelled as an air handler,
+# say) as an IfcBuildingElementProxy of an IfcBuildingElementProxyType per
+# component, whose representation map holds the component's triangles as
+# the 3D view shows them, placed at the instance's origin, raised by its
+# rise and turned as it is. An instance of a fastener component is an IfcMechanicalFastener of
+# its fastener's type (`the bim ifc steel fastener type of`). An instance
+# drawn in one view only (a 2D detail component) is left out.
+local function write bim ifc sketch solids of {bim model record:modelValue} placed in {a pointer to a list:placements} into {a pointer to a list:containedNumbers} owned {a pointer to a list:containedOwners} storeys {a pointer to a list:containedStoreys} using {a pointer to a bim ifc shared type sink record:sink} with {a pointer to a bim step writer record:writer}:
+    execute:
+        loop sketchCursor from 0 to the length of (modelValue's sketches's values):
+            set sketchValue to the item at sketchCursor in (modelValue's sketches's values)
+            set levelFound to the bim level index of sketchValue's levelId in modelValue
+            if ((sketchValue's kind = bim face sketch) and ((the absolute value of sketchValue's height) > 1e-9)) and levelFound's valid:
+                if (the length of (sketchValue's points's values)) >= 3:
+                    set sketchShape to the bim ifc extrusion through (sketchValue's points's values) depth (the absolute value of sketchValue's height) in context (sink's context) with writer
+                    set sketchLocal to the bim ifc placement at height (the minimum of 0.0 and sketchValue's height) relative to (the item at levelFound's position in placements) in writer
+                    set sketchBody to ((the string form of "IFCBUILDINGELEMENTPROXY(") + (the bim global id for kind 92 of sketchValue's id)) + (the string form of ",$,'Sketch solid',$,$,")
+                    set sketchBody to ((sketchBody + (the bim reference text of sketchLocal)) + (the string form of ",")) + ((the bim reference text of sketchShape) + (the string form of ",$,.NOTDEFINED.)"))
+                    append (write bim entity sketchBody to writer) to containedNumbers
+                    append sketchValue's id to containedOwners
+                    append levelFound's position to containedStoreys
+        loop instanceCursor from 0 to the length of (modelValue's instances's values):
+            set instanceValue to the item at instanceCursor in (modelValue's instances's values)
+            set levelFound to the bim level index of instanceValue's levelId in modelValue
+            set componentFound to the bim component index of instanceValue's componentId in modelValue
+            if ((instanceValue's viewId = the bim refused id) and levelFound's valid) and componentFound's valid:
+                set definition to the item at componentFound's position in (modelValue's components's values)
+                set instanceSpot to a cad vector3 with x instanceValue's origin's x, y instanceValue's origin's y and z (the bim rise of instance instanceValue's id in modelValue)
+                set turned to a cad vector3 with x (the cosine of instanceValue's angle), y (the sine of instanceValue's angle) and z 0.0
+                set instanceLocal to the bim ifc shared placement at instanceSpot along (a cad vector3 with x 0.0, y 0.0 and z 1.0) across turned relative to (the item at levelFound's position in placements) into sink with writer
+                set instanceNumber to 0
+                set fastenerFound to the bim fastener component index of definition's id in modelValue
+                if fastenerFound's valid:
+                    set binding to the item at fastenerFound's position in (modelValue's fastenerComponents's values)
+                    set fastenerValue to @intrinsic("construct", a connection fastener, 1, binding's componentId, binding's kind, the cad zero vector3, (a cad vector3 with x 0.0, y 0.0 and z 1.0), binding's diameter, binding's length, binding's parameters)
+                    set fastenerType to the bim ifc steel fastener type of fastenerValue into sink with writer
+                    set instanceNumber to the bim ifc steel fastener occurrence of fastenerValue typed fastenerType at instanceLocal as kind 93 for instanceValue's id using sink with writer
+                else:
+                    set keyText to (the string form of "C|") + (the string form of definition's id)
+                    set typeIndex to the bim ifc shared type keyed keyText in sink
+                    if typeIndex < 0:
+                        set shown to the bim shown mesh of component definition within 0.002
+                        if (the length of (shown's triangles's values)) > 0:
+                            set items to an empty list of an integer
+                            append (the bim ifc face set of shown with writer) to items
+                            set mapNumber to the bim ifc shared map of items as (the string form of "Tessellation") into sink with writer
+                            free items
+                            set ordinal to the length of (sink's typeKeys's values)
+                            set typeBody to ((the string form of "IFCBUILDINGELEMENTPROXYTYPE(") + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of definition's name))
+                            set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + (the string form of "),$,$,.NOTDEFINED.)")
+                            set typeNumber to write bim entity typeBody to writer
+                            set typeIndex to keep bim ifc shared type typeNumber named definition's name keyed keyText placing mapNumber of (the string form of "") into sink with writer
+                    if typeIndex >= 0:
+                        set proxyBody to ((the string form of "IFCBUILDINGELEMENTPROXY(") + (the bim global id for kind 91 of instanceValue's id)) + ((the string form of ",$,") + (the bim label text of definition's name))
+                        set proxyBody to ((proxyBody + (the string form of ",$,$,")) + (the bim reference text of instanceLocal)) + ((the string form of ",") + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values))))
+                        set instanceNumber to write bim entity (proxyBody + (the string form of ",$,.NOTDEFINED.)")) to writer
+                        note bim ifc shared occurrence instanceNumber of typeIndex in sink
+                if instanceNumber > 0:
+                    append instanceNumber to containedNumbers
+                    append instanceValue's id to containedOwners
+                    append levelFound's position to containedStoreys
+
 function the bim ifc text of {bim model record:modelValue}:
     execute:
         return the bim ifc text of modelValue using schema43 false
@@ -1651,6 +2499,12 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 ignore write bim entity ((connectionBody + (the bim ifc list of realizing)) + (the string form of ",'Bearing')")) to w
                 free realizing
         free jointNumbers
+        # Steel connections, sketch solids and component instances, their
+        # types shared.
+        set sharedTypes to a new bim ifc shared type sink in context bodyContext
+        write bim ifc steel connections of modelValue placed in storeyPlacements among containedOwners numbered containedNumbers into containedNumbers owned containedOwners storeys containedStoreys using (the address of sharedTypes) with w
+        write bim ifc sketch solids of modelValue placed in storeyPlacements into containedNumbers owned containedOwners storeys containedStoreys using (the address of sharedTypes) with w
+        write bim ifc shared types of (the address of sharedTypes) with w
         write bim ifc reinforcement of modelValue placed in storeyPlacements body bodyContext among containedOwners numbered containedNumbers planks plankFloors at plankOrdinals written plankEntities into containedNumbers owned containedOwners storeys containedStoreys with w
         free plankFloors
         free plankOrdinals
