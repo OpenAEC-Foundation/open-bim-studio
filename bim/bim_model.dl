@@ -3250,6 +3250,19 @@ local function the bim lowest underside at {cad vector2:location} of plates {a p
                     set lowestFound to true
         return lowestHeight
 
+# Whether the opening of a floor on storey `levelId` with corners `low`
+# and `high` (opposite) lies over a plate of the same storey lower down
+# (a lift's pit floor): what is under it is a pit, which the plan draws
+# dashed with what stands in it, not a void through the building.
+function bim floor opening from {cad vector2:low} to {cad vector2:high} lies over a pit on {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        set openingMiddle to a cad vector2 with x ((low's x + high's x) * 0.5) and y ((low's y + high's y) * 0.5)
+        loop cursor from 0 to the length of (modelValue's slabs's values):
+            set pitPlate to the item at cursor in (modelValue's slabs's values)
+            if ((pitPlate's levelId = levelId) and (pitPlate's top < -0.05)) and (bim plate pitPlate covers openingMiddle):
+                return true
+        return false
+
 # Where wall `wallValue`'s top comes under plates `plateIds` (floors, roofs
 # or ceilings): over each stretch of its centreline, the underside of the
 # lowest plate whose outline covers that stretch (`bim plate … covers`;
@@ -4295,15 +4308,23 @@ function the bim drawn sketches of {bim model record:modelValue}:
 # them); -2 gives every instance. An instance's lines stand at their height
 # over the storey they are drawn on (its rise added; a line of no height of
 # a component with solid parts at the foot of those, a diffuser's under the
-# ceiling), so that a plan can tell those above its cut; an instance
-# reaching up to a top level (a lift) is drawn on every storey from its own
-# to that one, one shown below (a roof light) on the storey under its own
-# too.
+# ceiling, but not under the storey's floor), so that a plan can tell those
+# above its cut; an instance reaching up to a top level (a lift) is drawn on
+# every storey from its own to that one, one shown below (a roof light) on
+# the storey under its own too. A line given a height under the instance's
+# own floor (a lift's pit) is drawn on the instance's own storey only.
+#
+# This runs for every plan recorded and every pointer over a plan, so an
+# instance of one storey costs the lookups of its rise and of the two
+# settings that would draw it on others, and a component's foot is worked
+# out once a call, for the first of its instances that needs it.
 function the bim drawn sketches of {bim model record:modelValue} seen from view {a 64 bit integer:viewId}:
     execute:
         set result to a cad topology list of a bim sketch record
         loop cursor from 0 to the length of (modelValue's sketches's values):
             append (the item at cursor in (modelValue's sketches's values)) to (result's values)
+        set footIds to an empty list of a 64 bit integer
+        set footHeights to an empty list of a 64 bit floating-point number
         loop cursor from 0 to the length of (modelValue's instances's values):
             set placement to the item at cursor in (modelValue's instances's values)
             set found to the bim component index of placement's componentId in modelValue
@@ -4311,29 +4332,68 @@ function the bim drawn sketches of {bim model record:modelValue} seen from view 
             if found's valid and shownHere:
                 set definition to the item at found's position in (modelValue's components's values)
                 set placedRise to the bim rise of instance placement's id in modelValue
-                set componentFoot to the bim foot of component definition
+                set componentFoot to 0.0
+                set footKnown to false
+                set onOthers to (the bim setting (bim instance shown below setting) of placement's id in modelValue)'s found
+                if (the bim setting (bim instance top level setting) of placement's id in modelValue)'s found:
+                    set onOthers to true
+                set storeyIds to an empty list of a 64 bit integer
+                if onOthers:
+                    free storeyIds
+                    set storeyIds to the bim storeys of instance placement in modelValue
+                else:
+                    append placement's levelId to storeyIds
                 set ownElevation to 0.0
-                set ownFound to the bim level index of placement's levelId in modelValue
-                if ownFound's valid:
-                    set ownElevation to (the item at ownFound's position in (modelValue's levels's values))'s elevation
-                set storeyIds to the bim storeys of instance placement in modelValue
+                if onOthers:
+                    set ownFound to the bim level index of placement's levelId in modelValue
+                    if ownFound's valid:
+                        set ownElevation to (the item at ownFound's position in (modelValue's levels's values))'s elevation
                 loop storeyCursor from 0 to the length of storeyIds:
                     set storeyPlacement to placement
                     set storeyPlacement's levelId to the item at storeyCursor in storeyIds
                     # Heights over the storey drawn on.
                     set storeyShift to 0.0
-                    set storeyFound to the bim level index of storeyPlacement's levelId in modelValue
-                    if storeyFound's valid:
-                        set storeyShift to ownElevation - (the item at storeyFound's position in (modelValue's levels's values))'s elevation
+                    if storeyCursor > 0:
+                        set storeyFound to the bim level index of storeyPlacement's levelId in modelValue
+                        if storeyFound's valid:
+                            set storeyShift to ownElevation - (the item at storeyFound's position in (modelValue's levels's values))'s elevation
                     loop part from 0 to the length of (definition's sketches's values):
                         set drawnPart to the bim sketch (the item at part in (definition's sketches's values)) placed by storeyPlacement
+                        set partShown to true
                         if drawnPart's kind = bim line sketch:
                             if drawnPart's height = 0.0:
-                                set drawnPart's height to componentFoot
-                            set drawnPart's height to (drawnPart's height + placedRise) + storeyShift
-                        append drawnPart to (result's values)
+                                if footKnown = false:
+                                    set componentFoot to the bim foot of component definition remembered in footIds and footHeights
+                                    set footKnown to true
+                                # Not under the floor of the storey drawn on
+                                # (a drain's body, a lift's rails in the pit,
+                                # a lift's symbol on the storeys over its own).
+                                set drawnPart's height to the maximum of ((componentFoot + placedRise) + storeyShift) and 0.0
+                            else:
+                                if (drawnPart's height < (0.0 - 0.0005)) and (storeyCursor > 0):
+                                    set partShown to false
+                                set drawnPart's height to (drawnPart's height + placedRise) + storeyShift
+                        if partShown:
+                            append drawnPart to (result's values)
+                    if storeyCursor = 0:
+                        append bim pit lines of placement in modelValue to (result's values)
                 free storeyIds
+        free footIds
+        free footHeights
         return result
+
+# The foot of component `definition` (`the bim foot of component`), looked
+# up among the feet `footIds` and `footHeights` worked out before in the
+# same drawing, else worked out and kept there.
+function the bim foot of component {bim component record:definition} remembered in {a pointer to a list:footIds} and {a pointer to a list:footHeights}:
+    execute:
+        loop footCursor from 0 to the length of footIds:
+            if (the item at footCursor in footIds) = definition's id:
+                return the item at footCursor in footHeights
+        set footValue to the bim foot of component definition
+        append definition's id to footIds
+        append footValue to footHeights
+        return footValue
 
 # The height of the foot of component `definition`'s solid parts over its
 # origin; 0 when it has none.
@@ -4350,6 +4410,67 @@ function the bim foot of component {bim component record:definition}:
             else:
                 set lowest to the minimum of lowest and member's origin's z
         return lowest
+
+# An instance's pit (a lift's): a rectangle in the instance's own
+# coordinates, its low x and y and high x and y in micrometres from this
+# code on, and its depth under the storey's floor after them; drawn dashed
+# with its diagonals on the instance's own storey (`append bim pit lines
+# of`).
+function bim instance pit setting:
+    replacement:
+        2401912
+
+# Instance `instanceId` given the pit from plan point `low` to `high` (the
+# shaft's inside), `depth` under its storey's floor; false for no such
+# instance or no depth.
+function set bim instance {a 64 bit integer:instanceId} pit from {cad vector2:low} to {cad vector2:high} deep {a 64 bit floating-point number:depth} in {a pointer to a bim model record:target}:
+    execute:
+        set placementFound to the bim instance index of instanceId in (@intrinsic("dereference", target))
+        if (placementFound's valid = false) or (depth <= 0.0):
+            return false
+        set placement to the item at placementFound's position in (target's instances's values)
+        set lowLocal to the bim component coordinates of low at placement's origin turned placement's angle
+        set highLocal to the bim component coordinates of high at placement's origin turned placement's angle
+        set pitCode to bim instance pit setting
+        set bim setting pitCode of instanceId to ((the rounded value of (lowLocal's x * 1000000.0)) as a 64 bit integer) keeping true in target
+        set bim setting (pitCode + 1) of instanceId to ((the rounded value of (lowLocal's y * 1000000.0)) as a 64 bit integer) keeping true in target
+        set bim setting (pitCode + 2) of instanceId to ((the rounded value of (highLocal's x * 1000000.0)) as a 64 bit integer) keeping true in target
+        set bim setting (pitCode + 3) of instanceId to ((the rounded value of (highLocal's y * 1000000.0)) as a 64 bit integer) keeping true in target
+        set bim setting (pitCode + 4) of instanceId to ((the rounded value of (depth * 1000000.0)) as a 64 bit integer) keeping true in target
+        return true
+
+# The pit of instance `placement` (`bim instance pit setting`) as line
+# sketches of the instance on its storey at the pit's depth: its edge and
+# its diagonals, appended to `drawnLines`; nothing for an instance with no
+# pit.
+function append bim pit lines of {bim instance record:placement} in {bim model record:modelValue} to {a pointer to a list:drawnLines}:
+    execute:
+        set pitCode to bim instance pit setting
+        set depthReading to the bim setting (pitCode + 4) of placement's id in modelValue
+        if depthReading's found = false:
+            return nothing
+        set corners to an empty list of a cad vector2
+        loop cornerCursor from 0 to 4:
+            set xCode to pitCode
+            set yCode to pitCode + 1
+            if (cornerCursor = 1) or (cornerCursor = 2):
+                set xCode to pitCode + 2
+            if cornerCursor >= 2:
+                set yCode to pitCode + 3
+            set localCorner to a cad vector2 with x (((the bim setting xCode of placement's id in modelValue)'s value as a 64 bit floating-point number) / 1000000.0) and y (((the bim setting yCode of placement's id in modelValue)'s value as a 64 bit floating-point number) / 1000000.0)
+            append (the bim plan point of localCorner at placement's origin turned placement's angle) to corners
+        set pitHeight to 0.0 - ((depthReading's value as a 64 bit floating-point number) / 1000000.0)
+        loop lineCursor from 0 to 6:
+            set fromCorner to lineCursor
+            set toCorner to the remainder of (lineCursor + 1) divided by 4
+            if lineCursor >= 4:
+                set fromCorner to lineCursor - 4
+                set toCorner to lineCursor - 2
+            set ends to a cad topology list of a cad vector2
+            append (the item at fromCorner in corners) to (ends's values)
+            append (the item at toCorner in corners) to (ends's values)
+            append (@intrinsic("construct", a bim sketch record, placement's id, placement's levelId, bim line sketch, ends, pitHeight, the string form of "")) to drawnLines
+        free corners
 
 # An instance drawn on the storey under its own too (a roof light, seen
 # overhead in the top floor's plan).
@@ -4492,14 +4613,106 @@ function set bim instance {a 64 bit integer:instanceId} host plate to {a 64 bit 
         set offset to (the bim rise of instance instanceId in (@intrinsic("dereference", target))) - (the bim hosted rise of placement under plateValue keeping 0.0 in (@intrinsic("dereference", target)))
         set bim setting (bim instance host plate setting) of instanceId to plateId keeping true in target
         set bim setting (bim instance host offset setting) of instanceId to ((the rounded value of (offset * 1000000.0)) as a 64 bit integer) keeping true in target
+        restore bim setting (bim plate carries instances setting) of plateId to (1 as a 64 bit integer) keeping true in target
         note bim change of instanceId in target
         return true
 
+# A plate that hosts an instance or has an opening an instance cut and
+# carries along (`set bim instance host plate`, `keep bim instance cut`):
+# what the commit looks after (`refresh bim hosted instances in`) exists
+# only where a plate carries this, so that a model without such instances
+# pays a look at its plates' settings and no more.
+function bim plate carries instances setting:
+    replacement:
+        2401907
+
+# Where an instance that cut an opening in a plate stood when the opening
+# was cut or last followed it: x and y in micrometres, its turn in
+# microradians.
+function bim instance cut x setting:
+    replacement:
+        2401908
+function bim instance cut y setting:
+    replacement:
+        2401909
+function bim instance cut turn setting:
+    replacement:
+        2401910
+
+local function the bim micro units of {a 64 bit floating-point number:value}:
+    execute:
+        return (the rounded value of (value * 1000000.0)) as a 64 bit integer
+
+# Instance `instanceId` keeps opening `serial` of plate `plateId` as the
+# one it cut: deleted with it (`delete bim instance`), moved and turned
+# with it, and cut again for a copy of it (`refresh bim hosted instances
+# in`), from where it stands now.
+function keep bim instance {a 64 bit integer:instanceId} cut {integer:serial} in plate {a 64 bit integer:plateId} in {a pointer to a bim model record:target}:
+    execute:
+        set placementFound to the bim instance index of instanceId in (@intrinsic("dereference", target))
+        if placementFound's valid = false:
+            return nothing
+        set placement to the item at placementFound's position in (target's instances's values)
+        set bim setting (bim instance cut plate setting) of instanceId to plateId keeping true in target
+        set bim setting (bim instance cut serial setting) of instanceId to (serial as a 64 bit integer) keeping true in target
+        set bim setting (bim instance cut x setting) of instanceId to (the bim micro units of placement's origin's x) keeping true in target
+        set bim setting (bim instance cut y setting) of instanceId to (the bim micro units of placement's origin's y) keeping true in target
+        set bim setting (bim instance cut turn setting) of instanceId to (the bim micro units of placement's angle) keeping true in target
+        restore bim setting (bim plate carries instances setting) of plateId to (1 as a 64 bit integer) keeping true in target
+
+# Instance `instanceId` keeps opening `serial` of plate `plateId`, one the
+# plate had before it, as `keep bim instance ... cut` keeps one: moved,
+# turned and copied with it; but the opening stays when the instance is
+# deleted.
+function keep bim instance {a 64 bit integer:instanceId} filling {integer:serial} in plate {a 64 bit integer:plateId} in {a pointer to a bim model record:target}:
+    execute:
+        keep bim instance instanceId cut serial in plate plateId in target
+        set bim setting (bim instance cut stays setting) of instanceId to (1 as a 64 bit integer) keeping true in target
+
+# An instance's opening that stays when the instance is deleted (`keep bim
+# instance ... filling`).
+function bim instance cut stays setting:
+    replacement:
+        2401911
+
+# Every plate that hosts an instance or has an opening an instance cut
+# marked as carrying instances, and every instance that cut one without a
+# record of where it stood taken to stand where it was cut: a model read
+# from a file written before these marks were kept.
+function mark bim plates carrying instances in {a pointer to a bim model record:target}:
+    execute:
+        loop cursor from 0 to the length of (target's instances's values):
+            set placement to the item at cursor in (target's instances's values)
+            set hostReading to the bim setting (bim instance host plate setting) of placement's id in (@intrinsic("dereference", target))
+            if hostReading's found:
+                restore bim setting (bim plate carries instances setting) of hostReading's value to (1 as a 64 bit integer) keeping true in target
+            set cutReading to the bim setting (bim instance cut plate setting) of placement's id in (@intrinsic("dereference", target))
+            if cutReading's found:
+                restore bim setting (bim plate carries instances setting) of cutReading's value to (1 as a 64 bit integer) keeping true in target
+                if (the bim setting (bim instance cut x setting) of placement's id in (@intrinsic("dereference", target)))'s found = false:
+                    restore bim setting (bim instance cut x setting) of placement's id to (the bim micro units of placement's origin's x) keeping true in target
+                    restore bim setting (bim instance cut y setting) of placement's id to (the bim micro units of placement's origin's y) keeping true in target
+                    restore bim setting (bim instance cut turn setting) of placement's id to (the bim micro units of placement's angle) keeping true in target
+
 # Every instance hosted by a plate raised or lowered to keep its offset
 # from the plate's underside, as walls follow their levels; one whose plate
-# is gone keeps its height.
+# is gone keeps its height. Every opening an instance cut follows it when
+# it was moved or turned (cut again where it now stands, kept where it was
+# when it no longer fits there); of two instances that keep the same
+# opening (one a copy of the other), the one that stands where it was cut
+# keeps it and the other cuts its own. Nothing is looked at unless a plate
+# carries instances (`bim plate carries instances setting`).
 function refresh bim hosted instances in {a pointer to a bim model record:target}:
     execute:
+        set carried to false
+        loop cursor from 0 to the length of (target's slabs's values):
+            if (the bim setting (bim plate carries instances setting) of (the item at cursor in (target's slabs's values))'s id in (@intrinsic("dereference", target)))'s found:
+                set carried to true
+        if carried = false:
+            return nothing
+        set keptPlates to an empty list of a 64 bit integer
+        set keptSerials to an empty list of an integer
+        set movedIds to an empty list of a 64 bit integer
         loop cursor from 0 to the length of (target's instances's values):
             set placement to the item at cursor in (target's instances's values)
             set hostReading to the bim setting (bim instance host plate setting) of placement's id in (@intrinsic("dereference", target))
@@ -4512,6 +4725,72 @@ function refresh bim hosted instances in {a pointer to a bim model record:target
                     set wanted to the bim hosted rise of placement under plateValue keeping offset in (@intrinsic("dereference", target))
                     if (the absolute value of (wanted - (the bim rise of instance placement's id in (@intrinsic("dereference", target))))) > 0.0000005:
                         ignore set bim instance placement's id rise to wanted in target
+            set cutPlate to the bim setting (bim instance cut plate setting) of placement's id in (@intrinsic("dereference", target))
+            set cutSerial to the bim setting (bim instance cut serial setting) of placement's id in (@intrinsic("dereference", target))
+            if cutPlate's found and cutSerial's found:
+                set unmoved to bim instance placement stands where it cut in (@intrinsic("dereference", target))
+                # Those that stand where they cut first, so that a copy
+                # never takes the opening of the one it was copied from.
+                if unmoved:
+                    append cutPlate's value to keptPlates
+                    append (cutSerial's value as an integer) to keptSerials
+                else:
+                    append placement's id to movedIds
+        loop movedCursor from 0 to the length of movedIds:
+            set movedId to the item at movedCursor in movedIds
+            set movedFound to the bim instance index of movedId in (@intrinsic("dereference", target))
+            set placement to the item at movedFound's position in (target's instances's values)
+            set plateId to (the bim setting (bim instance cut plate setting) of movedId in (@intrinsic("dereference", target)))'s value
+            set serial to ((the bim setting (bim instance cut serial setting) of movedId in (@intrinsic("dereference", target)))'s value) as an integer
+            set shared to false
+            loop keptCursor from 0 to the length of keptPlates:
+                if ((the item at keptCursor in keptPlates) = plateId) and ((the item at keptCursor in keptSerials) = serial):
+                    set shared to true
+            set ring to the bim plate opening serial of plateId in (@intrinsic("dereference", target))
+            if (the length of ring) = 4:
+                set wasAt to a cad vector2 with x (((the bim setting (bim instance cut x setting) of movedId in (@intrinsic("dereference", target)))'s value as a 64 bit floating-point number) / 1000000.0) and y (((the bim setting (bim instance cut y setting) of movedId in (@intrinsic("dereference", target)))'s value as a 64 bit floating-point number) / 1000000.0)
+                set wasTurned to ((the bim setting (bim instance cut turn setting) of movedId in (@intrinsic("dereference", target)))'s value as a 64 bit floating-point number) / 1000000.0
+                set followed to an empty list of a cad vector2
+                loop corner from 0 to 4:
+                    set ringLocal to the bim component coordinates of (the item at corner in ring) at wasAt turned wasTurned
+                    append (the bim plan point of ringLocal at placement's origin turned placement's angle) to followed
+                if shared:
+                    set fresh to add bim plate opening on plateId around followed in target
+                    if fresh > 0:
+                        keep bim instance movedId cut fresh in plate plateId in target
+                        # The copy's own opening goes when the copy does.
+                        set bim setting (bim instance cut stays setting) of movedId to (0 as a 64 bit integer) keeping false in target
+                        append plateId to keptPlates
+                        append fresh to keptSerials
+                    else:
+                        # No room for its own: it keeps none rather than
+                        # the other's.
+                        set bim setting (bim instance cut plate setting) of movedId to plateId keeping false in target
+                        set bim setting (bim instance cut serial setting) of movedId to (0 as a 64 bit integer) keeping false in target
+                else:
+                    if store bim plate opening serial on plateId around followed in target:
+                        keep bim instance movedId cut serial in plate plateId in target
+                    append plateId to keptPlates
+                    append serial to keptSerials
+                free followed
+            free ring
+        free keptPlates
+        free keptSerials
+        free movedIds
+
+# Whether instance `placement` stands where it stood when it cut its
+# opening (within a micrometre and a microradian).
+function bim instance {bim instance record:placement} stands where it cut in {bim model record:modelValue}:
+    execute:
+        set xReading to the bim setting (bim instance cut x setting) of placement's id in modelValue
+        set yReading to the bim setting (bim instance cut y setting) of placement's id in modelValue
+        set turnReading to the bim setting (bim instance cut turn setting) of placement's id in modelValue
+        if ((xReading's found and yReading's found) and turnReading's found) = false:
+            return true
+        set sameX to (the absolute value of (xReading's value - (the bim micro units of placement's origin's x))) <= (1 as a 64 bit integer)
+        set sameY to (the absolute value of (yReading's value - (the bim micro units of placement's origin's y))) <= (1 as a 64 bit integer)
+        set sameTurn to (the absolute value of (turnReading's value - (the bim micro units of placement's angle))) <= (1 as a 64 bit integer)
+        return (sameX and sameY) and sameTurn
 
 function set bim instance {a 64 bit integer:instanceId} rise to {a 64 bit floating-point number:rise} in {a pointer to a bim model record:target}:
     execute:
@@ -4709,8 +4988,9 @@ function bim instance cut serial setting:
     replacement:
         2401905
 
-# Removes instance `instanceId`, and the opening it cut in a plate; the
-# component stays, also without instances.
+# Removes instance `instanceId`, and the opening it cut in a plate (not
+# one it fills, `keep bim instance ... filling`); the component stays,
+# also without instances.
 function delete bim instance {a 64 bit integer:instanceId} from {a pointer to a bim model record:target}:
     execute:
         set found to the bim instance index of instanceId in (@intrinsic("dereference", target))
@@ -4718,7 +4998,8 @@ function delete bim instance {a 64 bit integer:instanceId} from {a pointer to a 
             return false
         set cutPlate to the bim setting (bim instance cut plate setting) of instanceId in (@intrinsic("dereference", target))
         set cutSerial to the bim setting (bim instance cut serial setting) of instanceId in (@intrinsic("dereference", target))
-        if cutPlate's found and cutSerial's found:
+        set cutStays to (the bim setting (bim instance cut stays setting) of instanceId in (@intrinsic("dereference", target)))'s found
+        if (cutPlate's found and cutSerial's found) and (cutStays = false):
             ignore delete bim plate opening (cutSerial's value as an integer) on cutPlate's value in target
         remove item found's position from (target's instances's values)
         drop bim dimensions on element instanceId in target
@@ -5507,10 +5788,58 @@ function commit bim transaction in {a pointer to a bim document record:documentV
         refresh bim column tops in (the address of (documentValue's current))
         # Instances hosted by a plate (a diffuser in a ceiling) follow it.
         refresh bim hosted instances in (the address of (documentValue's current))
+        # Runs that ended at a port of a unit that moved follow the port.
+        carry bim runs to moved ports in documentValue
         # A provisional gesture may still be cancelled without losing redo.
         trim bim undo stack (documentValue's undoStack's values)
         set documentValue's redoStack to a cad topology list of a bim model record
         set documentValue's revision to documentValue's revision + (1 as a 64 bit integer)
+
+# The spot of connector `connector` of an instance placed at `origin`
+# turned `angle` and raised `rise` (over its storey).
+local function the bim port spot of {bim component connector record:connector} at {cad vector2:origin} turned {a 64 bit floating-point number:angle} raised {a 64 bit floating-point number:rise}:
+    execute:
+        set flat to the bim plan point of (a cad vector2 with x connector's spot's x and y connector's spot's y) at origin turned angle
+        return a cad vector3 with x flat's x, y flat's y and z (connector's spot's z + rise)
+
+# Every run (a duct, a pipe, a cable tray) that ended at a port of an
+# instance before the transaction (the last snapshot on the undo stack)
+# has that end taken to where the port is now, when the instance moved,
+# turned or rose on its storey (a terminal moved, or raised with the
+# ceiling it hangs in): the run stays on it and the unit in its system.
+# A run moved along with the instance no longer ends there and is left.
+# Only instances with ports that moved are looked at further.
+function carry bim runs to moved ports in {a pointer to a bim document record:documentValue}:
+    execute:
+        set stackLength to the length of (documentValue's undoStack's values)
+        if (stackLength = 0) or ((the length of (documentValue's current's linears's values)) = 0):
+            return nothing
+        set modelTarget to the address of (documentValue's current)
+        set before to the item at (stackLength - 1) in (documentValue's undoStack's values)
+        loop cursor from 0 to the length of (modelTarget's instances's values):
+            set placement to the item at cursor in (modelTarget's instances's values)
+            set definitionFound to the bim component index of placement's componentId in (@intrinsic("dereference", modelTarget))
+            set earlierFound to the bim instance index of placement's id in before
+            if definitionFound's valid and earlierFound's valid:
+                set definition to the item at definitionFound's position in (modelTarget's components's values)
+                set earlier to the item at earlierFound's position in (before's instances's values)
+                if ((the length of (definition's connectors's values)) > 0) and (earlier's levelId = placement's levelId):
+                    set riseNow to the bim rise of instance placement's id in (@intrinsic("dereference", modelTarget))
+                    set riseThen to the bim rise of instance placement's id in before
+                    set stayed to ((placement's origin's x = earlier's origin's x) and (placement's origin's y = earlier's origin's y)) and ((placement's angle = earlier's angle) and (riseNow = riseThen))
+                    if stayed = false:
+                        loop connectorCursor from 0 to the length of (definition's connectors's values):
+                            set connector to the item at connectorCursor in (definition's connectors's values)
+                            set portThen to the bim port spot of connector at earlier's origin turned earlier's angle raised riseThen
+                            set portNow to the bim port spot of connector at placement's origin turned placement's angle raised riseNow
+                            if (the cad distance from portThen to portNow) > 0.000001:
+                                loop runCursor from 0 to the length of (modelTarget's linears's values):
+                                    set run to the item at runCursor in (modelTarget's linears's values)
+                                    if (run's levelId = placement's levelId) and ((the bim type of linear run in (@intrinsic("dereference", modelTarget)))'s role = connector's role):
+                                        if (the cad distance from run's start to portThen) <= 0.001:
+                                            ignore move bim linear run's id to portNow and run's finish turned run's angle in modelTarget
+                                        else if (the cad distance from run's finish to portThen) <= 0.001:
+                                            ignore move bim linear run's id to run's start and portNow turned run's angle in modelTarget
 
 function roll back bim transaction in {a pointer to a bim document record:documentValue}:
     execute:

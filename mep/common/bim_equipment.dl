@@ -880,6 +880,16 @@ function the bim equipment size text of type {a 64 bit integer:componentId} in {
                 set words to words + (the string form of "x")
             set words to words + (the string form of millimetres)
         set kindCode to the bim equipment kind of component componentId in modelValue
+        if kindCode = bim lift equipment:
+            # The car (width x depth x height), the pit and the headroom.
+            set words to the string form of "car "
+            loop code from (bim equipment width setting) to (bim equipment port setting):
+                if code != bim equipment width setting:
+                    set words to words + (the string form of "x")
+                set words to words + (the string form of ((the rounded value of ((the bim equipment size code of type componentId in modelValue) * 1000.0)) as a 64 bit integer))
+            set words to (words + (the string form of "; pit ")) + (the string form of ((the rounded value of ((the bim equipment size (bim equipment pit setting) of type componentId in modelValue) * 1000.0)) as a 64 bit integer))
+            set words to (words + (the string form of "; headroom ")) + (the string form of ((the rounded value of ((the bim equipment size (bim equipment headroom setting) of type componentId in modelValue) * 1000.0)) as a 64 bit integer))
+            return words
         if (kindCode != bim lift equipment) and (kindCode != bim roof light equipment):
             set portMillimetres to (the rounded value of ((the bim equipment size (bim equipment port setting) of type componentId in modelValue) * 1000.0)) as a 64 bit integer
             set words to (words + (the string form of " D")) + (the string form of portMillimetres)
@@ -1205,15 +1215,55 @@ function place bim roof light {a 64 bit integer:componentId} at {cad vector2:loc
         set bim setting (bim instance shown below setting) of placed to (1 as a 64 bit integer) keeping true in target
         set bim setting (bim roof light roof setting) of placed to spot's plateId keeping true in target
         set bim setting (bim roof light opening setting) of placed to (holeSerial as a 64 bit integer) keeping true in target
+        # On the roof's top wherever it is moved, and the opening it cut
+        # moved, turned and copied with it.
+        ignore set bim instance placed host plate to spot's plateId in target
         if cutHere:
-            set bim setting (bim instance cut plate setting) of placed to spot's plateId keeping true in target
-            set bim setting (bim instance cut serial setting) of placed to (holeSerial as a 64 bit integer) keeping true in target
+            keep bim instance placed cut holeSerial in plate spot's plateId in target
+        else:
+            keep bim instance placed filling holeSerial in plate spot's plateId in target
         return placed
+
+# Every equipment type built again from its kind and sizes (`build bim
+# equipment type`), so that a model written by an earlier version shows
+# its units as this one builds them (a lift's pit in the plan). The number
+# built.
+function build bim equipment types again in {a pointer to a bim model record:target}:
+    execute:
+        set built to 0
+        loop cursor from 0 to the length of (target's components's values):
+            set typeId to (the item at cursor in (target's components's values))'s id
+            if (the bim equipment kind of component typeId in (@intrinsic("dereference", target))) != bim no equipment:
+                if build bim equipment type typeId in target:
+                    set built to built + 1
+        return built
+
+# Roof lights written before they kept their openings as instances keep
+# them (`keep bim instance ... filling`): each that names its roof and
+# opening and keeps none takes that one along when moved, and stands on
+# its roof's top (`set bim instance host plate`). The number adopted.
+function adopt bim roof light openings in {a pointer to a bim model record:target}:
+    execute:
+        set adopted to 0
+        loop cursor from 0 to the length of (target's instances's values):
+            set lightId to (the item at cursor in (target's instances's values))'s id
+            set roofReading to the bim setting (bim roof light roof setting) of lightId in (@intrinsic("dereference", target))
+            set openingReading to the bim setting (bim roof light opening setting) of lightId in (@intrinsic("dereference", target))
+            set keptReading to the bim setting (bim instance cut plate setting) of lightId in (@intrinsic("dereference", target))
+            if (roofReading's found and openingReading's found) and (keptReading's found = false):
+                if (the bim slab index of roofReading's value in (@intrinsic("dereference", target)))'s valid:
+                    keep bim instance lightId filling (openingReading's value as an integer) in plate roofReading's value in target
+                    ignore set bim instance lightId host plate to roofReading's value in target
+                    set adopted to adopted + 1
+        return adopted
 
 # The roof and the serial of the opening that roof light `instanceId`
 # cut; the refused id and 0 when it keeps none.
 function the bim roof of light {a 64 bit integer:instanceId} in {bim model record:modelValue}:
     execute:
+        set cutReading to the bim setting (bim instance cut plate setting) of instanceId in modelValue
+        if cutReading's found:
+            return cutReading's value
         set reading to the bim setting (bim roof light roof setting) of instanceId in modelValue
         if reading's found = false:
             return the bim refused id
@@ -1221,6 +1271,9 @@ function the bim roof of light {a 64 bit integer:instanceId} in {bim model recor
 
 function the bim roof opening of light {a 64 bit integer:instanceId} in {bim model record:modelValue}:
     execute:
+        set cutReading to the bim setting (bim instance cut serial setting) of instanceId in modelValue
+        if cutReading's found:
+            return cutReading's value as an integer
         set reading to the bim setting (bim roof light opening setting) of instanceId in modelValue
         if reading's found = false:
             return 0
@@ -1526,25 +1579,54 @@ function place bim lift {a 64 bit integer:componentId} at {cad vector2:location}
                     set run to the cad distance from wallValue's start to wallValue's finish
                     set offset to (((middle's x - wallValue's start's x) * (wallValue's finish's x - wallValue's start's x)) + ((middle's y - wallValue's start's y) * (wallValue's finish's y - wallValue's start's y))) / run
                     ignore add bim opening typed doorType in doorWall at offset to target
-        # The pit: the lowest landing's floor cut over the shaft and a pit
-        # floor of the same type the pit's depth under it.
+        # The pit: the lowest landing's floor cut over the shaft (unless it
+        # was), a pit floor of the same type the pit's depth under it
+        # (unless one is there), and the shaft's walls carried down to the
+        # pit floor's underside (`add bim pit walls`, unless walls stand
+        # under the floor there already).
         set pitDepth to the bim equipment size (bim equipment pit setting) of type liftType in (@intrinsic("dereference", target))
         if pitDepth > 0.05:
             set pitTypes to an empty list of a 64 bit integer
+            set floorUnder to 0.0
+            set pitFoot to 0.0 - pitDepth
+            set pitFound to false
             loop plateCursor from 0 to the length of (target's slabs's values):
                 set floorPlate to the item at plateCursor in (target's slabs's values)
                 set plateRole to the bim role of plate floorPlate in (@intrinsic("dereference", target))
                 if (floorPlate's levelId = levelId) and ((plateRole = bim floor planar role) and (bim plate floorPlate covers middle)):
-                    if (cut bim shaft from shaft's low to shaft's high through plate floorPlate's id in target) > 0:
+                    set plateThickness to the bim thickness of plate floorPlate in (@intrinsic("dereference", target))
+                    if floorPlate's top < -0.05:
+                        set pitFound to true
+                        set pitFoot to floorPlate's top - plateThickness
+                    else:
+                        ignore cut bim shaft from shaft's low to shaft's high through plate floorPlate's id in target
                         append floorPlate's typeId to pitTypes
-            if (the length of pitTypes) > 0:
+                        set floorUnder to the minimum of floorUnder and (floorPlate's top - plateThickness)
+            if ((the length of pitTypes) > 0) and (pitFound = false):
                 set pitOutline to an empty list of a cad vector2
                 append shaft's low to pitOutline
                 append (a cad vector2 with x shaft's high's x and y shaft's low's y) to pitOutline
                 append shaft's high to pitOutline
                 append (a cad vector2 with x shaft's low's x and y shaft's high's y) to pitOutline
-                ignore add bim plate typed (the item at 0 in pitTypes) on levelId around pitOutline at top (0.0 - pitDepth) to target
+                set pitPlate to add bim plate typed (the item at 0 in pitTypes) on levelId around pitOutline at top (0.0 - pitDepth) to target
                 free pitOutline
+                set pitPlateFound to the bim slab index of pitPlate in (@intrinsic("dereference", target))
+                if pitPlateFound's valid:
+                    set pitFoot to pitFoot - (the bim thickness of plate (the item at pitPlateFound's position in (target's slabs's values)) in (@intrinsic("dereference", target)))
+                set pitFound to true
+            set wallsUnder to false
+            loop wallCursor from 0 to the length of (target's walls's values):
+                set underWall to the item at wallCursor in (target's walls's values)
+                if (underWall's levelId = levelId) and ((underWall's baseOffset + underWall's height) <= 0.001):
+                    set wallMiddle to a cad vector2 with x ((underWall's start's x + underWall's finish's x) * 0.5) and y ((underWall's start's y + underWall's finish's y) * 0.5)
+                    if (the cad distance from wallMiddle to middle) < ((the cad distance from shaft's low to shaft's high) * 0.5) + 0.5:
+                        set wallsUnder to true
+            if pitFound and (wallsUnder = false):
+                add bim pit walls of shaft on levelId from pitFoot up to floorUnder in target
+            # Drawn dashed, with its diagonals, in the plan of the lowest
+            # landing: the floor's cut there is a pit, not a void.
+            if pitFound:
+                ignore set bim instance placed pit from shaft's low to shaft's high deep pitDepth in target
             free pitTypes
         # The shaft through the floors over the lowest landing.
         loop servedCursor from 1 to servedCount:
@@ -1555,6 +1637,59 @@ function place bim lift {a 64 bit integer:componentId} at {cad vector2:location}
                 if (floorPlate's levelId = servedLevel) and ((plateRole = bim floor planar role) and (bim plate floorPlate covers middle)):
                     ignore cut bim shaft from shaft's low to shaft's high through plate floorPlate's id in target
         return placed
+
+# The walls of a lift pit under `shaft` on storey `levelId`: each side's
+# wall of its type carried down, its face in line with the shaft's inside,
+# from `pitFoot` up to `pitTop` (heights over the storey: the pit floor's
+# underside and the landing floor's). The walls of the low and high x
+# sides run past the corners; those of the y sides end against them.
+function add bim pit walls of {bim lift shaft record:shaft} on {a 64 bit integer:levelId} from {a 64 bit floating-point number:pitFoot} up to {a 64 bit floating-point number:pitTop} in {a pointer to a bim model record:target}:
+    execute:
+        if (pitTop - pitFoot) < 0.05:
+            return nothing
+        set sideTypes to an empty list of a 64 bit integer
+        set sideThicknesses to an empty list of a 64 bit floating-point number
+        loop sideIndex from 0 to 4:
+            set sideType to the bim refused id
+            set sideThickness to 0.0
+            set sideFound to the bim wall index of (the item at sideIndex in (shaft's sideWalls's values)) in (@intrinsic("dereference", target))
+            if sideFound's valid:
+                set sideType to (the item at sideFound's position in (target's walls's values))'s typeId
+                set typeFound to the bim wall type index of sideType in (@intrinsic("dereference", target))
+                if typeFound's valid:
+                    set sideThickness to the bim thickness of (the item at typeFound's position in (target's wallTypes's values))
+            append sideType to sideTypes
+            append sideThickness to sideThicknesses
+        set lowX to shaft's low's x
+        set lowY to shaft's low's y
+        set highX to shaft's high's x
+        set highY to shaft's high's y
+        set reachLowY to lowY - (the item at 2 in sideThicknesses)
+        set reachHighY to highY + (the item at 3 in sideThicknesses)
+        set starts to an empty list of a cad vector2
+        set finishes to an empty list of a cad vector2
+        set lineX to lowX - ((the item at 0 in sideThicknesses) * 0.5)
+        append (a cad vector2 with x lineX and y reachLowY) to starts
+        append (a cad vector2 with x lineX and y reachHighY) to finishes
+        set lineX to highX + ((the item at 1 in sideThicknesses) * 0.5)
+        append (a cad vector2 with x lineX and y reachHighY) to starts
+        append (a cad vector2 with x lineX and y reachLowY) to finishes
+        set lineY to lowY - ((the item at 2 in sideThicknesses) * 0.5)
+        append (a cad vector2 with x highX and y lineY) to starts
+        append (a cad vector2 with x lowX and y lineY) to finishes
+        set lineY to highY + ((the item at 3 in sideThicknesses) * 0.5)
+        append (a cad vector2 with x lowX and y lineY) to starts
+        append (a cad vector2 with x highX and y lineY) to finishes
+        loop sideIndex from 0 to 4:
+            set sideType to the item at sideIndex in sideTypes
+            if (sideType != the bim refused id) and ((the item at sideIndex in sideThicknesses) > 0.0):
+                set pitWall to add bim wall typed sideType on levelId from (the item at sideIndex in starts) to (the item at sideIndex in finishes) to target
+                if pitWall != the bim refused id:
+                    ignore set bim wall pitWall base to pitFoot and height to (pitTop - pitFoot) in target
+        free sideTypes
+        free sideThicknesses
+        free starts
+        free finishes
 
 # An opening `low` to `high` (seen from above) cut in plate `plateId`,
 # kept inside its outline's extent by 5 mm, unless one of its openings
@@ -1623,6 +1758,31 @@ function the bim served storeys of lift {a 64 bit integer:instanceId} in {bim mo
             if (candidate's elevation >= (lowestElevation - 0.001)) and (candidate's elevation <= (topElevation + 0.001)):
                 append candidate's id to (servedList's values)
         return servedList
+
+# The storeys lift `instanceId` serves as the schedule names them: the
+# lowest and the top one and how many ("Ground floor to Roof (3 storeys)"),
+# or the one.
+function the bim served storeys text of lift {a 64 bit integer:instanceId} in {bim model record:modelValue}:
+    execute:
+        set servedList to the bim served storeys of lift instanceId in modelValue
+        set servedCount to the length of (servedList's values)
+        set lowName to the string form of ""
+        set highName to the string form of ""
+        set lowElevation to 1e300
+        set highElevation to 0.0 - 1e300
+        loop servedCursor from 0 to servedCount:
+            set servedFound to the bim level index of (the item at servedCursor in (servedList's values)) in modelValue
+            if servedFound's valid:
+                set servedLevel to the item at servedFound's position in (modelValue's levels's values)
+                if servedLevel's elevation < lowElevation:
+                    set lowElevation to servedLevel's elevation
+                    set lowName to servedLevel's name
+                if servedLevel's elevation > highElevation:
+                    set highElevation to servedLevel's elevation
+                    set highName to servedLevel's name
+        if servedCount < 2:
+            return lowName
+        return ((lowName + (the string form of " to ")) + highName) + ((the string form of " (") + ((the string form of servedCount) + (the string form of " storeys)")))
 
 # ---------------------------------------------------------------- ports
 
@@ -1803,6 +1963,37 @@ function the bim system names of element {a 64 bit integer:elementId} in {bim mo
             set words to words + systemValue's name
         return words
 
+# The first system of discipline `disciplineCode` element `elementId` is
+# a member of, or the refused id.
+function the bim system of discipline {integer:disciplineCode} holding {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        set systemIds to the bim systems of element elementId in modelValue
+        set chosen to the bim refused id
+        loop systemCursor from 0 to the length of (systemIds's values):
+            set candidateId to the item at systemCursor in (systemIds's values)
+            set candidate to the item at (the bim system index of candidateId in modelValue)'s position in (modelValue's systems's values)
+            if (chosen = the bim refused id) and (candidate's discipline = disciplineCode):
+                set chosen to candidateId
+        return chosen
+
+# The first system of discipline `disciplineCode` that an element meeting
+# an end or a port of element `elementId` (within a millimetre, of the same
+# role) is a member of, or the refused id: the system a run drawn on to
+# one already in a system belongs in.
+function the bim system of discipline {integer:disciplineCode} at the ends of {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        set portEnds to the bim connectors of modelValue
+        set chosen to the bim refused id
+        loop cursor from 0 to the length of (portEnds's values):
+            set own to the item at cursor in (portEnds's values)
+            if (own's elementId = elementId) and (chosen = the bim refused id):
+                loop otherCursor from 0 to the length of (portEnds's values):
+                    set other to the item at otherCursor in (portEnds's values)
+                    if ((other's elementId != elementId) and (other's role = own's role)) and ((the cad distance from other's spot to own's spot) <= 0.001):
+                        if chosen = the bim refused id:
+                            set chosen to the bim system of discipline disciplineCode holding other's elementId in modelValue
+        return chosen
+
 # Each equipment instance made a member of the system of every duct or
 # pipe that ends at one of its ports, keeping the systems it is in (an air
 # handler serves a supply and an extract system); a segment in no system
@@ -1975,3 +2166,89 @@ function cut bim tee into run {a 64 bit integer:mainId} at {cad vector3:spot} in
             ignore assign bim element rest to system mainSystem in target
         note bim change of mainId in target
         return rest
+
+# The first end of a run that meets another run of its role on its storey
+# inside that one's length (within a millimetre of its axis, 50 mm or more
+# from its ends) without a tee there: as a branch drawn on to a main before
+# branches cut their mains (`cut bim tee into run`) meets it. The main and
+# the spot; the refused id when there is none.
+class:
+    patterns:
+        [a|] bim untied branch record
+    members:
+        mainId as a 64 bit integer
+        spot as a cad vector3
+
+function the bim first untied branch in {bim model record:modelValue}:
+    execute:
+        loop branchCursor from 0 to the length of (modelValue's linears's values):
+            set branchRun to the item at branchCursor in (modelValue's linears's values)
+            set branchRole to (the bim type of linear branchRun in modelValue)'s role
+            if bim role branchRole connects:
+                set metMain to the bim main met at branchRun's start by branchRun's id from branchRun's start to branchRun's finish of role branchRole on branchRun's levelId in modelValue
+                if metMain != the bim refused id:
+                    return @intrinsic("construct", a bim untied branch record, metMain, branchRun's start)
+                set metMain to the bim main met at branchRun's finish by branchRun's id from branchRun's start to branchRun's finish of role branchRole on branchRun's levelId in modelValue
+                if metMain != the bim refused id:
+                    return @intrinsic("construct", a bim untied branch record, metMain, branchRun's finish)
+        return @intrinsic("construct", a bim untied branch record, the bim refused id, the cad zero vector3)
+
+# Whether a branch end at `endSpot` of a run `branchId` of role
+# `branchRole` on storey `levelId` meets a main inside its length (`the bim
+# first untied branchRun in`); the main, or the refused id.
+local function the bim main met at {cad vector3:endSpot} by {a 64 bit integer:branchId} from {cad vector3:branchStart} to {cad vector3:branchFinish} of role {integer:branchRole} on {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        loop mainCursor from 0 to the length of (modelValue's linears's values):
+            set candidateMain to the item at mainCursor in (modelValue's linears's values)
+            if ((candidateMain's id != branchId) and (candidateMain's levelId = levelId)) and ((the bim type of linear candidateMain in modelValue)'s role = branchRole):
+                set nearStart to (the cad distance from endSpot to candidateMain's start) < 0.05
+                set nearFinish to (the cad distance from endSpot to candidateMain's finish) < 0.05
+                if (nearStart or nearFinish) = false:
+                    if (the cad distance from endSpot to the segment from candidateMain's start to candidateMain's finish) <= 0.001:
+                        # A run in line with the main (one lying over
+                        # another) is no branch.
+                        set mainAxis to the cad difference of candidateMain's finish and candidateMain's start
+                        set branchAxis to the cad difference of branchFinish and branchStart
+                        set crossing to the cad length of (the cad cross of mainAxis and branchAxis)
+                        if crossing > (0.01 * ((the cad length of mainAxis) * (the cad length of branchAxis))):
+                            return candidateMain's id
+        return the bim refused id
+
+# How many tees `connect bim branches` would cut, counted by cutting them
+# in a copy of the model (two branches meeting a main at one spot take one
+# tee; a tee cut may leave another branch on a part of the main).
+function the bim untied branch count of {bim model record:modelValue}:
+    execute:
+        if (the bim first untied branch in modelValue)'s mainId = the bim refused id:
+            return 0
+        set trial to the bim snapshot of modelValue
+        set trial's journal to a cad topology list of a 64 bit integer
+        return connect bim branches in (the address of trial)
+
+# Every branch end that meets a main without a tee given one: the main cut
+# in two there (`cut bim tee into run`), so that the network has a tee and
+# a junction fitting. The number of tees cut.
+function connect bim branches in {a pointer to a bim model record:target}:
+    execute:
+        set made to 0
+        set searching to true
+        loop while searching:
+            set looseEnd to the bim first untied branch in (@intrinsic("dereference", target))
+            set searching to false
+            if looseEnd's mainId != the bim refused id:
+                if (cut bim tee into run looseEnd's mainId at looseEnd's spot in target) != the bim refused id:
+                    set made to made + 1
+                    set searching to made < 10000
+        return made
+
+# What the status line says of a model just opened whose branches meet
+# mains without tees: "" when none does.
+function the bim untied branch notice of {bim model record:modelValue}:
+    execute:
+        set untiedCount to the bim untied branch count of modelValue
+        if untiedCount = 0:
+            return the string form of ""
+        set noticeText to (the string form of "; ") + (the string form of untiedCount)
+        if untiedCount = 1:
+            return noticeText + (the string form of " branch meets a main without a tee: MEP > Connect branches")
+        return noticeText + (the string form of " branches meet a main without a tee: MEP > Connect branches")
