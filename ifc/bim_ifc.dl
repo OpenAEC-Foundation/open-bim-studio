@@ -14,6 +14,7 @@ import units/ifcwrite/below/architectural/spaces/bim_spaces.dl
 import units/ifcwrite/below/viewer/bim_mesh.dl
 import units/ifcwrite/below/viewer/bim_scene.dl
 import units/ifcwrite/below/bim/bim_project_settings.dl
+import units/ifcwrite/below/elements/linear/bim_precast_joints.dl
 import localisation/bim_utf8.dl
 
 class:
@@ -623,6 +624,30 @@ local function write bim top constraint of {bim wall record:wallValue} for {inte
         free definedList
 
 # The complete IFC4 file text of `modelValue`.
+# The storey joint `jointValue` is written on: that of the member it
+# carries (a beam, or a hollow-core floor), else of its support.
+local function the bim ifc joint level of {bim precast joint record:jointValue} in {bim model record:modelValue}:
+    execute:
+        set beamFound to the bim linear index of jointValue's beamId in modelValue
+        if beamFound's valid:
+            return (the item at beamFound's position in (modelValue's linears's values))'s levelId
+        set floorFound to the bim curtain index of jointValue's beamId in modelValue
+        if floorFound's valid:
+            return (the item at floorFound's position in (modelValue's curtains's values))'s levelId
+        set supportFound to the bim linear index of jointValue's supportId in modelValue
+        if supportFound's valid:
+            return (the item at supportFound's position in (modelValue's linears's values))'s levelId
+        return the bim refused id
+
+# The entity element `ownerId` was written as (the first among `owners`,
+# with its number in `numbers`), 0 when none.
+local function the bim ifc entity of {a 64 bit integer:ownerId} among {a pointer to a list:owners} numbered {a pointer to a list:numbers}:
+    execute:
+        loop ownerCursor from 0 to the length of owners:
+            if (the item at ownerCursor in owners) = ownerId:
+                return the item at ownerCursor in numbers
+        return 0
+
 function the bim ifc text of {bim model record:modelValue}:
     execute:
         return the bim ifc text of modelValue using schema43 false
@@ -1179,6 +1204,59 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 append (the bim ifc element (the string form of "IfcRampFlight") named (the string form of "Flight") for (rampValue's id * (100000 as a 64 bit integer)) as kind 32 at flightLocal shaped flightShape with w) to flightNumbers
                 relate bim (the string form of "IFCRELAGGREGATES") named 42 from rampAssembly to flightNumbers first true in w
                 free flightNumbers
+        # Precast joints (`bim_precast_joints.dl`): a dowel as an
+        # IfcMechanicalFastener (DOWEL, with its diameter and length), a
+        # bearing pad and a grouted joint as an IfcDiscreteAccessory
+        # (USERDEFINED, ObjectType BearingPad or GroutedJoint), each on the
+        # storey of the member it carries. The joints between one member and
+        # one support realise an IfcRelConnectsWithRealizingElements between
+        # the two (the support relating, the member related). A corbel is no
+        # joint: it stays part of its column's body.
+        set jointNumbers to an empty list of an integer
+        loop jointCursor from 0 to the length of (modelValue's precastJoints's values):
+            set jointValue to the item at jointCursor in (modelValue's precastJoints's values)
+            set jointLevelFound to the bim level index of (the bim ifc joint level of jointValue in modelValue) in modelValue
+            set jointNumber to 0
+            if jointLevelFound's valid:
+                set elevation to (the item at jointLevelFound's position in (modelValue's levels's values))'s elevation
+                set jointShape to the bim ifc tessellation of (the bim precast joint shape of jointValue) in context bodyContext with w
+                set jointLocal to the bim ifc placement at height (0.0 - elevation) relative to (the item at jointLevelFound's position in storeyPlacements) in w
+                set jointName to ((the bim precast joint name of jointValue's kind) + (the string form of " ")) + (the bim precast joint size of jointValue)
+                if jointValue's kind = bim dowel joint:
+                    set fastenerBody to ((the string form of "IFCMECHANICALFASTENER(") + (the bim global id for kind 47 of jointValue's id)) + ((the string form of ",$,") + (the bim label text of jointName))
+                    set fastenerBody to (fastenerBody + (the string form of ",$,$,")) + ((the bim reference text of jointLocal) + ((the string form of ",") + (the bim reference text of jointShape)))
+                    set fastenerBody to ((fastenerBody + (the string form of ",$,")) + (the bim real text of jointValue's width)) + (((the string form of ",") + (the bim real text of jointValue's height)) + (the string form of ",.DOWEL.)"))
+                    set jointNumber to write bim entity fastenerBody to w
+                else:
+                    set accessoryObject to the bim label text of (the string form of "GroutedJoint")
+                    if jointValue's kind = bim bearing pad joint:
+                        set accessoryObject to the bim label text of (the string form of "BearingPad")
+                    set jointNumber to the bim ifc element (the string form of "IfcDiscreteAccessory") named jointName for jointValue's id as kind 46 at jointLocal shaped jointShape typed (the string form of ".USERDEFINED.") described accessoryObject with w
+                append jointNumber to containedNumbers
+                append jointValue's id to containedOwners
+                append jointLevelFound's position to containedStoreys
+            append jointNumber to jointNumbers
+        loop jointCursor from 0 to the length of (modelValue's precastJoints's values):
+            set jointValue to the item at jointCursor in (modelValue's precastJoints's values)
+            # Once for each pair of member and support, at its first joint.
+            set firstOfPair to (the item at jointCursor in jointNumbers) > 0
+            loop earlierCursor from 0 to jointCursor:
+                set earlier to the item at earlierCursor in (modelValue's precastJoints's values)
+                if ((earlier's beamId = jointValue's beamId) and (earlier's supportId = jointValue's supportId)) and ((the item at earlierCursor in jointNumbers) > 0):
+                    set firstOfPair to false
+            set relatingNumber to the bim ifc entity of jointValue's supportId among containedOwners numbered containedNumbers
+            set relatedNumber to the bim ifc entity of jointValue's beamId among containedOwners numbered containedNumbers
+            if (firstOfPair and (relatingNumber > 0)) and (relatedNumber > 0):
+                set realizing to an empty list of an integer
+                loop pairCursor from jointCursor to the length of (modelValue's precastJoints's values):
+                    set paired to the item at pairCursor in (modelValue's precastJoints's values)
+                    if ((paired's beamId = jointValue's beamId) and (paired's supportId = jointValue's supportId)) and ((the item at pairCursor in jointNumbers) > 0):
+                        append (the item at pairCursor in jointNumbers) to realizing
+                set connectionBody to ((the string form of "IFCRELCONNECTSWITHREALIZINGELEMENTS(") + (the bim global id for kind 48 of jointValue's id)) + (the string form of ",$,'Bearing',$,$,")
+                set connectionBody to ((connectionBody + (the bim reference text of relatingNumber)) + (the string form of ",")) + ((the bim reference text of relatedNumber) + (the string form of ","))
+                ignore write bim entity ((connectionBody + (the bim ifc list of realizing)) + (the string form of ",'Bearing')")) to w
+                free realizing
+        free jointNumbers
         loop storeyCursor from 0 to the length of storeyNumbers:
             set storeyContents to an empty list of an integer
             loop cursor from 0 to the length of containedNumbers:

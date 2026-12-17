@@ -1,0 +1,436 @@
+# SPDX-License-Identifier: MPL-2.0
+# Bearings on members (`bim precast joint record`, records.dl): where the
+# end of a beam rests on the top or the ledge of another beam (a beam on an
+# inverted T or L ledger beam, a secondary beam on a main one) and where the
+# planks of a hollow-core floor rest on a ledger beam's ledges or a beam's
+# top. `bim_precast_joints.dl` finds the bearings on corbels; this file
+# finds the others from the supporting beam's own profile (`the bim rings
+# of linear type`), so a ledge is where the profile has a level top under
+# the end, whatever its shape or the way it is turned.
+#
+# At each such bearing: a bearing pad on the support's top under the end
+# (as thick as the gap between them, else `the bim bearing pad thickness`),
+# set back `the bim bearing pad setback` from the bearing's edges; for a
+# beam a dowel through it (`add bim precast dowel of`); and, where the end
+# stands clear of the support's web, the grouted joint between them. A
+# hollow-core floor's planks get a pad and the grouted end joint each; the
+# joints between neighbouring planks are the floor's own (its system's
+# grout joints).
+import lib/string.dl
+import units/connections/below/bim/bim_model.dl
+import units/connections/below/elements/linear/bim_precast_joints.dl
+import units/connections/below/architectural/stairs/bim_stair.dl
+import units/connections/below/pattern/common/bim_system_identity.dl
+import elements/linear/bim_profiles.dl
+
+# A level support's axis in model coordinates: its start lifted by its
+# storey (`first`), its level direction (`along`), the level direction
+# square to it (`across`, up crossed with along), its length and the
+# directions its profile's width and depth lie along, as the linear shape
+# lays them (`the bim frame of linear`).
+class:
+    patterns:
+        [a|] bim support frame record
+    members:
+        valid as a boolean
+        first as a cad vector3
+        along as a cad vector3
+        across as a cad vector3
+        length as a 64 bit floating-point number
+        widthAxis as a cad vector3
+        depthAxis as a cad vector3
+
+# An end that may rest on a support: the middle of its underside at the
+# end (`spot`, model coordinates), the level direction into the member
+# (`inward`), its width across that direction, its depth and the member's
+# length (`span`).
+class:
+    patterns:
+        [a|] bim bearing end record
+    members:
+        spot as a cad vector3
+        inward as a cad vector3
+        width as a 64 bit floating-point number
+        depth as a 64 bit floating-point number
+        span as a 64 bit floating-point number
+
+# The storey's elevation of `levelId`, 0 when there is none.
+local function the bim bearing lift of {a 64 bit integer:levelId} in {bim model record:modelValue}:
+    execute:
+        set levelFound to the bim level index of levelId in modelValue
+        if levelFound's valid:
+            return (the item at levelFound's position in (modelValue's levels's values))'s elevation
+        return 0.0
+
+# The frame of linear `supportValue`, valid when its axis is level.
+function the bim support frame of {bim linear record:supportValue} in {bim model record:modelValue}:
+    execute:
+        set zero to a cad vector3 with x 0.0, y 0.0 and z 0.0
+        set storeyLift to the bim bearing lift of supportValue's levelId in modelValue
+        set first to a cad vector3 with x supportValue's start's x, y supportValue's start's y and z (supportValue's start's z + storeyLift)
+        set axisVector to the cad difference of supportValue's finish and supportValue's start
+        set axisLength to the cad length of axisVector
+        if axisLength < 0.01:
+            return @intrinsic("construct", a bim support frame record, false, zero, zero, zero, 0.0, zero, zero)
+        if (the absolute value of axisVector's z) > (axisLength * 0.01):
+            return @intrinsic("construct", a bim support frame record, false, zero, zero, zero, 0.0, zero, zero)
+        set along to axisVector scaled by (1.0 / axisLength)
+        set upward to a cad vector3 with x 0.0, y 0.0 and z 1.0
+        set square to the cad difference of upward and (along scaled by along's z)
+        set upward to square scaled by (1.0 / (the cad length of square))
+        set across to the cad cross of upward and along
+        set c to the cosine of supportValue's angle
+        set sn to the sine of supportValue's angle
+        set widthAxis to the cad sum of (across scaled by c) and (upward scaled by sn)
+        set depthAxis to the cad difference of (upward scaled by c) and (across scaled by sn)
+        set levelAcross to a cad vector3 with x across's x, y across's y and z 0.0
+        set levelAcross to levelAcross scaled by (1.0 / (the cad length of levelAcross))
+        set levelAlong to a cad vector3 with x along's x, y along's y and z 0.0
+        set levelAlong to levelAlong scaled by (1.0 / (the cad length of levelAlong))
+        return @intrinsic("construct", a bim support frame record, true, first, levelAlong, levelAcross, axisLength, widthAxis, depthAxis)
+
+# Whether `spot` (x across, y up) lies inside polygon `ring`.
+local function bim bearing spot {cad vector2:probe} lies in {a pointer to a list:ring}:
+    execute:
+        set inside to false
+        set count to the length of ring
+        loop cursor from 0 to count:
+            set here to the item at cursor in ring
+            set next to the item at (the remainder of (cursor + 1) divided by count) in ring
+            if (here's y > probe's y) != (next's y > probe's y):
+                set crossing to here's x + (((probe's y - here's y) / (next's y - here's y)) * (next's x - here's x))
+                if probe's x < crossing:
+                    set inside to (inside = false)
+        return inside
+
+# The section of support `supportValue`'s profile as seen along its axis:
+# each corner across (metres along the frame's `across` from its axis) and
+# up (its height in the model).
+local function the bim support section of {bim linear record:supportValue} framed {bim support frame record:supportFrame} in {bim model record:modelValue}:
+    execute:
+        set outline to an empty list of a cad vector2
+        set supportType to the bim type of linear supportValue in modelValue
+        set profileRings to the bim rings of linear type supportType in modelValue at 8 round corners
+        if (the length of profileRings) > 0:
+            set outer to the item at 0 in profileRings
+            loop cornerCursor from 0 to the length of outer:
+                set flat to the item at cornerCursor in outer
+                set offset to the cad sum of (supportFrame's widthAxis scaled by flat's x) and (supportFrame's depthAxis scaled by flat's y)
+                append (a cad vector2 with x (the cad dot of offset and supportFrame's across) and y (supportFrame's first's z + offset's z)) to outline
+        loop ringCursor from 0 to the length of profileRings:
+            set ring to the item at ringCursor in profileRings
+            free ring
+        free profileRings
+        return outline
+
+# What an end finds on a support: whether it rests there, the bearing's
+# middle on the support's top (`middle`, model coordinates), its reach
+# along the end's direction (`reach`) and across it (`breadth`), the gap
+# under the end (`gap`), the level direction from the support's axis
+# toward the end's member (`outward`), and the clear distance from the end
+# to the support's face behind it (`clearance`, negative when there is
+# none to fill), with the middle of that joint (`jointMiddle`).
+class:
+    patterns:
+        [a|] bim ledge bearing record
+    members:
+        found as a boolean
+        middle as a cad vector3
+        reach as a 64 bit floating-point number
+        breadth as a 64 bit floating-point number
+        gap as a 64 bit floating-point number
+        outward as a cad vector3
+        clearance as a 64 bit floating-point number
+        jointMiddle as a cad vector3
+
+local function no bim ledge bearing:
+    execute:
+        set zero to a cad vector3 with x 0.0, y 0.0 and z 0.0
+        return @intrinsic("construct", a bim ledge bearing record, false, zero, 0.0, 0.0, 0.0, zero, -1.0, zero)
+
+# How the end `endValue` rests on support `supportValue`: on a level edge
+# of the support's outline under it, at most 50 mm below its underside (a
+# pad or a mortar bed fills the gap) and at most 5 mm above, the end
+# crossing the support within 45 degrees of square and its width reaching
+# along the support at least 50 mm.
+function the bim ledge bearing of {bim bearing end record:endValue} on {bim linear record:supportValue} in {bim model record:modelValue}:
+    execute:
+        set supportFrame to the bim support frame of supportValue in modelValue
+        if supportFrame's valid = false:
+            return no bim ledge bearing
+        set slant to the cad dot of endValue's inward and supportFrame's across
+        if (the absolute value of slant) < 0.7071:
+            return no bim ledge bearing
+        set sense to 1.0
+        if slant < 0.0:
+            set sense to -1.0
+        set relative to the cad difference of endValue's spot and supportFrame's first
+        set station to the cad dot of relative and supportFrame's along
+        set lateral to the cad dot of relative and supportFrame's across
+        # Along the support: the end's width, clipped to the support.
+        set halfReach to endValue's width * 0.5
+        set fromStation to the maximum of (station - halfReach) and 0.0
+        set toStation to the minimum of (station + halfReach) and supportFrame's length
+        if (toStation - fromStation) < 0.05:
+            return no bim ledge bearing
+        set underside to endValue's spot's z
+        set outline to the bim support section of supportValue framed supportFrame in modelValue
+        set count to the length of outline
+        if count < 3:
+            free outline
+            return no bim ledge bearing
+        # The longest level top edge under the end.
+        set bestLength to 0.0
+        set bestLow to 0.0
+        set bestHigh to 0.0
+        set bestTop to 0.0
+        loop cornerCursor from 0 to count:
+            set here to the item at cornerCursor in outline
+            set next to the item at (the remainder of (cornerCursor + 1) divided by count) in outline
+            set rise to the absolute value of (next's y - here's y)
+            set edgeTop to (here's y + next's y) * 0.5
+            set fits to (rise < 0.0001) and ((edgeTop <= (underside + 0.005)) and (edgeTop >= (underside - 0.05)))
+            if fits:
+                set edgeLow to the minimum of here's x and next's x
+                set edgeHigh to the maximum of here's x and next's x
+                # The end covers the side of `lateral` its member lies on,
+                # as far as half its length and at most a metre: a bearing
+                # lies at the end.
+                set endReach to (the minimum of (endValue's span * 0.5) and 1.0) * (the absolute value of slant)
+                if sense > 0.0:
+                    set edgeLow to the maximum of edgeLow and lateral
+                    set edgeHigh to the minimum of edgeHigh and (lateral + endReach)
+                else:
+                    set edgeHigh to the minimum of edgeHigh and lateral
+                    set edgeLow to the maximum of edgeLow and (lateral - endReach)
+                set edgeMiddle to (edgeLow + edgeHigh) * 0.5
+                set below to a cad vector2 with x edgeMiddle and y (edgeTop - 0.0005)
+                if ((edgeHigh - edgeLow) > bestLength) and (bim bearing spot below lies in outline):
+                    set bestLength to edgeHigh - edgeLow
+                    set bestLow to edgeLow
+                    set bestHigh to edgeHigh
+                    set bestTop to edgeTop
+        if bestLength < 0.03:
+            free outline
+            return no bim ledge bearing
+        # The support's face behind the end: the nearest upright edge on the
+        # other side of the end from its member, beside the end's depth.
+        set clearance to -1.0
+        set faceLateral to lateral
+        loop cornerCursor from 0 to count:
+            set here to the item at cornerCursor in outline
+            set next to the item at (the remainder of (cornerCursor + 1) divided by count) in outline
+            set drift to the absolute value of (next's x - here's x)
+            set edgeBottom to the minimum of here's y and next's y
+            set edgeTopHeight to the maximum of here's y and next's y
+            if (drift < 0.0001) and ((edgeBottom < ((underside + endValue's depth) - 0.01)) and (edgeTopHeight > (underside + 0.01))):
+                set behind to (lateral - here's x) * sense
+                set solidSide to a cad vector2 with x (here's x - (sense * 0.0005)) and y ((the maximum of edgeBottom and underside) + 0.005)
+                if (behind >= 0.0) and (bim bearing spot solidSide lies in outline):
+                    if (clearance < 0.0) or (behind < clearance):
+                        set clearance to behind
+                        set faceLateral to here's x
+        free outline
+        set middleStation to (fromStation + toStation) * 0.5
+        set middleLateral to (bestLow + bestHigh) * 0.5
+        set onAxis to the cad sum of supportFrame's first and (the cad sum of (supportFrame's along scaled by middleStation) and (supportFrame's across scaled by middleLateral))
+        set middle to a cad vector3 with x onAxis's x, y onAxis's y and z bestTop
+        set jointAxis to the cad sum of supportFrame's first and (the cad sum of (supportFrame's along scaled by middleStation) and (supportFrame's across scaled by ((lateral + faceLateral) * 0.5)))
+        set jointMiddle to a cad vector3 with x jointAxis's x, y jointAxis's y and z (underside + (endValue's depth * 0.5))
+        set reachLength to bestLength / (the absolute value of slant)
+        return @intrinsic("construct", a bim ledge bearing record, true, middle, reachLength, toStation - fromStation, underside - bestTop, supportFrame's across scaled by sense, clearance, jointMiddle)
+
+# The pad, for a beam the dowel, and the grouted joint where `endValue` of
+# `bearerId` rests on `supportId` as `bearing` found; the joints made.
+local function add bim ledge joints of {a 64 bit integer:bearerId} at {bim bearing end record:endValue} on {a 64 bit integer:supportId} as {bim ledge bearing record:rest} doweled {boolean:withDowel} to {a pointer to a bim model record:target}:
+    execute:
+        set made to 0
+        set padThickness to the bim bearing pad thickness
+        if rest's gap >= 0.003:
+            set padThickness to rest's gap
+        set padLength to rest's reach - (2.0 * (the bim bearing pad setback))
+        set padWidth to (the minimum of endValue's width and rest's breadth) - (2.0 * (the bim bearing pad setback))
+        if (padLength > 0.01) and (padWidth > 0.01):
+            set padCentre to a cad vector3 with x rest's middle's x, y rest's middle's y and z (rest's middle's z + (padThickness * 0.5))
+            ignore add bim precast joint (@intrinsic("construct", a bim precast joint record, the bim refused id, bim bearing pad joint, bearerId, supportId, padCentre, rest's outward, padLength, padWidth, padThickness)) to target
+            set made to made + 1
+        if withDowel:
+            ignore add bim precast dowel of bearerId on supportId at rest's middle along rest's outward to target
+            set made to made + 1
+        # The joint between the end and the support's face behind it.
+        if (rest's clearance > 0.005) and (rest's clearance < 0.15):
+            set groutWidth to the minimum of endValue's width and rest's breadth
+            ignore add bim precast joint (@intrinsic("construct", a bim precast joint record, the bim refused id, bim grouted joint, bearerId, supportId, rest's jointMiddle, rest's outward, rest's clearance, groutWidth, endValue's depth)) to target
+            set made to made + 1
+        return made
+
+# The support of end `endValue` among the model's level beams but
+# `bearerId`, and how it rests there; the support's id in `supportFound`
+# (the bim refused id for none).
+local function the bim ledge bearing of {bim bearing end record:endValue} apart from {a 64 bit integer:bearerId} found into {a pointer to a list:supportFound} in {bim model record:modelValue}:
+    execute:
+        loop supportCursor from 0 to the length of (modelValue's linears's values):
+            set supportValue to the item at supportCursor in (modelValue's linears's values)
+            if supportValue's id != bearerId:
+                if (the bim type of linear supportValue in modelValue)'s role = bim beam role:
+                    set restFound to the bim ledge bearing of endValue on supportValue in modelValue
+                    if restFound's found:
+                        append supportValue's id to supportFound
+                        return restFound
+        return no bim ledge bearing
+
+# Whether beam `beamId` has a joint within half a metre of `spot` (across
+# the plan): an end already bearing on a corbel.
+local function bim beam {a 64 bit integer:beamId} has a joint near {cad vector3:spot} in {bim model record:modelValue}:
+    execute:
+        loop jointCursor from 0 to the length of (modelValue's precastJoints's values):
+            set jointValue to the item at jointCursor in (modelValue's precastJoints's values)
+            if jointValue's beamId = beamId:
+                set dx to jointValue's centre's x - spot's x
+                set dy to jointValue's centre's y - spot's y
+                if ((dx * dx) + (dy * dy)) < 0.25:
+                    return true
+        return false
+
+# The dowels of beam `beamId` as they stand.
+local function the bim earlier dowels of {a 64 bit integer:beamId} in {bim model record:modelValue}:
+    execute:
+        set standing to an empty list of a bim precast joint record
+        loop jointCursor from 0 to the length of (modelValue's precastJoints's values):
+            set jointValue to the item at jointCursor in (modelValue's precastJoints's values)
+            if (jointValue's kind = bim dowel joint) and (jointValue's beamId = beamId):
+                append jointValue to standing
+        return standing
+
+# A dowel of beam `beamId` placed anew at the default size where one of
+# `earlier` stood (within 80 mm across the plan) takes back that dowel's
+# diameter, length and height: the bar it was once taken over from is
+# gone, so placing the bearings again keeps the dowels as they were.
+local function restore bim dowels {a pointer to a list:earlier} of {a 64 bit integer:beamId} in {a pointer to a bim model record:target}:
+    execute:
+        loop jointCursor from 0 to the length of (target's precastJoints's values):
+            set jointValue to the item at jointCursor in (target's precastJoints's values)
+            set fresh to (the absolute value of (jointValue's width - (the bim dowel diameter))) < 1e-9
+            set fresh to fresh and ((the absolute value of (jointValue's height - (2.0 * (the bim dowel reach)))) < 1e-9)
+            if ((jointValue's kind = bim dowel joint) and (jointValue's beamId = beamId)) and fresh:
+                loop earlierCursor from 0 to the length of earlier:
+                    set before to the item at earlierCursor in earlier
+                    set dx to before's centre's x - jointValue's centre's x
+                    set dy to before's centre's y - jointValue's centre's y
+                    if ((dx * dx) + (dy * dy)) < 0.0064:
+                        set jointValue's length to before's length
+                        set jointValue's width to before's width
+                        set jointValue's height to before's height
+                        set jointValue's centre to a cad vector3 with x jointValue's centre's x, y jointValue's centre's y and z before's centre's z
+                replace item at index jointCursor in (target's precastJoints's values) with jointValue
+                note bim change of jointValue's id in target
+
+# The bearings of beam `beamId`: on corbels (`place bim precast bearings
+# of`), then each end that found none on the top or ledge of another beam.
+# The number of joints made.
+function place bim beam supports of {a 64 bit integer:beamId} in {a pointer to a bim model record:target}:
+    execute:
+        set earlierDowels to the bim earlier dowels of beamId in (@intrinsic("dereference", target))
+        set made to place bim beam ends of beamId in target
+        restore bim dowels earlierDowels of beamId in target
+        free earlierDowels
+        return made
+
+# The joints of beam `beamId` on corbels and on other beams (`place bim
+# beam supports of`, without keeping its dowels' sizes).
+local function place bim beam ends of {a 64 bit integer:beamId} in {a pointer to a bim model record:target}:
+    execute:
+        set made to place bim precast bearings of beamId in target
+        set beamFound to the bim linear index of beamId in (@intrinsic("dereference", target))
+        if beamFound's valid = false:
+            return made
+        set beamValue to the item at beamFound's position in (target's linears's values)
+        set beamType to the bim type of linear beamValue in (@intrinsic("dereference", target))
+        if beamType's role != bim beam role:
+            return made
+        set run to the cad difference of beamValue's finish and beamValue's start
+        set levelRun to a cad vector3 with x run's x, y run's y and z 0.0
+        if (the cad length of levelRun) < 0.01:
+            return made
+        set beamAlong to levelRun scaled by (1.0 / (the cad length of levelRun))
+        set storeyLift to the bim bearing lift of beamValue's levelId in (@intrinsic("dereference", target))
+        loop endCursor from 0 to 2:
+            set endSpot to beamValue's start
+            set inward to beamAlong
+            if endCursor = 1:
+                set endSpot to beamValue's finish
+                set inward to beamAlong scaled by -1.0
+            set underSpot to a cad vector3 with x endSpot's x, y endSpot's y and z ((endSpot's z + storeyLift) - (beamType's depth * 0.5))
+            if (bim beam beamId has a joint near underSpot in (@intrinsic("dereference", target))) = false:
+                set endValue to @intrinsic("construct", a bim bearing end record, underSpot, inward, beamType's width, beamType's depth, the cad length of levelRun)
+                set supportIds to an empty list of a 64 bit integer
+                set restFound to the bim ledge bearing of endValue apart from beamId found into supportIds in (@intrinsic("dereference", target))
+                if restFound's found:
+                    set made to made + (add bim ledge joints of beamId at endValue on (the item at 0 in supportIds) as restFound doweled true to target)
+                free supportIds
+        return made
+
+# The bearings of the planks of hollow-core floor `floorId`: each end of
+# each plank (the floor's panels) on a beam's top or ledge. The floor's
+# earlier joints are replaced. The number of joints made.
+function place bim plank bearings of {a 64 bit integer:floorId} in {a pointer to a bim model record:target}:
+    execute:
+        if (bim system floorId is a hollow core floor in (@intrinsic("dereference", target))) = false:
+            return 0
+        set floorFound to the bim curtain index of floorId in (@intrinsic("dereference", target))
+        if floorFound's valid = false:
+            return 0
+        ignore remove bim precast joints of beam floorId in target
+        set floorValue to the item at floorFound's position in (target's curtains's values)
+        set floorParts to the bim parts of curtain wall floorValue in (@intrinsic("dereference", target)) with glazing detail false
+        set made to 0
+        loop partCursor from 0 to the length of (floorParts's values):
+            set part to the item at partCursor in (floorParts's values)
+            if part's kind's role = bim generic linear role:
+                set storeyLift to the bim bearing lift of part's element's levelId in (@intrinsic("dereference", target))
+                set run to the cad difference of part's element's finish and part's element's start
+                set levelRun to a cad vector3 with x run's x, y run's y and z 0.0
+                if (the cad length of levelRun) > 0.1:
+                    set plankAlong to levelRun scaled by (1.0 / (the cad length of levelRun))
+                    loop endCursor from 0 to 2:
+                        set endSpot to part's element's start
+                        set inward to plankAlong
+                        if endCursor = 1:
+                            set endSpot to part's element's finish
+                            set inward to plankAlong scaled by -1.0
+                        set underSpot to a cad vector3 with x endSpot's x, y endSpot's y and z ((endSpot's z + storeyLift) - (part's kind's depth * 0.5))
+                        set endValue to @intrinsic("construct", a bim bearing end record, underSpot, inward, part's kind's width, part's kind's depth, the cad length of levelRun)
+                        set supportIds to an empty list of a 64 bit integer
+                        set restFound to the bim ledge bearing of endValue apart from floorId found into supportIds in (@intrinsic("dereference", target))
+                        if restFound's found:
+                            set made to made + (add bim ledge joints of floorId at endValue on (the item at 0 in supportIds) as restFound doweled false to target)
+                        free supportIds
+        return made
+
+# The bearings of element `elementId`: a beam's (`place bim beam supports
+# of`) or a hollow-core floor's planks' (`place bim plank bearings of`);
+# the number of joints made.
+function place bim precast supports of {a 64 bit integer:elementId} in {a pointer to a bim model record:target}:
+    execute:
+        if (the bim curtain index of elementId in (@intrinsic("dereference", target)))'s valid:
+            return place bim plank bearings of elementId in target
+        return place bim beam supports of elementId in target
+
+# The bearings of every beam and every hollow-core floor of `target`; the
+# number of joints made.
+function place bim precast supports in {a pointer to a bim model record:target}:
+    execute:
+        set elementIds to an empty list of a 64 bit integer
+        loop linearCursor from 0 to the length of (target's linears's values):
+            set linearValue to the item at linearCursor in (target's linears's values)
+            if (the bim type of linear linearValue in (@intrinsic("dereference", target)))'s role = bim beam role:
+                append linearValue's id to elementIds
+        loop systemCursor from 0 to the length of (target's curtains's values):
+            set systemValue to the item at systemCursor in (target's curtains's values)
+            if bim system systemValue's id is a hollow core floor in (@intrinsic("dereference", target)):
+                append systemValue's id to elementIds
+        set made to 0
+        loop elementCursor from 0 to the length of elementIds:
+            set made to made + (place bim precast supports of (the item at elementCursor in elementIds) in target)
+        free elementIds
+        return made
