@@ -14,7 +14,7 @@ five (§5b), after each unit was given its own trimmed view of the units
 below it. Every closure is at most 29,857 lines; `ui/shell/main.dl`'s is
 25,410. The program's own compile, which no cut of its imports touched, fell
 from 170 s to 9.6 s once the frame loop's state stood in one record (§7a).
-**Date:** 2026-11-30, updated 2026-12-01 and 2026-12-02 (three times)
+**Date:** 2026-11-30, updated 2026-12-01, 2026-12-02 (three times) and 2026-12-17
 **Builds on:** ADR-0008 (`docs/architecture/decisions/0008-compile-units-with-c-abi-seams.md`),
 `docs/superpowers/specs/2026-10-27-restructuring-design.md` §5, §6 and §11,
 `docs/notes/build-times.md`, `docs/notes/layering.md`.
@@ -464,6 +464,61 @@ Faults the cuts found:
 - **The check became slow**, 63 s, because writing the below files compiled
   a regular expression per pattern per call (716,000 times); with the
   matchers kept it takes 12 s.
+
+## 5c. Headroom for the model and the panels (measured, 2026-12-17, on `9433472c`)
+
+**The problem.** The ceiling held, but with no room: the model unit's
+closure was 29,951 lines and the panels unit's 29,997, so any feature that
+touched either broke it. Each gave up a cohesive group of whole files to a
+new unit; no file changed except in its import lines (written by
+`unit_seam.py imports`).
+
+- **connections**, directly above model: the model code that builds
+  element geometry with the kernel and that no model file imports
+  (`elements/connection`'s connection, component, detail and geometry files,
+  `structural/steel`'s steel connections, base plates, plate meshes and
+  swept perforations, `elements/linear/bim_profiles.dl`,
+  `elements/object/bim_component.dl` and `mep/common/bim_network.dl`;
+  14 files, 3,636 lines, 98 seam patterns). It takes the kernel imports of
+  those files with it. The records they use stay in the model unit, so every
+  unit above calls them downward. `the connection of … using …`, which only
+  the moved files called before, is now on the model's seam and needed its
+  `list:` element type.
+- **windows**, directly above panels: the Drawing Rules window with its
+  filters, the CAD export, the IFCX panel, the screens round the
+  application's files and the keyboard shortcuts page (5 files, 4,294
+  lines, 106 seam patterns). No file left in panels imports them; they call
+  the widgets of `bim_ui.dl` through `units/windows/below/`.
+
+| unit | closure before | after |
+|---|---|---|
+| model | 29,951 | 25,373 |
+| connections (new) | — | 14,022 |
+| panels | 29,997 | 24,227 |
+| windows (new) | — | 21,968 |
+| `ui/shell/main.dl` | 27,082 | 27,101 |
+
+| run (empty `build/units`, kernel built) | before | after |
+|---|---|---|
+| `build.sh dev` | 3:45 (225 s CPU), 1.18 GB | 3:55 (228 s CPU), 1.16 GB |
+| full test set, three at a time | not run | 16:03 (555 of 555 pass), 0.94 GB |
+
+Two more libraries cost no measurable build time: each compiles a smaller
+closure, and the program's own compile is unchanged.
+
+**A fault the cut found.** A unit whose seam did not change kept its
+facades and records as written, and they import the facades of the units
+that held its files' imports at the time: after the move, nine units'
+facades (scene, views, tools, editbase, editmiddle, editcore, properties,
+plan, shell) still imported
+`units/model/facade/…` files that no longer exist, so the tests reaching them failed to
+compile while the application (which imports below files only) built.
+`unit_seam.py check` now writes every unit's facades and records again
+after its passes (no probe compile; about a second for all units) and
+reports a unit whose files changed.
+
+The other units' closures moved by at most 650 lines (their below files
+were written again); the largest is now scene at 29,049.
 
 ## 6. The kernel
 
