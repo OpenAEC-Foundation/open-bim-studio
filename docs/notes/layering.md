@@ -100,3 +100,9 @@ panel's drawing functions, moved whole into three new files, with the
 projection and the filter strokes) to plandraw, directly below it; the shell
 the frame's parts, the element drawings and the view projection to frame,
 directly below it.
+Later on 2026-12-18 the program gave up most of its frame loop to a new
+unit, studio, directly above shell and below the program: the frame state
+record and the loop's handler groups as functions taking it by pointer
+(`ui/shell/bim_shell_state.dl` and `ui/shell/bim_frame_*.dl`). The program
+calls them through `units/app/below/`, as it calls every unit; the start,
+which calls the program's own generated files, stays in `main.dl`.
