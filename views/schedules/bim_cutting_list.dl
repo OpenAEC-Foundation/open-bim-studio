@@ -15,11 +15,12 @@
 # Sheets are listed by material, thickness and panel size (the stock
 # sheet its system is laid in: its bay width by its row height, at most its
 # height), with their area together as cut round the openings (net of
-# them) and how many stock sheets that takes. Insulation and foils are no
-# sheet material and are left out.
+# them) and how many stock sheets that takes. Insulation, foils and the
+# steel connectors are no sheet material and are left out.
 import units/views/below/bim/bim_model.dl
 import units/views/below/architectural/stairs/bim_stair.dl
 import units/views/below/pattern/common/bim_system_identity.dl
+import units/views/below/architectural/stairs/bim_timber_connectors.dl
 import lib/string.dl
 
 class:
@@ -33,6 +34,40 @@ class:
         cut as a string
         length as a 64 bit floating-point number
         volume as a 64 bit floating-point number
+        # Where it comes from: the building system and the index of the
+        # part among its parts (`the bim parts of curtain wall`), or a
+        # linear element and -1.
+        sourceId as a 64 bit integer
+        partIndex as an integer
+
+# One mark of the cutting list: the pieces of one kind, section, grade, end
+# cuts and length to the millimetre (`lengthMillimetres`), `length` one
+# piece's, how many and their volume together, and the mark itself (its
+# prefix and number, "S3").
+class:
+    patterns:
+        [a|] bim cutting mark record
+    members:
+        mark as a string
+        prefix as a string
+        kind as a string
+        section as a string
+        grade as a string
+        cut as a string
+        lengthMillimetres as a 64 bit integer
+        length as a 64 bit floating-point number
+        count as an integer
+        volume as a 64 bit floating-point number
+
+# The cutting list of a model worked out once: its marks in their order,
+# its pieces and, at the same index, the index of each piece's mark.
+class:
+    patterns:
+        [a|] bim cutting table record
+    members:
+        marks as the type of (a cad topology list of a bim cutting mark record)
+        pieces as the type of (a cad topology list of a bim timber piece record)
+        pieceMarks as the type of (a cad topology list of an integer)
 
 class:
     patterns:
@@ -65,7 +100,7 @@ function the bim cutting prefix of {a string:kindName}:
 local function bim material {a string:materialName} is no sheet:
     execute:
         set lowered to the lowercase form of materialName
-        return (((lowered contains "wool") or (lowered contains "insulation")) or ((lowered contains "isolat") or (lowered contains "foil"))) or (((lowered contains "folie") or (lowered contains "glass")) or (lowered contains "wol"))
+        return ((((lowered contains "wool") or (lowered contains "insulation")) or ((lowered contains "isolat") or (lowered contains "foil"))) or (((lowered contains "folie") or (lowered contains "glass")) or (lowered contains "wol"))) or (lowered contains "steel")
 
 # Whether `materialName` is timber (or a timber product).
 function bim material {a string:materialName} is timber:
@@ -117,7 +152,7 @@ function the bim timber pieces of {bim model record:modelValue}:
                         set kindName to the bim cutting kind of part's kind's name in system curtainValue's id in modelValue
                         set pieceLength to the cad distance from part's element's start to part's element's finish
                         set sectionText to (the bim cutting millimetres of (the minimum of part's kind's width and part's kind's depth)) + ((the string form of "x") + (the bim cutting millimetres of (the maximum of part's kind's width and part's kind's depth)))
-                        append (@intrinsic("construct", a bim timber piece record, kindName, the bim cutting prefix of kindName, sectionText, gradeName, the bim end cuts from part's element's start to part's element's finish, pieceLength, (part's kind's width * part's kind's depth) * pieceLength)) to (pieceList's values)
+                        append (@intrinsic("construct", a bim timber piece record, kindName, the bim cutting prefix of kindName, sectionText, gradeName, the bim end cuts from part's element's start to part's element's finish, pieceLength, (part's kind's width * part's kind's depth) * pieceLength, curtainValue's id, partCursor)) to (pieceList's values)
         loop cursor from 0 to the length of (modelValue's linears's values):
             set linearValue to the item at cursor in (modelValue's linears's values)
             set linearType to the bim type of linear linearValue in modelValue
@@ -127,7 +162,7 @@ function the bim timber pieces of {bim model record:modelValue}:
                     set kindName to the string form of "Column"
                 set pieceLength to the cad distance from linearValue's start to linearValue's finish
                 set sectionText to (the bim cutting millimetres of (the minimum of linearType's width and linearType's depth)) + ((the string form of "x") + (the bim cutting millimetres of (the maximum of linearType's width and linearType's depth)))
-                append (@intrinsic("construct", a bim timber piece record, kindName, the bim cutting prefix of kindName, sectionText, the bim name of timber grade 0, the bim end cuts from linearValue's start to linearValue's finish, pieceLength, (linearType's width * linearType's depth) * pieceLength)) to (pieceList's values)
+                append (@intrinsic("construct", a bim timber piece record, kindName, the bim cutting prefix of kindName, sectionText, the bim name of timber grade 0, the bim end cuts from linearValue's start to linearValue's finish, pieceLength, (linearType's width * linearType's depth) * pieceLength, linearValue's id, -1)) to (pieceList's values)
         return pieceList
 
 # The boards and CLT panels of the timber framing of `modelValue`.
@@ -150,3 +185,151 @@ function the bim timber sheets of {bim model record:modelValue}:
                         set pieceLength to the cad distance from part's element's start to part's element's finish
                         append (@intrinsic("construct", a bim timber sheet record, part's kind's material, part's kind's depth, sizeText, pieceLength * part's kind's width, longSide * shortSide)) to (sheetList's values)
         return sheetList
+
+# Whether mark prefix `first` comes before `second`: byte by byte, a
+# shorter one first ("B" before "BT" before "CR").
+local function bim cutting prefix {a string:first} sorts before {a string:second}:
+    execute:
+        set shared to the minimum of (the length of first) and (the length of second)
+        loop cursor from 0 to shared:
+            set firstByte to ((the character at cursor in first) as an integer) bitwise and 255
+            set secondByte to ((the character at cursor in second) as an integer) bitwise and 255
+            if firstByte != secondByte:
+                return firstByte < secondByte
+        return (the length of first) < (the length of second)
+
+# Whether mark `first` is listed before mark `second` (first made at
+# `firstSeen`, the other at `secondSeen`): by prefix, then the longest
+# first, then the one met first.
+local function bim cutting mark {bim cutting mark record:first} seen {integer:firstSeen} goes before {bim cutting mark record:second} seen {integer:secondSeen}:
+    execute:
+        if first's prefix != second's prefix:
+            return bim cutting prefix first's prefix sorts before second's prefix
+        if first's lengthMillimetres != second's lengthMillimetres:
+            return first's lengthMillimetres > second's lengthMillimetres
+        return firstSeen < secondSeen
+
+# The cutting list of `modelValue` (see the head of this file): its timber
+# pieces grouped into marks, numbered per prefix in the order they are
+# listed (the longest first), and the mark of every piece.
+function the bim cutting table of {bim model record:modelValue}:
+    execute:
+        set pieceTable to the bim timber pieces of modelValue
+        set found to a cad topology list of a bim cutting mark record
+        set keys to an empty list of a string
+        set rowOfPiece to an empty list of an integer
+        loop pieceCursor from 0 to the length of (pieceTable's values):
+            set pieceValue to the item at pieceCursor in (pieceTable's values)
+            set lengthMillimetres to (the rounded value of (pieceValue's length * 1000.0)) as a 64 bit integer
+            set pieceKey to (((pieceValue's kind + (the string form of "|")) + (pieceValue's section + (the string form of "|"))) + ((pieceValue's grade + (the string form of "|")) + (pieceValue's cut + (the string form of "|")))) + (the string form of lengthMillimetres)
+            set rowIndex to -1
+            set keyCount to the length of keys
+            loop keyCursor from 0 to keyCount:
+                if rowIndex < 0:
+                    if (the item at keyCursor in keys) = pieceKey:
+                        set rowIndex to keyCursor
+            if rowIndex < 0:
+                append pieceKey to keys
+                append (@intrinsic("construct", a bim cutting mark record, the string form of "", pieceValue's prefix, pieceValue's kind, pieceValue's section, pieceValue's grade, pieceValue's cut, lengthMillimetres, pieceValue's length, 1, pieceValue's volume)) to (found's values)
+                set rowIndex to keyCount
+            else:
+                set counted to the item at rowIndex in (found's values)
+                set counted's count to counted's count + 1
+                set counted's volume to counted's volume + pieceValue's volume
+                replace item at index rowIndex in (found's values) with counted
+            append rowIndex to rowOfPiece
+        free keys
+        # Their order: an insertion sort of the first-made indexes.
+        set order to an empty list of an integer
+        set markCount to the length of (found's values)
+        loop markCursor from 0 to markCount:
+            set candidate to the item at markCursor in (found's values)
+            set place to the length of order
+            set searching to true
+            loop while searching and (place > 0):
+                set earlierIndex to the item at (place - 1) in order
+                if bim cutting mark candidate seen markCursor goes before (the item at earlierIndex in (found's values)) seen earlierIndex:
+                    set place to place - 1
+                else:
+                    set searching to false
+            insert markCursor into order at index place
+        set ordered to a cad topology list of a bim cutting mark record
+        set newIndex to an empty list of an integer
+        loop markCursor from 0 to markCount:
+            append 0 to newIndex
+        set numbered to 0
+        set previousPrefix to the string form of ""
+        loop orderCursor from 0 to markCount:
+            set oldIndex to the item at orderCursor in order
+            set listed to the item at oldIndex in (found's values)
+            set numbered to numbered + 1
+            if (orderCursor = 0) or (listed's prefix != previousPrefix):
+                set numbered to 1
+            set previousPrefix to listed's prefix
+            set listed's mark to listed's prefix + (the string form of numbered)
+            append listed to (ordered's values)
+            replace item at index oldIndex in newIndex with orderCursor
+        set pieceMarks to a cad topology list of an integer
+        loop pieceCursor from 0 to the length of rowOfPiece:
+            append (the item at (the item at pieceCursor in rowOfPiece) in newIndex) to (pieceMarks's values)
+        free order
+        free newIndex
+        free rowOfPiece
+        return @intrinsic("construct", a bim cutting table record, ordered, pieceTable, pieceMarks)
+
+# The cutting list marks of the parts of building system `systemId` from
+# `table` (`the bim cutting table of`): one text per part, in the order of
+# its parts (`the bim parts of curtain wall`), empty for a part the list
+# does not count (a sheet, insulation).
+function the bim cutting marks of system {a 64 bit integer:systemId} counting {integer:partTotal} in {bim cutting table record:table}:
+    execute:
+        set markTexts to a cad topology list of a string
+        loop partCursor from 0 to partTotal:
+            append (the string form of "") to (markTexts's values)
+        loop pieceCursor from 0 to the length of (table's pieces's values):
+            set pieceValue to the item at pieceCursor in (table's pieces's values)
+            if (pieceValue's sourceId = systemId) and ((pieceValue's partIndex >= 0) and (pieceValue's partIndex < partTotal)):
+                set markIndex to the item at pieceCursor in (table's pieceMarks's values)
+                replace item at index pieceValue's partIndex in (markTexts's values) with (the item at markIndex in (table's marks's values))'s mark
+        return markTexts
+
+# One row of the connector schedule: a connector type and size and how many.
+class:
+    patterns:
+        [a|] bim connector count record
+    members:
+        typeName as a string
+        size as a string
+        count as an integer
+
+# The timber connectors of `modelValue`'s framing systems (`append bim
+# timber connectors of`, architectural/stairs/bim_timber_connectors.dl),
+# counted by type and size: the types in their order, the sizes in the
+# order met.
+function the bim connector counts of {bim model record:modelValue}:
+    execute:
+        set counted to a cad topology list of a bim connector count record
+        set typeNames to the bim connector type names
+        loop typeCursor from 0 to the length of typeNames:
+            set typeName to the item at typeCursor in typeNames
+            loop cursor from 0 to the length of (modelValue's curtains's values):
+                set curtainValue to the item at cursor in (modelValue's curtains's values)
+                if (the bim timber connector styles of system curtainValue's id in modelValue) > 0:
+                    set systemParts to the bim parts of curtain wall curtainValue in modelValue with glazing detail false
+                    loop partCursor from 0 to the length of (systemParts's values):
+                        set partName to (the item at partCursor in (systemParts's values))'s kind's name
+                        if (the bim connector type of part named partName) = typeName:
+                            set sizeText to the substring of partName from ((the length of typeName) + 1) spanning ((the length of partName) - ((the length of typeName) + 1)) bytes
+                            set rowIndex to -1
+                            loop rowCursor from 0 to the length of (counted's values):
+                                set listed to the item at rowCursor in (counted's values)
+                                if (listed's typeName = typeName) and (listed's size = sizeText):
+                                    set rowIndex to rowCursor
+                            if rowIndex < 0:
+                                append (@intrinsic("construct", a bim connector count record, (the string form of "") + typeName, sizeText, 1)) to (counted's values)
+                            else:
+                                set listed to the item at rowIndex in (counted's values)
+                                set listed's count to listed's count + 1
+                                replace item at index rowIndex in (counted's values) with listed
+        free typeNames
+        return counted

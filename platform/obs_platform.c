@@ -137,6 +137,21 @@ int64_t obs_platform_ui_size(int64_t slot, int64_t value) {
     return obs_ui_sizes[slot];
 }
 
+/* A block of memory kept for the running application by the code that made
+ * it (a cache of derived geometry): slot 0 the timber framing's members
+ * (architectural/stairs/bim_framing_cache.dl). A null value reads the slot;
+ * another one is stored. */
+static void *obs_memo_slots[8];
+void *obs_platform_memo(int64_t slot, void *value) {
+    if (slot < 0 || slot >= 8) {
+        return 0;
+    }
+    if (value != 0) {
+        obs_memo_slots[slot] = value;
+    }
+    return obs_memo_slots[slot];
+}
+
 /* Seconds since 1970-01-01 UTC. */
 int64_t obs_platform_wall_seconds(void) {
 #ifdef _WIN32

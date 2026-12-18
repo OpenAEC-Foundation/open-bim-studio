@@ -13,6 +13,7 @@
 import units/ifcwrite/below/elements/planar/bim_evaluate.dl
 import lib/text.dl
 import units/ifcwrite/below/pattern/common/bim_system_identity.dl
+import units/ifcwrite/below/architectural/stairs/bim_timber_connectors.dl
 import units/ifcwrite/below/architectural/spaces/bim_spaces.dl
 import units/ifcwrite/below/viewer/bim_mesh.dl
 import units/ifcwrite/below/viewer/bim_scene.dl
@@ -888,6 +889,25 @@ local function the bim ifc joint level of {bim precast joint record:jointValue} 
 
 # The entity element `ownerId` was written as (the first among `owners`,
 # with its number in `numbers`), 0 when none.
+# The element setting a pad footing keeps of the column it stands under
+# (`bim footing column setting`, ui/editor/bim_structure_placing.dl).
+local function the bim ifc footing column setting:
+    replacement:
+        2561000
+
+# Whether element `elementId` is a footing (IfcFooting): a wall wholly
+# below its storey's floor (a strip footing), or a plate under a column (a
+# pad footing).
+local function bim ifc element {a 64 bit integer:elementId} is a footing in {bim model record:modelValue}:
+    execute:
+        set wallFound to the bim wall index of elementId in modelValue
+        if wallFound's valid:
+            set wallValue to the item at wallFound's position in (modelValue's walls's values)
+            return (wallValue's baseOffset + wallValue's height) <= 0.001
+        if (the bim slab index of elementId in modelValue)'s valid:
+            return (the bim setting (the bim ifc footing column setting) of elementId in modelValue)'s found
+        return false
+
 local function the bim ifc entity of {a 64 bit integer:ownerId} among {a pointer to a list:owners} numbered {a pointer to a list:numbers}:
     execute:
         loop ownerCursor from 0 to the length of owners:
@@ -2664,11 +2684,17 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                     set wallShape to the bim ifc wall shape of wallShape along (wallValue's start) to (wallValue's finish) in context axisContext with w
                 else:
                     set wallShape to write bim entity (((the string form of "IFCPRODUCTDEFINITIONSHAPE($,$,(") + (the bim reference text of wallShape)) + (the string form of "))")) to w
-                set wallBody to ((the string form of "IFCWALL(") + (the bim lasting global id for kind 6 of wallValue's id in modelValue)) + (the string form of ",$,")
+                # A wall wholly below its storey's floor is a strip footing.
+                set wallClassText to the string form of "IFCWALL("
+                if bim ifc element wallValue's id is a footing in modelValue:
+                    set wallClassText to the string form of "IFCFOOTING("
+                set wallBody to (wallClassText + (the bim lasting global id for kind 6 of wallValue's id in modelValue)) + (the string form of ",$,")
                 set wallBody to (((wallBody + (the bim label text of (the bim lasting name of wallValue's id in modelValue or ((the string form of "Wall ") + (the string form of wallValue's id))))) + (the string form of ",$,$,")) + (the bim reference text of wallLocal)) + (the string form of ",")
                 # The type's kept predefined type, as its IfcWallType carries
                 # it, so the occurrence does not contradict its type.
                 set wallPredefined to the bim kept predefined type of wallValue's typeId in modelValue or (the bim ifc predefined type of planar role (bim wall planar role))
+                if wallClassText = (the string form of "IFCFOOTING("):
+                    set wallPredefined to the string form of "STRIP_FOOTING"
                 set wall to write bim entity ((wallBody + (the bim reference text of wallShape)) + ((the string form of ",$,.") + (wallPredefined + (the string form of ".)")))) to w
                 write bim top constraint of wallValue for wall in modelValue with w
                 append wall to containedNumbers
@@ -2769,6 +2795,10 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 set plateRole to the bim role of plate slabValue in modelValue
                 set plateClass to the uppercase form of (the bim ifc class of planar role plateRole)
                 set platePredefined to the bim kept predefined type of slabValue's typeId in modelValue or (the bim ifc predefined type of planar role plateRole)
+                # A pad footing under a column.
+                if bim ifc element slabValue's id is a footing in modelValue:
+                    set plateClass to the string form of "IFCFOOTING"
+                    set platePredefined to the string form of "PAD_FOOTING"
                 set slabBody to ((plateClass + (the string form of "(")) + (the bim lasting global id for kind 10 of slabValue's id in modelValue)) + (the string form of ",$,")
                 set slabBody to (((slabBody + (the bim label text of (the bim lasting name of slabValue's id in modelValue or ((the string form of "Slab ") + (the string form of slabValue's id))))) + (the string form of ",$,$,")) + (the bim reference text of slabLocal)) + (the string form of ",")
                 append (write bim entity ((slabBody + (the bim reference text of slabShape)) + ((the string form of ",$,.") + (platePredefined + (the string form of ".)")))) to w) to containedNumbers
@@ -2893,6 +2923,8 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
         set plankFloors to an empty list of a 64 bit integer
         set plankOrdinals to an empty list of an integer
         set plankEntities to an empty list of an integer
+        set layerAssemblies to an empty list of an integer
+        set layerHosts to an empty list of a 64 bit integer
         loop assemblyKind from 0 to 3:
             set count to the length of (modelValue's stairs's values)
             if assemblyKind = 1:
@@ -2950,7 +2982,21 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                         write bim assembly parameters of assemblyId for assembly in modelValue with w
                     append assembly to containedNumbers
                     append assemblyId to containedOwners
-                    append levelFound's position to containedStoreys
+                    # A layer of timber framing (a wall's sheathing and lining,
+                    # a floor's deck, a roof's battens) is a part of its host's
+                    # assembly: aggregated by it (below), not in the storey.
+                    set layerOfFraming to false
+                    if assemblyKind = 2:
+                        set layerHostReading to the bim setting (bim layer host setting) of assemblyId in modelValue
+                        if layerHostReading's found and (layerHostReading's value != assemblyId):
+                            if bim system layerHostReading's value is timber framing in modelValue:
+                                set layerOfFraming to true
+                                append assembly to layerAssemblies
+                                append layerHostReading's value to layerHosts
+                    if layerOfFraming:
+                        append -1 to containedStoreys
+                    else:
+                        append levelFound's position to containedStoreys
                     set partCuts to the bim end cuts of parts (assemblyParts's values) in modelValue
                     set partNumbers to an empty list of an integer
                     set plankOrdinal to 0
@@ -2982,6 +3028,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                         # A timber frame wall's studs, plates, sheets and
                         # insulation by their PredefinedType.
                         set partType to the string form of "$"
+                        set partObject to the string form of "$"
                         if assemblyKind = 2:
                             set partType to the bim ifc system part type of part's kind in system assemblyId in modelValue
                             if partType = (the string form of ".INSULATION."):
@@ -2989,6 +3036,20 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                             # Joists and lintels are beams (IfcBeamTypeEnum).
                             if (partType = (the string form of ".JOIST.")) or (partType = (the string form of ".LINTEL.")):
                                 set partClass to the string form of "IfcBeam"
+                            # Connectors: an IfcDiscreteAccessory (a hanger,
+                            # bracket, hold-down or strap) or an
+                            # IfcMechanicalFastener (a nail plate), a hanger's
+                            # and a strap's ObjectType their type.
+                            set partLabelText to part's kind's name
+                            set partConnector to the bim connector type of part named partLabelText
+                            if (the length of partConnector) > 0:
+                                set partClass to the bim connector ifc class of partConnector
+                                if partType = (the string form of ".USERDEFINED."):
+                                    set partObject to the bim label text of partConnector
+                                # A fastener's nominal diameter and length come
+                                # before its PredefinedType.
+                                if partClass = (the string form of "IfcMechanicalFastener"):
+                                    set partType to (the string form of "$,$,") + partType
                         set partNumber to 0
                         if (plankGroup >= 0) and (plankGroup != partCursor):
                             # A further piece of a plank written already.
@@ -2997,7 +3058,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                             if partType = (the string form of "$"):
                                 set partNumber to the bim ifc element partClass named part's kind's name for ((assemblyId * (100000 as a 64 bit integer)) + (partCursor as a 64 bit integer)) as kind 32 at partLocal shaped partShape with w
                             else:
-                                set partNumber to the bim ifc element partClass named part's kind's name for ((assemblyId * (100000 as a 64 bit integer)) + (partCursor as a 64 bit integer)) as kind 32 at partLocal shaped partShape typed partType described (the string form of "$") with w
+                                set partNumber to the bim ifc element partClass named part's kind's name for ((assemblyId * (100000 as a 64 bit integer)) + (partCursor as a 64 bit integer)) as kind 32 at partLocal shaped partShape typed partType described partObject with w
                             append partNumber to partNumbers
                         replace item at index partCursor in groupEntities with partNumber
                         if (assemblyClass = (the string form of "IfcSlab")) and (part's kind's role = bim generic linear role):
@@ -3014,6 +3075,26 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                     # voiding the system and the door or window filling it.
                     if assemblyKind = 2:
                         write bim openings of system (the item at cursor in (modelValue's curtains's values)) voiding assembly at assemblyLocal on levelFound's position in modelValue into containedNumbers owned containedOwners storeyed containedStoreys in context bodyContext with w
+        # Each framing system's layers as parts of its assembly.
+        set hostsDone to an empty list of a 64 bit integer
+        loop layerCursor from 0 to the length of layerHosts:
+            set layerHostId to the item at layerCursor in layerHosts
+            set alreadyDone to false
+            loop doneCursor from 0 to the length of hostsDone:
+                if (the item at doneCursor in hostsDone) = layerHostId:
+                    set alreadyDone to true
+            set hostEntity to the bim ifc entity of layerHostId among containedOwners numbered containedNumbers
+            if (alreadyDone = false) and (hostEntity > 0):
+                append layerHostId to hostsDone
+                set hostLayers to an empty list of an integer
+                loop otherCursor from 0 to the length of layerHosts:
+                    if (the item at otherCursor in layerHosts) = layerHostId:
+                        append (the item at otherCursor in layerAssemblies) to hostLayers
+                relate bim (the string form of "IFCRELAGGREGATES") named 42 from hostEntity to hostLayers first true in w
+                free hostLayers
+        free hostsDone
+        free layerAssemblies
+        free layerHosts
         # Ramps: an IfcRamp per flight aggregating one IfcRampFlight, the
         # flight's sloped slab as its tessellated body.
         loop cursor from 0 to the length of (modelValue's ramps's values):
@@ -3161,7 +3242,8 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
             set typeId to the item at typeCursor in exportTypeIds
             loop ownerCursor from 0 to the length of containedOwners:
                 if (the bim ifc occurrence type of (the item at ownerCursor in containedOwners) in modelValue) = typeId:
-                    append (the item at ownerCursor in containedNumbers) to typedWalls
+                    if (bim ifc element (the item at ownerCursor in containedOwners) is a footing in modelValue) = false:
+                        append (the item at ownerCursor in containedNumbers) to typedWalls
             relate bim (the string form of "IFCRELDEFINESBYTYPE") named 25 from (the item at typeCursor in typeNumbers) to typedWalls first false in w
             free typedWalls
         write bim ifc systems and groups of modelValue among containedOwners numbered containedNumbers with w
@@ -3255,6 +3337,10 @@ local function the bim ifc system part type of {bim linear type record:partKind}
     execute:
         if (bim system systemId is timber framing in modelValue) = false:
             return the string form of "$"
+        # A connector (architectural/stairs/bim_timber_connectors.dl).
+        set connectorType to the bim connector type of part named partKind's name
+        if (the length of connectorType) > 0:
+            return the bim connector ifc type of connectorType
         if partKind's role = bim generic linear role:
             set described to the lowercase form of (partKind's name + ((the string form of " ") + partKind's material))
             if (((described contains "wool") or (described contains "insulation")) or ((described contains "isolatie") or (described contains "wol"))) or ((described contains "pir") or (described contains "eps")):
