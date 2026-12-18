@@ -2,7 +2,8 @@
 # App-owned dependency: keep the compiler checkout unchanged.
 param(
     [Parameter(Mandatory = $true)] [string] $CompilerTree,
-    [Parameter(Mandatory = $true)] [string] $Output
+    [Parameter(Mandatory = $true)] [string] $Output,
+    [string] $InstallRoot
 )
 $ErrorActionPreference = 'Stop'
 $tree = (Resolve-Path $CompilerTree).Path
@@ -17,7 +18,7 @@ $manifest = Join-Path $repo 'platform\windows'
 $expected = (Get-Content -Raw (Join-Path $manifest 'vcpkg.json') | ConvertFrom-Json).'builtin-baseline'
 $actual = (& git -C $vcpkgRoot rev-parse HEAD).Trim()
 if ($actual -ne $expected) { throw "Expected pinned vcpkg $expected, found $actual." }
-$install = Join-Path $repo '.cache\text-shaper-windows'
+$install = if ($InstallRoot) { $InstallRoot } else { Join-Path $repo '.cache\text-shaper-windows' }
 $triplet = 'x64-windows-static-crt'
 & $vcpkg install "--x-manifest-root=$manifest" "--x-install-root=$install" `
     "--overlay-triplets=$tree\cmake\vcpkg-triplets" --triplet $triplet --disable-metrics

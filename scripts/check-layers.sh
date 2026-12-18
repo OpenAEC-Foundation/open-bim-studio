@@ -71,7 +71,11 @@ fi
 # file inside a unit imports another unit's file through its own unit's
 # below files (units/<its unit>/below/), never through a facade, which would
 # compile every call any program makes into the unit's library.
-unit_sources=$(python3 -B - <<'PYTHON'
+python_bin=python3
+if [[ ${OS:-} == Windows_NT ]] && command -v python >/dev/null; then
+    python_bin=python
+fi
+unit_sources=$("$python_bin" -B - <<'PYTHON'
 import pathlib, re, sys
 files = {}
 for spec in sorted(pathlib.Path("units").glob("*/UNIT")):
@@ -84,7 +88,7 @@ for root in roots:
     for path in sorted(pathlib.Path(root).rglob("*.dl")):
         if "tests" in path.parts:
             continue
-        home = files.get(str(path))
+        home = files.get(path.as_posix())
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = re.match(r"import (\S+)", line)
             if not match:
