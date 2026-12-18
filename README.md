@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#license)
 
-### [Download the preview](https://github.com/OpenAEC-Foundation/open-bim-studio/releases)
+### [Download for Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Other downloads](#download)
 
 ![The example building in the 3D view: two storeys of layered walls with windows on piles, the grid, and a small plan inset](docs/images/readme/hero.png)
 
@@ -18,7 +18,7 @@
 
 Open BIM Studio is an [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) application for creating and editing building models. You model walls, floors, roofs, columns, beams, piles, reinforcement and steel connections, inspect them in 2D and 3D, and develop plans, elevations, schedules and sheets from the same model.
 
-It runs as a native desktop application with a Vulkan/GLFW interface on Linux; a Windows port is in the repository. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio runs on Windows x64 and Linux with a Vulkan/GLFW interface. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Development preview.** `main` is the shared development baseline, not a production release. Features and file formats are still evolving. A successful compiler build does not establish that the app, the installer or every modelling workflow has been tested.
 
@@ -34,9 +34,14 @@ It opens a two-storey building on piles with grids, layered walls, windows and d
 
 ## Download
 
-### Try a desktop build
+### Windows x64 · 2026.51.0
 
-**Existing downloads.** The [unsigned community preview from majd652](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) includes Windows x64, Linux x64 and Intel macOS. These packages were built from fork commit `673d6e25` and predate the current source. Under **Assets**, choose the file named for your operating system and extract the entire archive. On Windows, open `bin\open-bim-studio.exe`. Keep the adjacent files and folders together. Test on a copy of your model.
+1. [Download Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) and run it. Setup requires administrator permission.
+2. Open **Open BIM Studio** from the Start menu.
+
+This preview is unsigned. Windows may show a SmartScreen warning. [Check the SHA-256 hashes](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) and test with a copy of your model.
+
+**Without installation** · [Download the portable ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip), extract the entire folder and open `bin\open-bim-studio.exe`. Keep the folders together. The [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) is also available.
 
 **Build this source on Windows.** Open PowerShell 7 at the repository root with Git for Windows, Python 3.12 and WinGet available. Close Studio before rebuilding. The first build fetches DynLex and build tools as needed and may request administrator approval.
 
@@ -50,13 +55,13 @@ To reopen, run `.\studio.ps1` or double-click `build\windows-app\open-bim-studio
 
 ### Official releases
 
-Official previews are on the [releases page](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). The latest is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
+[All previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [Windows 2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [Linux 2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0)
 
 | Platform | Installer |
 |----------|-----------|
 | **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
-| **Windows** | Not in a release yet; see [Windows release](docs/notes/windows-release.md) |
-| **macOS** | Not available |
+| **Windows** (x64) | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) |
+| **macOS** (Intel) | [Older unsigned community preview](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) |
 
 To install or update, run `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. It replaces `~/.local/share/open-bim-studio` and its launcher; your project files are stored apart from it. Back up projects before trying a preview.
 
@@ -126,7 +131,7 @@ Count sources: files matching `*/tests/*.expected.txt` outside `kernel/`, `*.dl`
 ## Current limitations
 
 - **Not a production release.** File formats can still change between previews.
-- **Windows has no tested installer yet.** The native port and the ZIP/MSI pipeline are in the repository.
+- **Windows preview.** The portable app passed a launch check. A full install and uninstall cycle is still unverified.
 - **The Linux app needs X11.** It runs under XWayland, not as a native Wayland client.
 - **Plate openings have no finished GUI workflow.** The geometry is integrated.
 - **Large models are slow.** Large-model performance and full GUI regression coverage are active work.

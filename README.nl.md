@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download de preview](https://github.com/OpenAEC-Foundation/open-bim-studio/releases)
+### [Download voor Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Andere downloads](#download)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -18,7 +18,7 @@
 
 Open BIM Studio is een applicatie van de [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) om bouwmodellen te maken en te bewerken. Je modelleert wanden, vloeren, daken, kolommen, balken, palen, wapening en staalverbindingen, bekijkt ze in 2D en 3D, en maakt plattegronden, gevels, staten en bladen uit hetzelfde model.
 
-Het draait als native desktopapplicatie met een Vulkan/GLFW-interface op Linux; een Windows-port staat in de repository. De applicatie en haar CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio draait op Windows x64 en Linux met een Vulkan/GLFW-interface. De applicatie en de CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Ontwikkelpreview.** `main` is de gedeelde ontwikkelbasis, geen productierelease. Functies en bestandsformaten veranderen nog. Dat de compiler een build maakt, betekent niet dat de app, de installer of elke modelleerwerkwijze getest is.
 
@@ -34,9 +34,14 @@ Je ziet een gebouw van twee verdiepingen op palen, met stramien, gelaagde wanden
 
 ## Download
 
-### Desktopversies testen
+### Windows x64 · 2026.51.0
 
-**Bestaande downloads.** De [ongetekende community-preview van majd652](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) bevat Windows x64, Linux x64 en macOS Intel. Deze pakketten zijn gebouwd uit de fork op commit `673d6e25` en lopen achter op deze broncode. Open op de releasepagina **Assets**, kies het bestand met je besturingssysteem in de naam en pak het volledig uit. Op Windows open je `bin\open-bim-studio.exe`. Bewaar de bestanden en mappen ernaast. Test met een kopie van je model.
+1. [Download Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) en open het bestand. Voor de installatie heb je beheerdersrechten nodig.
+2. Open **Open BIM Studio** via het startmenu.
+
+Deze preview is niet digitaal ondertekend. Windows kan een SmartScreen-waarschuwing tonen. [Controleer de SHA-256-hashes](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) en test met een kopie van je model.
+
+**Zonder installatie** · [Download de portable ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip), pak de hele map uit en open `bin\open-bim-studio.exe`. Houd de mappen bij elkaar. De [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) is ook beschikbaar.
 
 **Windows uit deze broncode bouwen.** Open PowerShell 7 in de hoofdmap met Git voor Windows, Python 3.12 en WinGet beschikbaar. Sluit de app voor je opnieuw bouwt. De eerste build haalt zo nodig DynLex en de bouwtools op en kan om beheerdersrechten vragen.
 
@@ -50,13 +55,13 @@ Gebruik daarna `.\studio.ps1` om opnieuw te starten of dubbelklik op `build\wind
 
 ### Officiële releases
 
-Officiële previews staan op de [releasepagina](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). De nieuwste is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
+[Alle previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [Windows 2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [Linux 2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0)
 
 | Platform | Installer |
 |----------|-----------|
 | **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
-| **Windows** | Nog niet in een release; zie [Windows release](docs/notes/windows-release.md) |
-| **macOS** | Niet beschikbaar |
+| **Windows** (x64) | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) |
+| **macOS** (Intel) | [Oudere ongetekende communitypreview](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) |
 
 Installeren of bijwerken doe je met `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. De installer vervangt `~/.local/share/open-bim-studio` en de starter; je projectbestanden staan daar los van. Maak een back-up van je projecten voordat je een preview probeert.
 
@@ -126,7 +131,7 @@ Bron van de getallen: bestanden `*/tests/*.expected.txt` buiten `kernel/`, `*.dl
 ## Huidige beperkingen
 
 - **Geen productierelease.** Bestandsformaten kunnen tussen previews nog veranderen.
-- **Windows heeft nog geen geteste installer.** De native port en de ZIP/MSI-pijplijn staan in de repository.
+- **Windows-preview.** De portable app is succesvol gestart. Een volledige installatie en verwijdering zijn nog niet getest.
 - **De Linux-app heeft X11 nodig.** Hij draait onder XWayland, niet als native Wayland-client.
 - **Sparingen in platen hebben nog geen afgeronde werkwijze in de interface.** De geometrie is wel geïntegreerd.
 - **Grote modellen zijn traag.** Prestaties bij grote modellen en volledige GUI-regressietests zijn in bewerking.
