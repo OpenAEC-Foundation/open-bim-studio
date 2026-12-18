@@ -37,7 +37,7 @@ The Discipline menu chooses which tabs the ribbon shows; the choice is remembere
 | **Collaborate** | **Import** (a chooser: DWG/DXF, PDF, Image, IFC, Storeys from IFC, IfcX) · **Export** (active plan as DWG/DXF; open sheet as PDF/SVG; model as IFC, IFC 4.3, IFC5, 3D DWG/DXF) · Clashes · API / MCP |
 | **Concrete+Rebar** | Bar, L bar, U bar, Cage, Mesh, Area · 3D reinforcement |
 | **Structural Steel** | members (Grid, Column, Beam) · connections (End plate, Fin plate, Base plate, Double cleat, Splice, Gusset) · member ends (Butt, Miter, End cap) · custom node (Node, Plate, Bolts, Screws, Fillet weld, Butt weld) · connection types (Save, Apply, Next) · document (Structural plan, Section, Detail, Dimension, Schedule) |
-| **Wood/Steel Framing** | Building System, Frame |
+| **Wood/Steel Framing** | Framing (Building System, System grid, Frame) · Framing systems (Joist floor, Rafter roof, Frame floor or roof, Fink truss, Attic truss, CLT floor, CLT wall); see [Timber framing](#timber-framing) |
 | **Fabrication** | Bending schedule · M8–M40 fastener library, CSG detail · IFC 4.3 and 3D DWG/DXF for production |
 | **Structural** | Piles (Pile, Pile tip level) · Pile plan, Drawing Rules · Frame (Grid, Column, Beam, At grids, Pad footing, Structural plan) |
 | **IFC** | File (Open IFC, Export IFC) · Model (Expand all, Collapse all) · Structure (3D, IFCX JSON) · Selection (Hide in view, Box from selection); while this tab is open the window shows the model as IfcX, see below |
@@ -169,6 +169,22 @@ The menu always opens wholly inside the window and is as wide as its longest row
 - **Settings** (File menu): the Gizmo page (local or global axes, size, handles, move and turn steps) and the Navigation page (Open BIM Studio, Revit/AutoCAD, Blender, SketchUp or Rhino mouse).
 - **3D cursor**: a moved 3D cursor is the base point of the next Move and the first point of Wall and other creation tools.
 - **Gizmo**: the arrows move, the up arrow lifts the whole selection, the rings tilt about X and Y. Position and rotation can also be typed in the *Placement* group of the properties.
+
+## Timber framing
+
+Timber framing is drawn as building systems whose members the application makes itself, and makes again whenever the system, its host or its openings change. The Wood/Steel Framing tab starts each one:
+
+- **Joist floor** (71x220 at 400): joists across the span, an edge joist at each end, a rim board along each side and an OSB deck of 2440x1220 sheets on top, the deck's top at the storey's level. Draw its outline on the plan. Round a hole (a cut, or an opening of the floor it lies under) it gets a doubled trimmer each side and a doubled header across each end; the joists the hole takes stop at the headers.
+- **Rafter roof** (71x195 at 600): rafters up a tilted face (40 degrees until another pitch is typed), a ridge board, a wall plate where the rafters come down to the storey, battens at 300 and tiles. *Collar ties at* in its properties (a height above the storey, 0 none) adds collar ties on every other rafter, reaching across to the other plane. Round a roof opening or a dormer's it is trimmed as a floor is.
+- **Fink truss** and **Attic truss** (at 600): trusses across a level outline on two wall plates, at the *Truss pitch* of their properties (40 degrees); the attic truss has two posts and a ceiling tie round a room.
+- **CLT floor** and **CLT wall**: panels at most 2400 wide with a 10 mm gap and a lip (half lap, *Lip at joints*, 60 mm; 0 a butt joint) at each joint.
+- **Frame floor or roof**: with a floor or roof plane selected, lays a joist floor under the floor or a rafter roof under the roof plane, hosted by it. It follows the plate from then on: its outline, level, pitch and openings (a stair's, a dormer's). The plate stays the deck or the roof's covering. *Joists span (click)* turns the joists a quarter.
+
+A timber frame wall (the HSB types) is framed the same way: a sole plate and a doubled top plate, studs at the spacing, end studs, at an L corner the wall drawn first running through with a corner stud and the other stopping short, at a T two studs in the through wall flanking the butting one, and round every door and window king and jack studs, a header sized to the opening (a tenth of the span and 100 mm), cripples above and, under a window, a sill with cripples. Noggings run at 1200 mm between the studs (the *nogging height* setting, 0 none); insulation fills between all of them. The HSB types have a vapour barrier and a service void of 22x45 battens inside the studs, under the lining. An upright system's *Top constraint (click)* takes it up to the storey above (plus a *Top offset*) or fits it under the roofs above, and it follows at every change, as a wall does; a timber frame wall drawn on a storey with one above starts up to it.
+
+The properties of a framing system show what it frames, its timber's strength class (*Grade (click)*: C24, C18, C16, GL24h, GL28h), the plate it lies under, and its members by kind with their number, section and length together. Its spacing is *Bay width (max)*, its members' section *Joint width* and *Joint depth*.
+
+The **Cutting list** and **Sheet materials** schedules (in the project browser, on a sheet as any schedule, E exports the CSV) list every timber member: a row per mark (one kind, section, length, end cuts and grade; J1, S1, R1 ...) with the length, count, length together and volume, and the boards and CLT panels by material, thickness and stock panel size, their area net of the openings and the sheets that takes. In IFC a framed wall, floor or roof is an IfcElementAssembly of IfcMember STUD, PLATE, RAFTER, PURLIN, COLLAR, CHORD, STRUT, IfcBeam JOIST and LINTEL and IfcPlate SHEET parts, and read back as the same system.
 
 ## Sketches
 

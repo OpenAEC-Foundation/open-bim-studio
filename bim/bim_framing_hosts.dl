@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: MPL-2.0
+# Framing hosted by a plate: a joist floor under a floor, a rafter roof
+# under a roof plane (architectural/stairs/bim_system_framing.dl). The
+# building system keeps the plate's id (`bim framing host setting`) and
+# follows it at every commit (`refresh bim framing hosts in`), as walls
+# follow the levels their tops are held at: its line, span and contour
+# from the plate's outline, its level (and tilt) from the plate's top,
+# pitch and thickness, the framing's members lying under the plate. The
+# plate's openings are read where the members are made, so a stair's or a
+# dormer's opening in the plate trims the framing under it.
+import bim/bim_model.dl
+
+function bim framing host setting:
+    replacement:
+        2412003
+
+# The depth of building system `systemId`'s members (its joints), metres.
+local function the bim hosted member depth of {a 64 bit integer:systemId} in {bim model record:modelValue}:
+    execute:
+        set reading to the bim setting (bim joint depth setting) of systemId in modelValue
+        if reading's found:
+            return (reading's value as a 64 bit floating-point number) / 1000.0
+        return 0.2
+
+# Whether two plan points lie within half a millimetre of each other.
+local function bim framing spot {cad vector2:firstSpot} meets {cad vector2:secondSpot}:
+    execute:
+        return (the cad distance from firstSpot to secondSpot) < 0.0005
+
+# Building system `systemId` laid under plate `plateId` (see the head of
+# this file): true when it moved or changed, false when it stood so
+# already or either is gone.
+function fit bim system {a 64 bit integer:systemId} under plate {a 64 bit integer:plateId} in {a pointer to a bim model record:target}:
+    execute:
+        set systemFound to the bim curtain index of systemId in (@intrinsic("dereference", target))
+        set plateFound to the bim slab index of plateId in (@intrinsic("dereference", target))
+        if (systemFound's valid = false) or (plateFound's valid = false):
+            return false
+        set systemValue to the item at systemFound's position in (target's curtains's values)
+        set plateValue to the item at plateFound's position in (target's slabs's values)
+        set outline to plateValue's outline's values
+        if (the length of outline) < 3:
+            return false
+        set memberDepth to the bim hosted member depth of systemId in (@intrinsic("dereference", target))
+        set plateThick to the bim thickness of plate plateValue in (@intrinsic("dereference", target))
+        set pitched to plateValue's pitch > 0.0005
+        # The line's direction: a pitched plate's eaves (rising to the
+        # line's left); a level plate's, the line's as it was.
+        set run to the cad distance from systemValue's start to systemValue's finish
+        set ux to 1.0
+        set uy to 0.0
+        if run > 0.001:
+            set ux to (systemValue's finish's x - systemValue's start's x) / run
+            set uy to (systemValue's finish's y - systemValue's start's y) / run
+        if pitched:
+            set ux to the sine of plateValue's heading
+            set uy to 0.0 - (the cosine of plateValue's heading)
+        # Across the line, to its left.
+        set nx to 0.0 - uy
+        set ny to ux
+        set lowAlong to 1000000000.0
+        set highAlong to -1000000000.0
+        set lowAcross to 1000000000.0
+        set highAcross to -1000000000.0
+        loop cursor from 0 to the length of outline:
+            set corner to the item at cursor in outline
+            set alongValue to (corner's x * ux) + (corner's y * uy)
+            set acrossValue to (corner's x * nx) + (corner's y * ny)
+            set lowAlong to the minimum of lowAlong and alongValue
+            set highAlong to the maximum of highAlong and alongValue
+            set lowAcross to the minimum of lowAcross and acrossValue
+            set highAcross to the maximum of highAcross and acrossValue
+        set slopeCosine to the cosine of plateValue's pitch
+        if slopeCosine < 0.05:
+            return false
+        set lineStart to a cad vector2 with x ((lowAlong * ux) + (lowAcross * nx)) and y ((lowAlong * uy) + (lowAcross * ny))
+        set lineFinish to a cad vector2 with x ((highAlong * ux) + (lowAcross * nx)) and y ((highAlong * uy) + (lowAcross * ny))
+        set spanValue to (highAcross - lowAcross) / slopeCosine
+        # Its line's height: the plate's top over the line, less the plate
+        # and half the members, measured upright (square to a slope, the
+        # upright distance is that over the slope's cosine).
+        set firstCorner to the item at 0 in outline
+        set slopeTangent to (the sine of plateValue's pitch) / slopeCosine
+        set topAtLine to plateValue's top
+        if pitched:
+            set firstAcross to (firstCorner's x * nx) + (firstCorner's y * ny)
+            set topAtLine to plateValue's top + ((lowAcross - firstAcross) * slopeTangent)
+        set baseValue to topAtLine - ((plateThick + (memberDepth * 0.5)) / slopeCosine)
+        set baseMillimetres to (the rounded value of (baseValue * 1000.0)) as a 64 bit integer
+        # The contour: the outline on the face when it is no rectangle.
+        set contourCorners to an empty list of a cad vector2
+        set boxArea to (highAlong - lowAlong) * (highAcross - lowAcross)
+        set outlineArea to 0.0
+        loop cursor from 0 to the length of outline:
+            set here to the item at cursor in outline
+            set next to the item at (the remainder of (cursor + 1) divided by (the length of outline)) in outline
+            set outlineArea to outlineArea + ((here's x * next's y) - (next's x * here's y))
+        set outlineArea to (the absolute value of outlineArea) * 0.5
+        if ((the length of outline) != 4) or ((the absolute value of (boxArea - outlineArea)) > (0.0001 * (the maximum of 1.0 and boxArea))):
+            loop cursor from 0 to the length of outline:
+                set corner to the item at cursor in outline
+                set alongValue to ((corner's x * ux) + (corner's y * uy)) - lowAlong
+                set acrossValue to (((corner's x * nx) + (corner's y * ny)) - lowAcross) / slopeCosine
+                append (a cad vector2 with x alongValue and y acrossValue) to contourCorners
+        set changed to false
+        if ((systemValue's levelId != plateValue's levelId) or ((bim framing spot systemValue's start meets lineStart) = false)) or (((bim framing spot systemValue's finish meets lineFinish) = false) or ((the absolute value of (systemValue's height - spanValue)) > 0.0005)):
+            set systemValue's levelId to plateValue's levelId
+            set systemValue's start to lineStart
+            set systemValue's finish to lineFinish
+            set systemValue's height to spanValue
+            set systemValue's bulge to 0.0
+            replace item at index systemFound's position in (target's curtains's values) with systemValue
+            set changed to true
+        set orientationCode to 1
+        set tiltMillidegrees to 0 as a 64 bit integer
+        if pitched:
+            set orientationCode to 2
+            set tiltMillidegrees to (the rounded value of ((90.0 - (plateValue's pitch * (180.0 / 3.141592653589793))) * 1000.0)) as a 64 bit integer
+        set orientationReading to the bim setting (bim system orientation setting) of systemId in (@intrinsic("dereference", target))
+        set tiltReading to the bim setting (bim system tilt setting) of systemId in (@intrinsic("dereference", target))
+        set baseReading to the bim setting (bim system level setting) of systemId in (@intrinsic("dereference", target))
+        set sameOrientation to orientationReading's found and (orientationReading's value = (orientationCode as a 64 bit integer))
+        set sameTilt to (pitched = false) or (tiltReading's found and (tiltReading's value = tiltMillidegrees))
+        set sameBase to baseReading's found and (baseReading's value = baseMillimetres)
+        if ((sameOrientation and sameTilt) and sameBase) = false:
+            ignore (set bim system systemId orientation orientationCode tilted tiltMillidegrees based baseMillimetres in target)
+            set changed to true
+        # The contour, kept to the millimetre, when it differs.
+        set keptContour to the bim face contour of systemId in (@intrinsic("dereference", target))
+        set sameContour to (the length of keptContour) = (the length of contourCorners)
+        if sameContour:
+            loop cursor from 0 to the length of contourCorners:
+                set wanted to the item at cursor in contourCorners
+                set kept to the item at cursor in keptContour
+                if ((the absolute value of (wanted's x - kept's x)) > 0.0006) or ((the absolute value of (wanted's y - kept's y)) > 0.0006):
+                    set sameContour to false
+        if sameContour = false:
+            keep bim face contour contourCorners of systemId in target
+            set changed to true
+        free keptContour
+        free contourCorners
+        if changed:
+            note bim change of systemId in target
+        return changed
+
+# Every building system hosted by a plate laid under it again (`fit bim
+# system … under plate`); one whose plate is gone lets go of it and stays
+# where it last lay. The number of systems that moved.
+function refresh bim framing hosts in {a pointer to a bim model record:target}:
+    execute:
+        set hostedIds to an empty list of a 64 bit integer
+        set plateIds to an empty list of a 64 bit integer
+        loop cursor from 0 to the length of (target's settings's values):
+            set entry to the item at cursor in (target's settings's values)
+            if entry's code = bim framing host setting:
+                append entry's elementId to hostedIds
+                append entry's value to plateIds
+        set moved to 0
+        loop cursor from 0 to the length of hostedIds:
+            set hostedId to the item at cursor in hostedIds
+            set plateId to the item at cursor in plateIds
+            if (the bim curtain index of hostedId in (@intrinsic("dereference", target)))'s valid:
+                if (the bim slab index of plateId in (@intrinsic("dereference", target)))'s valid:
+                    if fit bim system hostedId under plate plateId in target:
+                        set moved to moved + 1
+                else:
+                    set bim setting (bim framing host setting) of hostedId to (0 as a 64 bit integer) keeping false in target
+        free hostedIds
+        free plateIds
+        return moved
+
+# An upright building system's top, as a wall's: held at a level (`bim
+# system top level setting`, the level's id) plus an offset (`bim system top
+# offset setting`, millimetres), or fitted under the roofs above it (`bim
+# system roof attached setting`, 1), again at every commit (`refresh bim
+# system tops in`). Neither: its height stays as typed.
+function bim system top level setting:
+    replacement:
+        2412005
+function bim system top offset setting:
+    replacement:
+        2412006
+function bim system roof attached setting:
+    replacement:
+        2412007
+
+# The height building system `systemId` held at a level reaches: from its
+# storey to that level, plus its offset; 0 when it is held at none or a
+# level is gone.
+function the bim held height of system {a 64 bit integer:systemId} in {bim model record:modelValue}:
+    execute:
+        set heldReading to the bim setting (bim system top level setting) of systemId in modelValue
+        set systemFound to the bim curtain index of systemId in modelValue
+        if (heldReading's found = false) or (systemFound's valid = false):
+            return 0.0
+        set topFound to the bim level index of heldReading's value in modelValue
+        set ownFound to the bim level index of (the item at systemFound's position in (modelValue's curtains's values))'s levelId in modelValue
+        if (topFound's valid = false) or (ownFound's valid = false):
+            return 0.0
+        set offsetValue to ((the bim setting (bim system top offset setting) of systemId in modelValue)'s value as a 64 bit floating-point number) / 1000.0
+        return (((the item at topFound's position in (modelValue's levels's values))'s elevation + offsetValue) - (the item at ownFound's position in (modelValue's levels's values))'s elevation)
+
+# Every upright building system held at a level reaches it, one whose level
+# is gone lets go and keeps its height; every one attached to the roofs is
+# fitted under them. The number that changed.
+function refresh bim system tops in {a pointer to a bim model record:target}:
+    execute:
+        set heldIds to an empty list of a 64 bit integer
+        set attachedIds to an empty list of a 64 bit integer
+        loop cursor from 0 to the length of (target's settings's values):
+            set entry to the item at cursor in (target's settings's values)
+            if entry's code = bim system top level setting:
+                append entry's elementId to heldIds
+            if (entry's code = bim system roof attached setting) and (entry's value = (1 as a 64 bit integer)):
+                append entry's elementId to attachedIds
+        set changedCount to 0
+        loop cursor from 0 to the length of heldIds:
+            set heldId to the item at cursor in heldIds
+            set systemFound to the bim curtain index of heldId in (@intrinsic("dereference", target))
+            if systemFound's valid:
+                set heldHeight to the bim held height of system heldId in (@intrinsic("dereference", target))
+                if heldHeight < 0.5:
+                    if heldHeight = 0.0:
+                        set bim setting (bim system top level setting) of heldId to (0 as a 64 bit integer) keeping false in target
+                else if (the absolute value of (heldHeight - (the item at systemFound's position in (target's curtains's values))'s height)) > 0.0005:
+                    if set bim curtain wall heldId height to heldHeight in target:
+                        set changedCount to changedCount + 1
+        loop cursor from 0 to the length of attachedIds:
+            set attachedId to the item at cursor in attachedIds
+            if (the bim curtain index of attachedId in (@intrinsic("dereference", target)))'s valid:
+                if fit bim system attachedId top under the roofs above in target:
+                    set changedCount to changedCount + 1
+        free heldIds
+        free attachedIds
+        return changedCount
