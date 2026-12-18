@@ -53,6 +53,60 @@ import units/editcore/below/ui/editor/bim_grip_arrows.dl
 import units/editcore/below/ui/editor/bim_groups.dl
 import ui/editor/bim_match_properties.dl
 
+# A door or window dragged by its body slides along its wall, as in
+# Revit: its centre keeps the offset it had before the drag plus the drag's
+# run along the wall, and stays on the wall with its rough width.
+local function slide bim editor opening by {cad vector2:shift} in {a pointer to a bim editor record:editor}:
+    execute:
+        set stack to editor's documentValue's undoStack's values
+        set stackCount to the length of stack
+        if stackCount = 0:
+            return false
+        set original to the item at (stackCount - 1) in stack
+        set openingFound to the bim opening index of editor's selectionId in original
+        if openingFound's valid = false:
+            return false
+        set heldOpening to the item at openingFound's position in (original's openings's values)
+        set hostFound to the bim wall index of heldOpening's hostId in original
+        if hostFound's valid = false:
+            return false
+        set hostWall to the item at hostFound's position in (original's walls's values)
+        set runX to hostWall's finish's x - hostWall's start's x
+        set runY to hostWall's finish's y - hostWall's start's y
+        set wallLength to the square root of ((runX * runX) + (runY * runY))
+        if wallLength < 1e-9:
+            return false
+        set halfWidth to 0.0
+        set typeFound to the bim opening type index of heldOpening's typeId in original
+        if typeFound's valid:
+            set halfWidth to (the bim rough width of (the item at typeFound's position in (original's openingTypes's values))) * 0.5
+        set lowest to the minimum of halfWidth and (wallLength * 0.5)
+        set highest to the maximum of (wallLength - halfWidth) and (wallLength * 0.5)
+        set along to ((shift's x * runX) + (shift's y * runY)) / wallLength
+        set slid to the minimum of highest and (the maximum of lowest and (heldOpening's offset + along))
+        return move bim opening heldOpening's id to slid in (the address of (editor's documentValue's current))
+
+# Whether `elementId` is part of a selection that Move or Rotate, or a grab
+# (G), is carrying along with the pointer right now: its ends and corners
+# are where the pointer was a moment ago, so a snap to them would only hide
+# the tracking rays.
+local function bim snap passes moving {a 64 bit integer:elementId} of {bim editor record:editor}:
+    execute:
+        set carried to editor's grabbing
+        if ((editor's tool = bim move tool) and (editor's moveStage = 2)) and (editor's modify's copyMode = false):
+            set carried to true
+        if ((editor's tool = bim rotate tool) and (editor's moveStage = 3)) and (editor's modify's copyMode = false):
+            set carried to true
+        if carried = false:
+            return false
+        set memberIds to the bim selection members of editor
+        set found to false
+        loop memberCursor from 0 to the length of memberIds:
+            if (the item at memberCursor in memberIds) = elementId:
+                set found to true
+        free memberIds
+        return found
+
 # The snapped point of `location`, as in Open 2D Studio: object snaps (end
 # point, mid point, centre of an arc or round column, intersection,
 # perpendicular and tangent from the tracking origin), then nearest on an
@@ -71,7 +125,7 @@ function the bim snap of {cad vector2:location} in {bim editor record:editor} wi
         set candidates to the bim walls within tolerance of location for editor
         loop cursor from 0 to the length of candidates:
             set wallFound to the bim wall index of (the item at cursor in candidates) in modelValue
-            if wallFound's valid and ((bim editor hides ((the item at cursor in candidates)) in plan of editor) = false):
+            if (wallFound's valid and ((bim editor hides ((the item at cursor in candidates)) in plan of editor) = false)) and ((bim snap passes moving (the item at cursor in candidates) of editor) = false):
                 set wallValue to the item at wallFound's position in (modelValue's walls's values)
                 offer bim snap wallValue's start labelled (the string form of "End point") ranked 0 near location within tolerance to best
                 offer bim snap wallValue's finish labelled (the string form of "End point") ranked 0 near location within tolerance to best
@@ -94,7 +148,7 @@ function the bim snap of {cad vector2:location} in {bim editor record:editor} wi
         # corner or edge is being dragged.
         loop slabCursor from 0 to the length of (modelValue's slabs's values):
             set slabValue to the item at slabCursor in (modelValue's slabs's values)
-            if ((slabValue's levelId = editor's levelId) and ((editor's dragging and (editor's slabCorner != -1)) = false)) and ((bim editor hides (slabValue's id) in plan of editor) = false):
+            if (((slabValue's levelId = editor's levelId) and ((editor's dragging and (editor's slabCorner != -1)) = false)) and ((bim editor hides (slabValue's id) in plan of editor) = false)) and ((bim snap passes moving (slabValue's id) of editor) = false):
                 loop slabPoint from 0 to the length of (slabValue's outline's values):
                     offer bim snap (the item at slabPoint in (slabValue's outline's values)) labelled (the string form of "End point") ranked 0 near location within tolerance to best
         set rowEnd to offer bim grid end snaps of editor near location within tolerance to best
@@ -688,7 +742,10 @@ function move bim editor pointer to {cad vector2:location} within {a 64 bit floa
             set wholeX to target's x - editor's moveBase's x
             set wholeY to target's y - editor's moveBase's y
             if editor's dragMoved or (((wholeX * wholeX) + (wholeY * wholeY)) >= ((editor's pickTolerance * 0.5) * (editor's pickTolerance * 0.5))):
-                apply bim editor move by (a cad vector2 with x wholeX and y wholeY) in editor
+                if editor's selectionKind = bim opening picked:
+                    ignore (slide bim editor opening by (a cad vector2 with x wholeX and y wholeY) in editor)
+                else:
+                    apply bim editor move by (a cad vector2 with x wholeX and y wholeY) in editor
                 set editor's dragMoved to true
             return nothing
         if (editor's handleDrag >= 0) and (editor's selectionKind = bim dimension picked):
@@ -1048,8 +1105,14 @@ function press bim editor pointer in {a pointer to a bim editor record:editor}:
             return nothing
         if editor's tool = bim text tool:
             # A click while a note is typed finishes it (a click outside,
-            # as in Revit); the next click starts a new note there.
+            # as in Revit); the next click starts a new note there. A click
+            # on the lettering of the note opened for typing keeps it open:
+            # the second click of the double click that opened it.
             if editor's textActive:
+                set openNote to the bim edited text note of (@intrinsic("dereference", editor))
+                if openNote != the bim refused id:
+                    if (the bim sketch at editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance) = openNote:
+                        return nothing
                 finish bim editor text in editor
                 return nothing
             set editor's selectionKind to bim nothing picked
@@ -1614,7 +1677,7 @@ function press bim editor pointer in {a pointer to a bim editor record:editor}:
                 # goes (as the Move tool does), once it has travelled half
                 # the pick tolerance.
                 set wholeKind to editor's selectionKind
-                if (((wholeKind = bim slab picked) or (wholeKind = bim linear picked)) or (((wholeKind = bim instance picked) or (wholeKind = bim mesh picked)) or (wholeKind = bim sketch picked))) or (wholeKind = bim tag picked):
+                if ((((wholeKind = bim slab picked) or (wholeKind = bim linear picked)) or (((wholeKind = bim instance picked) or (wholeKind = bim mesh picked)) or (wholeKind = bim sketch picked))) or (wholeKind = bim tag picked)) or (wholeKind = bim opening picked):
                     begin bim transaction in (the address of (editor's documentValue))
                     set editor's handleDrag to bim whole drag
                     set editor's moveBase to point
@@ -2841,7 +2904,24 @@ function update bim editor numeric point in {a pointer to a bim editor record:ed
                 return true
             set editor's message to the string form of "Enter a complete number or expression"
             return false
+        # A typed distance runs toward the snapped point the preview and the
+        # cursor panel show (a polar angle, an object snap), not the raw
+        # pointer, which is seldom exactly on the angle shown; so long as
+        # that point lies on the pointer's side of the base and its ray
+        # passes the pointer within a few pick tolerances (a snap left from
+        # another pointer place gives way to the pointer).
         set directionPoint to editor's pointerLocation
+        set snappedPoint to editor's snap's point
+        set rayX to snappedPoint's x - base's x
+        set rayY to snappedPoint's y - base's y
+        set rayLength to the square root of ((rayX * rayX) + (rayY * rayY))
+        if rayLength > 1e-9:
+            set aimX to editor's pointerLocation's x - base's x
+            set aimY to editor's pointerLocation's y - base's y
+            set ahead to ((aimX * rayX) + (aimY * rayY)) / rayLength
+            set aside to the absolute value of (((aimX * rayY) - (aimY * rayX)) / rayLength)
+            if (ahead > 0.0) and (aside <= (editor's pickTolerance * 3.0)):
+                set directionPoint to snappedPoint
         if editor's modify's axis = 1:
             set directionPoint's y to base's y
             if (the absolute value of (directionPoint's x - base's x)) < 1e-12:
