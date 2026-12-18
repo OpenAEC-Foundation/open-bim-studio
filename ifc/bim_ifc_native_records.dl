@@ -1,0 +1,740 @@
+# SPDX-License-Identifier: MPL-2.0
+# The application's own records read back from its IFC export: what the
+# export writes where IFC has no standard place (`ifc/bim_ifc_record_lines.dl`)
+# becomes the same objects again, not the entities that stand for them.
+#
+# A record is a property set of the application's own (OBS_Linear,
+# OBS_System, OBS_Reinforcement, OBS_Connection, OBS_PrecastJoint;
+# OBS_Records stands for no entity) whose properties Record1, Record2, ...
+# are lines of the native file (`exchange/ifcx/bim_file.dl`). The entities
+# such a set stands for (a precast column, a hollow-core floor and its
+# planks, a reinforcement's bars, a connection's assembly with its plates
+# and bolts, a joint's dowel or pad) and what they aggregate are left out of
+# what the reader makes of the file's geometry and of the imported
+# elements (`gather bim ifc records of`).
+#
+# The lines name the exporting model's ids. Every element of the file the
+# application wrote has a GlobalId made of its id (`the bim element key of
+# ifc global id`): the element made of it maps that id to its own, as the
+# storeys map the levels'. Each record then gets an id of its own and its
+# references mapped; a record whose element is not there is left out whole
+# with its set. The records are read as the native file reads them: the
+# model's own text with the records' lines after it, read back, and the
+# records it then holds taken over (`add bim ifc records of`).
+import ifc/bim_ifc_read.dl
+import ifc/bim_ifc_psets.dl
+import ifc/bim_ifc_native.dl
+import units/ifc/below/bim/bim_model.dl
+import units/ifc/below/exchange/ifcx/bim_file.dl
+import units/ifc/below/exchange/ifcx/bim_readings.dl
+import lib/text.dl
+
+# What was made of the records: how many of each kind, how many sets were
+# left out (an element they name was not there, or the native reader
+# refused a line), and the native reader's refusal when it refused them all.
+class:
+    patterns:
+        [a|] bim ifc record landing record
+    members:
+        linears as an integer
+        systems as an integer
+        reinforcements as an integer
+        connections as an integer
+        joints as an integer
+        leftOut as an integer
+        refusal as a string
+
+# Whether property set `setName` is one of the application's records.
+function bim ifc set {a string:setName} holds a record:
+    execute:
+        set standing to (setName = (the string form of "OBS_Linear")) or (setName = (the string form of "OBS_System"))
+        set standing to standing or ((setName = (the string form of "OBS_Reinforcement")) or (setName = (the string form of "OBS_Connection")))
+        return (standing or (setName = (the string form of "OBS_PrecastJoint"))) or (setName = (the string form of "OBS_Records"))
+
+# Whether the entities record set `setName` is given to stand for its
+# record (all but OBS_Records, which rides on an element made otherwise).
+function bim ifc record set {a string:setName} stands for its entities:
+    execute:
+        return (bim ifc set setName holds a record) and (setName != (the string form of "OBS_Records"))
+
+# The model id an IFC GlobalId of the application's export was made of (`the
+# bim global id for kind of` in `ifc/bim_ifc.dl`: two marker bits and 126
+# bits, the high 64 the kind and a fixed tag, the low 64 the id), or the
+# refused id for any other GlobalId.
+function the bim element key of ifc global id {a string:globalId}:
+    execute:
+        if (the length of globalId) != 22:
+            return the bim refused id
+        set alphabet to the string form of "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$"
+        set high to 0 as a 64 bit unsigned integer
+        set low to 0 as a 64 bit unsigned integer
+        loop place from 0 to 22:
+            set digit to the index of (the substring of globalId from place spanning 1 bytes) in alphabet
+            if digit < 0:
+                return the bim refused id
+            set width to 6
+            if place = 0:
+                set width to 2
+            set carried to low shifted right by ((64 - width) as a 64 bit unsigned integer)
+            set high to (high shifted left by (width as a 64 bit unsigned integer)) bitwise or carried
+            set low to (low shifted left by (width as a 64 bit unsigned integer)) bitwise or (digit as a 64 bit unsigned integer)
+        set tagMask to (1 as a 64 bit unsigned integer) shifted left by (56 as a 64 bit unsigned integer)
+        set tag to high bitwise and (tagMask - (1 as a 64 bit unsigned integer))
+        if tag != (5003681244157113 as a 64 bit unsigned integer):
+            return the bim refused id
+        return low as a 64 bit integer
+
+# Each instance of `sourceList` flagged in `flags`.
+local function flag bim ifc sources {a pointer to a list:sourceList} in {a pointer to a list:flags}:
+    execute:
+        loop cursor from 0 to the length of sourceList:
+            set sourceId to the item at cursor in sourceList
+            if (sourceId >= 0) and (sourceId < (the length of flags)):
+                replace item at index sourceId in flags with true
+
+# The items of `items` whose source (the same place in `sources`) is
+# flagged in `flags`, taken out of both.
+local function leave flagged {a pointer to a list:flags} out of {a pointer to a list:items} sourced {a pointer to a list:sources}:
+    execute:
+        set flagCount to the length of flags
+        set cursor to (the length of sources) - 1
+        loop while cursor >= 0:
+            set sourceId to the item at cursor in sources
+            set isFlagged to false
+            if (sourceId >= 0) and (sourceId < flagCount):
+                set isFlagged to the item at sourceId in flags
+            if isFlagged:
+                remove item cursor from items
+                remove item cursor from sources
+            set cursor to cursor - 1
+
+# The records of `stepFile` gathered into `nativeSet`: each record set's
+# name, the first entity it is given to and that entity's GlobalId, and its
+# lines; the GlobalId's key of each storey. What the sets stand for, and
+# what that aggregates, is skipped by the import and taken out of the
+# walls, slabs, members, shaped members and units the geometry made; the
+# property sets and attributes of the entity of a member's or a system's
+# record are gathered for the element it becomes.
+function gather bim ifc records of {bim step file record:stepFile} into {a pointer to a bim ifc native set record:nativeSet}:
+    execute:
+        set instanceCount to the length of (stepFile's starts)
+        loop storeyCursor from 0 to the length of (nativeSet's storeySources's values):
+            set storeyValue to the bim step instance (the item at storeyCursor in (nativeSet's storeySources's values)) in stepFile
+            append (the bim element key of ifc global id (the bim step string of (the bim step argument 0 of storeyValue) in storeyValue)) to (nativeSet's storeyKeys's values)
+            free bim step instance storeyValue
+        set standsFor to an empty list of a boolean
+        loop instanceCursor from 0 to instanceCount:
+            append false to standsFor
+        set relations to the bim step instances of type (the string form of "IFCRELDEFINESBYPROPERTIES") in stepFile
+        loop relationCursor from 0 to the length of relations:
+            set relation to the bim step instance (the item at relationCursor in relations) in stepFile
+            set definitionId to the bim step reference of (the bim step argument 5 of relation) in relation
+            set isSet to false
+            if bim step file stepFile holds definitionId:
+                set isSet to bim step instance definitionId is a "IFCPROPERTYSET" in stepFile
+            if isSet:
+                set definition to the bim step instance definitionId in stepFile
+                set setName to the bim step string of (the bim step argument 2 of definition) in definition
+                if bim ifc set setName holds a record:
+                    set objectsNode to the bim step argument 4 of relation
+                    set firstObject to -1
+                    loop objectCursor from 0 to the bim step count of objectsNode in relation:
+                        set objectId to the bim step reference of (the bim step member objectCursor of objectsNode in relation) in relation
+                        if (objectId >= 0) and (objectId < instanceCount):
+                            if firstObject < 0:
+                                set firstObject to objectId
+                            if bim ifc record set setName stands for its entities:
+                                replace item at index objectId in standsFor with true
+                    set carrierGuid to the string form of ""
+                    if firstObject >= 0:
+                        set carrierValue to the bim step instance firstObject in stepFile
+                        set carrierGuid to the bim step string of (the bim step argument 0 of carrierValue) in carrierValue
+                        free bim step instance carrierValue
+                    set setIndex to the length of (nativeSet's recordSets's values)
+                    append setName to (nativeSet's recordSets's values)
+                    append firstObject to (nativeSet's recordCarriers's values)
+                    append carrierGuid to (nativeSet's recordGuids's values)
+                    set listNode to the bim step argument 4 of definition
+                    loop memberCursor from 0 to the bim step count of listNode in definition:
+                        set propertyId to the bim step reference of (the bim step member memberCursor of listNode in definition) in definition
+                        if bim step file stepFile holds propertyId:
+                            if bim step instance propertyId is a "IFCPROPERTYSINGLEVALUE" in stepFile:
+                                set property to the bim step instance propertyId in stepFile
+                                append (the bim ifc value text of (the bim step argument 2 of property) in property) to (nativeSet's recordLines's values)
+                                append setIndex to (nativeSet's recordLineSets's values)
+                                free bim step instance property
+                free bim step instance definition
+            free bim step instance relation
+        free relations
+        # The name of the IFC type of each wall, slab and member made.
+        set typedWanted to an empty list of a boolean
+        loop instanceCursor from 0 to instanceCount:
+            append false to typedWanted
+        flag bim ifc sources (nativeSet's wallSources's values) in typedWanted
+        flag bim ifc sources (nativeSet's slabSources's values) in typedWanted
+        flag bim ifc sources (nativeSet's linearSources's values) in typedWanted
+        set typings to the bim step instances of type (the string form of "IFCRELDEFINESBYTYPE") in stepFile
+        loop typingCursor from 0 to the length of typings:
+            set typing to the bim step instance (the item at typingCursor in typings) in stepFile
+            set typeId to the bim step reference of (the bim step argument 5 of typing) in typing
+            if bim step file stepFile holds typeId:
+                set typeObject to the bim step instance typeId in stepFile
+                set typeName to the bim step string of (the bim step argument 2 of typeObject) in typeObject
+                free bim step instance typeObject
+                if (the length of typeName) > 0:
+                    set objectsNode to the bim step argument 4 of typing
+                    loop objectCursor from 0 to the bim step count of objectsNode in typing:
+                        set objectId to the bim step reference of (the bim step member objectCursor of objectsNode in typing) in typing
+                        if (objectId >= 0) and (objectId < instanceCount):
+                            if the item at objectId in typedWanted:
+                                append objectId to (nativeSet's typedSources's values)
+                                append typeName to (nativeSet's typedNames's values)
+            free bim step instance typing
+        free typings
+        free typedWanted
+        if (the length of (nativeSet's recordSets's values)) = 0:
+            free standsFor
+            return nothing
+        # What those entities aggregate (a system's panels, an assembly's
+        # plates, welds and bolts) stands for the record as well.
+        set aggregations to the bim step instances of type (the string form of "IFCRELAGGREGATES") in stepFile
+        loop passCursor from 0 to 3:
+            loop relationCursor from 0 to the length of aggregations:
+                set relation to the bim step instance (the item at relationCursor in aggregations) in stepFile
+                set wholeId to the bim step reference of (the bim step argument 4 of relation) in relation
+                if (wholeId >= 0) and (wholeId < instanceCount):
+                    if the item at wholeId in standsFor:
+                        set related to the bim step argument 5 of relation
+                        loop memberCursor from 0 to the bim step count of related in relation:
+                            set partId to the bim step reference of (the bim step member memberCursor of related in relation) in relation
+                            if (partId >= 0) and (partId < instanceCount):
+                                replace item at index partId in standsFor with true
+                free bim step instance relation
+        free aggregations
+        loop instanceCursor from 0 to instanceCount:
+            if the item at instanceCursor in standsFor:
+                append instanceCursor to (nativeSet's skipped's values)
+        # The geometry's elements made of them are left out; a fitting
+        # listed into a member left out goes with it.
+        set linearCount to the length of (nativeSet's linears's values)
+        set keptAt to an empty list of an integer
+        set keptCount to 0
+        loop linearCursor from 0 to linearCount:
+            set linearSource to the item at linearCursor in (nativeSet's linearSources's values)
+            set dropped to false
+            if (linearSource >= 0) and (linearSource < instanceCount):
+                set dropped to the item at linearSource in standsFor
+            if dropped:
+                append -1 to keptAt
+            else:
+                append keptCount to keptAt
+                set keptCount to keptCount + 1
+        set fittingCursor to (the length of (nativeSet's fittingSources's values)) - 1
+        loop while fittingCursor >= 0:
+            set intoLinear to the item at fittingCursor in (nativeSet's fittingInto's values)
+            set movedTo to -1
+            if (intoLinear >= 0) and (intoLinear < linearCount):
+                set movedTo to the item at intoLinear in keptAt
+            if movedTo < 0:
+                remove item fittingCursor from (nativeSet's fittingSources's values)
+                remove item fittingCursor from (nativeSet's fittingInto's values)
+            else:
+                replace item at index fittingCursor in (nativeSet's fittingInto's values) with movedTo
+            set fittingCursor to fittingCursor - 1
+        free keptAt
+        leave flagged standsFor out of (nativeSet's linears's values) sourced (nativeSet's linearSources's values)
+        leave flagged standsFor out of (nativeSet's shaped's values) sourced (nativeSet's shapedSources's values)
+        leave flagged standsFor out of (nativeSet's slabs's values) sourced (nativeSet's slabSources's values)
+        leave flagged standsFor out of (nativeSet's placements's values) sourced (nativeSet's placementSources's values)
+        free standsFor
+        # A member's or a system's entity keeps its properties and what it was.
+        loop setCursor from 0 to the length of (nativeSet's recordSets's values):
+            set setName to the item at setCursor in (nativeSet's recordSets's values)
+            set carrierId to the item at setCursor in (nativeSet's recordCarriers's values)
+            if (carrierId >= 0) and ((setName = (the string form of "OBS_Linear")) or (setName = (the string form of "OBS_System"))):
+                note bim ifc attributes of carrierId in stepFile to (nativeSet's psets's values)
+
+# The id `oldId` of the exporting model is given in this model: the last
+# such pair of `oldIds` and `newIds`, else the refused id.
+local function the bim id mapped from {a 64 bit integer:oldId} by {a pointer to a list:oldIds} to {a pointer to a list:newIds}:
+    execute:
+        set cursor to (the length of oldIds) - 1
+        loop while cursor >= 0:
+            if (the item at cursor in oldIds) = oldId:
+                return the item at cursor in newIds
+            set cursor to cursor - 1
+        return the bim refused id
+
+# The id field `fieldIndex` of `tokens` read and mapped, first by the
+# set's own pairs, then by the model's; the refused id when it reads as no
+# number or maps to nothing.
+local function the bim record field {integer:fieldIndex} of {a pointer to a list:tokens} mapped by {a pointer to a list:ownOld} to {a pointer to a list:ownNew} or {a pointer to a list:oldIds} to {a pointer to a list:newIds}:
+    execute:
+        if fieldIndex >= (the length of tokens):
+            return the bim refused id
+        set reading to the bim whole reading of (the item at fieldIndex in tokens)
+        if reading's valid = false:
+            return the bim refused id
+        set foundId to the bim id mapped from reading's value by ownOld to ownNew
+        if foundId = the bim refused id:
+            set foundId to the bim id mapped from reading's value by oldIds to newIds
+        return foundId
+
+# Whether id field `fieldIndex` of `tokens` names no element (the refused id).
+local function the bim record field {integer:fieldIndex} of {a pointer to a list:tokens} is empty:
+    execute:
+        if fieldIndex >= (the length of tokens):
+            return true
+        set reading to the bim whole reading of (the item at fieldIndex in tokens)
+        return reading's valid and (reading's value = the bim refused id)
+
+# The level named `levelName` in `modelValue`, or the refused id.
+local function the bim level named {a string:levelName} in {bim model record:modelValue}:
+    execute:
+        loop levelCursor from 0 to the length of (modelValue's levels's values):
+            set levelValue to the item at levelCursor in (modelValue's levels's values)
+            if levelValue's name = levelName:
+                return levelValue's id
+        return the bim refused id
+
+# The tops of the walls made of `nativeSet` as the export wrote them
+# (OBS_WallTopConstraint: held at a level by its name, or attached to
+# plates by their ids, with the offset above it): held or attached again,
+# the plates' ids mapped by `oldIds` to `newIds`.
+local function hold bim ifc wall tops of {bim ifc native set record:nativeSet} mapped by {a pointer to a list:oldIds} to {a pointer to a list:newIds} in {a pointer to a bim model record:target}:
+    execute:
+        set setName to the string form of "OBS_WallTopConstraint"
+        set psetIndex to the bim pset index of (nativeSet's psets's values)
+        loop entryCursor from 0 to the length of (nativeSet's psets's values):
+            set entry to the item at entryCursor in (nativeSet's psets's values)
+            if (entry's setName = setName) and (entry's name = (the string form of "TopConstraint")):
+                set sourceId to (entry's elementId) as an integer
+                set targetText to the string form of ""
+                set offsetValue to 0.0
+                set entryAt to the item at sourceId in (psetIndex's heads)
+                loop while entryAt >= 0:
+                    set sibling to the item at entryAt in (nativeSet's psets's values)
+                    if sibling's setName = setName:
+                        if sibling's name = (the string form of "TopTarget"):
+                            set targetText to sibling's value
+                        if sibling's name = (the string form of "TopOffset"):
+                            set offsetReading to the bim real reading of sibling's value
+                            if offsetReading's valid:
+                                set offsetValue to offsetReading's value
+                    set entryAt to the item at entryAt in (psetIndex's nexts)
+                set wallKey to the bim element key of ifc global id (the bim ifc global id of indexed source sourceId through psetIndex of (nativeSet's psets's values))
+                set wallId to the bim id mapped from wallKey by oldIds to newIds
+                if (wallKey != the bim refused id) and ((the bim wall index of wallId in (@intrinsic("dereference", target)))'s valid):
+                    set held to false
+                    if entry's value = (the string form of "Up to level"):
+                        set levelId to the bim level named targetText in (@intrinsic("dereference", target))
+                        if levelId != the bim refused id:
+                            set held to hold bim wall wallId top at level levelId in target
+                    else:
+                        set plateIds to an empty list of a 64 bit integer
+                        set pieces to targetText split at ","
+                        loop pieceCursor from 0 to the length of pieces:
+                            set plateReading to the bim whole reading of (the item at pieceCursor in pieces)
+                            if plateReading's valid:
+                                set plateId to the bim id mapped from plateReading's value by oldIds to newIds
+                                if plateId != the bim refused id:
+                                    append plateId to plateIds
+                        free pieces
+                        if (the length of plateIds) > 0:
+                            set held to attach bim wall wallId top to plates plateIds in target
+                        free plateIds
+                    if held and (offsetValue != 0.0):
+                        ignore set bim wall wallId top offset to offsetValue in target
+        free bim pset index psetIndex
+
+# The records of `nativeSet` made in `target`: the model's own pairs of ids
+# first (the levels of the storeys, the elements made of the file's
+# entities), then each record set in the order the records depend on one
+# another (members, systems, reinforcement, joints, connections). Call it
+# after the elements the geometry makes (`add bim ifc natives`, `add bim
+# ifc profiled members`), in the same transaction.
+function add bim ifc records of {bim ifc native set record:nativeSet} to {a pointer to a bim model record:target}:
+    execute:
+        set landing to @intrinsic("construct", a bim ifc record landing record, 0, 0, 0, 0, 0, 0, the string form of "")
+        set setCount to the length of (nativeSet's recordSets's values)
+        set constraintCount to 0
+        loop entryCursor from 0 to the length of (nativeSet's psets's values):
+            if (the item at entryCursor in (nativeSet's psets's values))'s setName = (the string form of "OBS_WallTopConstraint"):
+                set constraintCount to constraintCount + 1
+        if (setCount = 0) and (constraintCount = 0):
+            return landing
+        set oldIds to an empty list of a 64 bit integer
+        set newIds to an empty list of a 64 bit integer
+        set levelCounts to @intrinsic("construct", a bim ifc native count record, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        loop storeyCursor from 0 to the length of (nativeSet's storeyKeys's values):
+            set storeyKey to the item at storeyCursor in (nativeSet's storeyKeys's values)
+            if storeyKey != the bim refused id:
+                append storeyKey to oldIds
+                append (the bim level for ifc storey storeyCursor of nativeSet in target counting (the address of levelCounts)) to newIds
+        set attributeSet to the bim ifc attribute set name
+        loop propertyCursor from 0 to the length of (target's properties's values):
+            set entry to the item at propertyCursor in (target's properties's values)
+            if (entry's setName = attributeSet) and (entry's name = (the string form of "GlobalId")):
+                set elementKey to the bim element key of ifc global id entry's value
+                if elementKey != the bim refused id:
+                    append elementKey to oldIds
+                    append entry's elementId to newIds
+        if constraintCount > 0:
+            hold bim ifc wall tops of nativeSet mapped by oldIds to newIds in target
+        # Where each set's lines start and end.
+        set firstLines to an empty list of an integer
+        set lineEnds to an empty list of an integer
+        loop setCursor from 0 to setCount:
+            append -1 to firstLines
+            append -1 to lineEnds
+        loop lineCursor from 0 to the length of (nativeSet's recordLines's values):
+            set owningSet to the item at lineCursor in (nativeSet's recordLineSets's values)
+            if (the item at owningSet in firstLines) < 0:
+                replace item at index owningSet in firstLines with lineCursor
+            replace item at index owningSet in lineEnds with (lineCursor + 1)
+        set takenIds to the bim promoted ids of (@intrinsic("dereference", target))
+        set takenSet to the bim guid set of takenIds
+        set firstFresh to target's nextId
+        # The lines to read (each with its set), the settings lines after
+        # them in the order of their owners, and each set's main record.
+        set outLines to an empty list of a string
+        set outSets to an empty list of an integer
+        set settingLines to an empty list of a string
+        set settingOwners to an empty list of a 64 bit integer
+        set settingSets to an empty list of an integer
+        set mainIds to an empty list of a 64 bit integer
+        set typeIds to an empty list of a 64 bit integer
+        set typeNames to an empty list of a string
+        loop setCursor from 0 to setCount:
+            append (the bim refused id) to mainIds
+        set kindOrder to (the string form of "OBS_Linear OBS_System OBS_Reinforcement OBS_PrecastJoint OBS_Connection OBS_Records") split at " "
+        loop orderCursor from 0 to the length of kindOrder:
+            loop setCursor from 0 to setCount:
+                set setName to the item at setCursor in (nativeSet's recordSets's values)
+                set setGuid to the item at setCursor in (nativeSet's recordGuids's values)
+                set alreadyMade to false
+                if (the length of setGuid) = 22:
+                    set alreadyMade to bim guid setGuid is in set takenSet
+                if (setName = (the item at orderCursor in kindOrder)) and ((alreadyMade = false) and ((the item at setCursor in firstLines) >= 0)):
+                    set ownOld to an empty list of a 64 bit integer
+                    set ownNew to an empty list of a 64 bit integer
+                    set setLines to an empty list of a string
+                    set setSettings to an empty list of a string
+                    set setSettingOwners to an empty list of a 64 bit integer
+                    set complete to true
+                    set mainId to the bim refused id
+                    set layersKept to true
+                    # The records first, then their settings and properties (the
+                    # file writes those after every element).
+                    loop linePass from 0 to 2:
+                        loop lineCursor from (the item at setCursor in firstLines) to (the item at setCursor in lineEnds):
+                            set tokens to (the item at lineCursor in (nativeSet's recordLines's values)) split at " "
+                            set lineKind to the item at 0 in tokens
+                            set lateKind to (lineKind = (the string form of "settings")) or (lineKind = (the string form of "property"))
+                            # A panel type's layers follow it, and go where it goes.
+                            if lineKind != (the string form of "layer"):
+                                set layersKept to true
+                            if lateKind = (linePass = 1):
+                                set keepLine to true
+                                if lineKind = (the string form of "layer"):
+                                    set keepLine to layersKept
+                                # Its own id, a fresh one here; a type an earlier set
+                                # made already is that type.
+                                set isType to ((lineKind = (the string form of "lineartype")) or (lineKind = (the string form of "walltype"))) or (lineKind = (the string form of "planartype"))
+                                set definesOwn to (isType or (lineKind = (the string form of "linear"))) or ((lineKind = (the string form of "curtain")) or (lineKind = (the string form of "corbel")))
+                                set definesOwn to definesOwn or (((lineKind = (the string form of "precastjoint")) or (lineKind = (the string form of "reinforcement"))) or (lineKind = (the string form of "connection")))
+                                if definesOwn and ((the length of tokens) > 1):
+                                    set ownReading to the bim whole reading of (the item at 1 in tokens)
+                                    if ownReading's valid = false:
+                                        set complete to false
+                                    else if isType and ((the bim id mapped from ownReading's value by oldIds to newIds) != the bim refused id):
+                                        set keepLine to false
+                                        set layersKept to false
+                                    else:
+                                        set fresh to the bim new id in target
+                                        append ownReading's value to ownOld
+                                        append fresh to ownNew
+                                        replace item at index 1 in tokens with (the string form of fresh)
+                                        # A member type keeps the name it had.
+                                        if (lineKind = (the string form of "lineartype")) and ((the length of tokens) > 7):
+                                            set nameParts to an empty list of a string
+                                            loop namePart from 7 to the length of tokens:
+                                                append (the item at namePart in tokens) to nameParts
+                                            append fresh to typeIds
+                                            append (nameParts joined with " ") to typeNames
+                                            free nameParts
+                                        if (mainId = the bim refused id) and (isType = false):
+                                            set mainId to fresh
+                                # The ids it names.
+                                set wantedFields to an empty list of an integer
+                                set optionalFields to an empty list of an integer
+                                if lineKind = (the string form of "linear"):
+                                    append 2 to wantedFields
+                                    append 3 to wantedFields
+                                if (lineKind = (the string form of "curtain")) or (lineKind = (the string form of "corbel")):
+                                    append 2 to wantedFields
+                                if lineKind = (the string form of "precastjoint"):
+                                    append 3 to wantedFields
+                                    append 4 to wantedFields
+                                if lineKind = (the string form of "reinforcement"):
+                                    append 2 to wantedFields
+                                    if (the bim record field 3 of tokens is empty) = false:
+                                        append 3 to wantedFields
+                                    if (the length of tokens) >= 46:
+                                        append 45 to optionalFields
+                                if lineKind = (the string form of "connection"):
+                                    append 2 to wantedFields
+                                if lineKind = (the string form of "connectionmember"):
+                                    append 1 to wantedFields
+                                    append 2 to wantedFields
+                                if lineKind = (the string form of "connectionpart"):
+                                    append 1 to wantedFields
+                                    append 3 to optionalFields
+                                if lineKind = (the string form of "connectionfastener"):
+                                    append 1 to wantedFields
+                                loop fieldCursor from 0 to the length of wantedFields:
+                                    set fieldIndex to the item at fieldCursor in wantedFields
+                                    set mappedId to the bim record field fieldIndex of tokens mapped by ownOld to ownNew or oldIds to newIds
+                                    if mappedId = the bim refused id:
+                                        set complete to false
+                                    else:
+                                        replace item at index fieldIndex in tokens with (the string form of mappedId)
+                                loop fieldCursor from 0 to the length of optionalFields:
+                                    set fieldIndex to the item at fieldCursor in optionalFields
+                                    if (the bim record field fieldIndex of tokens is empty) = false:
+                                        set mappedId to the bim record field fieldIndex of tokens mapped by ownOld to ownNew or oldIds to newIds
+                                        replace item at index fieldIndex in tokens with (the string form of mappedId)
+                                free wantedFields
+                                free optionalFields
+                                if lateKind:
+                                    # Only the settings and properties of what
+                                    # this set makes.
+                                    set keepLine to false
+                                    if (the length of tokens) > 1:
+                                        set ownerReading to the bim whole reading of (the item at 1 in tokens)
+                                        if ownerReading's valid:
+                                            set ownerId to the bim id mapped from ownerReading's value by ownOld to ownNew
+                                            if ownerId != the bim refused id:
+                                                replace item at index 1 in tokens with (the string form of ownerId)
+                                                # A building system's panel types are ids.
+                                                if lineKind = (the string form of "settings"):
+                                                    set pairCursor to 3
+                                                    loop while (pairCursor + 1) < (the length of tokens):
+                                                        set codeReading to the bim whole reading of (the item at pairCursor in tokens)
+                                                        if codeReading's valid and ((codeReading's value >= ((bim panel type setting) as a 64 bit integer)) and (codeReading's value < ((bim connection setting) as a 64 bit integer))):
+                                                            set panelId to the bim record field (pairCursor + 1) of tokens mapped by ownOld to ownNew or oldIds to newIds
+                                                            if panelId != the bim refused id:
+                                                                replace item at index (pairCursor + 1) in tokens with (the string form of panelId)
+                                                        set pairCursor to pairCursor + 2
+                                                append (tokens joined with " ") to setSettings
+                                                append ownerId to setSettingOwners
+                                if keepLine:
+                                    append (tokens joined with " ") to setLines
+                            free tokens
+                    if complete and ((the length of setLines) > 0):
+                        loop ownCursor from 0 to the length of ownOld:
+                            append (the item at ownCursor in ownOld) to oldIds
+                            append (the item at ownCursor in ownNew) to newIds
+                        loop outCursor from 0 to the length of setLines:
+                            append (the item at outCursor in setLines) to outLines
+                            append setCursor to outSets
+                        loop outCursor from 0 to the length of setSettings:
+                            append (the item at outCursor in setSettings) to settingLines
+                            append (the item at outCursor in setSettingOwners) to settingOwners
+                            append setCursor to settingSets
+                        replace item at index setCursor in mainIds with mainId
+                    else:
+                        set landing's leftOut to landing's leftOut + 1
+                    free ownOld
+                    free ownNew
+                    free setLines
+                    free setSettings
+                    free setSettingOwners
+        free kindOrder
+        free takenIds
+        free bim guid set takenSet
+        free firstLines
+        free lineEnds
+        # The settings lines in the order of their owners, after every
+        # record, as the native file has them.
+        set settingCursor to 1
+        loop while settingCursor < (the length of settingOwners):
+            set backCursor to settingCursor
+            loop while backCursor > 0:
+                set earlierOwner to the item at (backCursor - 1) in settingOwners
+                set laterOwner to the item at backCursor in settingOwners
+                if earlierOwner > laterOwner:
+                    set heldLine to the item at backCursor in settingLines
+                    set heldSet to the item at backCursor in settingSets
+                    replace item at index backCursor in settingOwners with earlierOwner
+                    replace item at index backCursor in settingLines with (the item at (backCursor - 1) in settingLines)
+                    replace item at index backCursor in settingSets with (the item at (backCursor - 1) in settingSets)
+                    replace item at index (backCursor - 1) in settingOwners with laterOwner
+                    replace item at index (backCursor - 1) in settingLines with heldLine
+                    replace item at index (backCursor - 1) in settingSets with heldSet
+                    set backCursor to backCursor - 1
+                else:
+                    set backCursor to 0
+            set settingCursor to settingCursor + 1
+        loop settingCursor from 0 to the length of settingLines:
+            append (the item at settingCursor in settingLines) to outLines
+            append (the item at settingCursor in settingSets) to outSets
+        free settingLines
+        free settingOwners
+        free settingSets
+        if (the length of outLines) = 0:
+            free outLines
+            free outSets
+            free oldIds
+            free newIds
+            free mainIds
+            free typeIds
+            free typeNames
+            return landing
+        # The model's text with the records after it, read as the native
+        # file is; a set whose line the reader refuses is left out and the
+        # rest read again.
+        set baseText to the bim file text of (@intrinsic("dereference", target))
+        set baseLines to baseText split at "\n"
+        set baseCount to the length of baseLines
+        free baseLines
+        set droppedSets to an empty list of a boolean
+        loop setCursor from 0 to setCount:
+            append false to droppedSets
+        set parsedWell to false
+        set parsedModel to an empty bim model
+        set attempt to 0
+        loop while (parsedWell = false) and (attempt < 64):
+            set attempt to attempt + 1
+            set readLines to an empty list of a string
+            set readSets to an empty list of an integer
+            loop outCursor from 0 to the length of outLines:
+                set outSet to the item at outCursor in outSets
+                if (the item at outSet in droppedSets) = false:
+                    append (the item at outCursor in outLines) to readLines
+                    append outSet to readSets
+            set parsed to the bim model parsed from ((baseText + (the string form of "\n")) + (readLines joined with "\n"))
+            if parsed's valid:
+                set parsedWell to true
+                set parsedModel to parsed's modelValue
+            else:
+                # "line N: reason": a line of the records leaves its set out.
+                set refusedLine to -1
+                set refusalText to parsed's message
+                if refusalText starts with "line ":
+                    set colonAt to the index of (the string form of ":") in refusalText
+                    if colonAt > 5:
+                        set numberReading to the bim whole reading of (the substring of refusalText from 5 spanning (colonAt - 5) bytes)
+                        if numberReading's valid:
+                            set refusedLine to ((numberReading's value) as an integer) - (baseCount + 1)
+                if (refusedLine >= 0) and (refusedLine < (the length of readSets)):
+                    replace item at index (the item at refusedLine in readSets) in droppedSets with true
+                    set landing's leftOut to landing's leftOut + 1
+                else:
+                    set landing's refusal to refusalText
+                    set attempt to 64
+            free readLines
+            free readSets
+        free outLines
+        free outSets
+        if parsedWell:
+            # What the reading holds of the records, taken over.
+            loop cursor from 0 to the length of (parsedModel's wallTypes's values):
+                set planarType to the item at cursor in (parsedModel's wallTypes's values)
+                if planarType's id >= firstFresh:
+                    append planarType to (target's wallTypes's values)
+            loop cursor from 0 to the length of (parsedModel's linearTypes's values):
+                set linearType to the item at cursor in (parsedModel's linearTypes's values)
+                if linearType's id >= firstFresh:
+                    append linearType to (target's linearTypes's values)
+            loop cursor from 0 to the length of (parsedModel's linears's values):
+                set linearValue to the item at cursor in (parsedModel's linears's values)
+                if linearValue's id >= firstFresh:
+                    append linearValue to (target's linears's values)
+                    set landing's linears to landing's linears + 1
+            loop cursor from 0 to the length of (parsedModel's curtains's values):
+                set curtainValue to the item at cursor in (parsedModel's curtains's values)
+                if curtainValue's id >= firstFresh:
+                    append curtainValue to (target's curtains's values)
+                    set landing's systems to landing's systems + 1
+            loop cursor from 0 to the length of (parsedModel's corbels's values):
+                set corbelValue to the item at cursor in (parsedModel's corbels's values)
+                if corbelValue's id >= firstFresh:
+                    append corbelValue to (target's corbels's values)
+            loop cursor from 0 to the length of (parsedModel's reinforcements's values):
+                set spec to the item at cursor in (parsedModel's reinforcements's values)
+                if spec's id >= firstFresh:
+                    append spec to (target's reinforcements's values)
+                    set landing's reinforcements to landing's reinforcements + 1
+            loop cursor from 0 to the length of (parsedModel's precastJoints's values):
+                set jointValue to the item at cursor in (parsedModel's precastJoints's values)
+                if jointValue's id >= firstFresh:
+                    append jointValue to (target's precastJoints's values)
+                    set landing's joints to landing's joints + 1
+            loop cursor from 0 to the length of (parsedModel's connections's values):
+                set spec to the item at cursor in (parsedModel's connections's values)
+                if spec's id >= firstFresh:
+                    append spec to (target's connections's values)
+                    set landing's connections to landing's connections + 1
+            loop cursor from 0 to the length of (parsedModel's settings's values):
+                set entry to the item at cursor in (parsedModel's settings's values)
+                if entry's elementId >= firstFresh:
+                    restore bim setting entry's code of entry's elementId to entry's value keeping true in target
+            loop cursor from 0 to the length of (parsedModel's properties's values):
+                set propertyEntry to the item at cursor in (parsedModel's properties's values)
+                if propertyEntry's elementId >= firstFresh:
+                    append propertyEntry to (target's properties's values)
+            # A member type renamed by the naming rules among this model's
+            # types is given the name it had.
+            loop typeCursor from 0 to the length of typeIds:
+                set typeFound to the bim linear type index of (the item at typeCursor in typeIds) in (@intrinsic("dereference", target))
+                if typeFound's valid:
+                    set keptName to the item at typeCursor in typeNames
+                    if (the item at typeFound's position in (target's linearTypes's values))'s name != keptName:
+                        give bim ifc type (the item at typeCursor in typeIds) the name keptName in target
+            # A member or a system keeps its entity's properties; every
+            # record is listed as taken over by its entity's GlobalId.
+            set psetIndex to the bim pset index of (nativeSet's psets's values)
+            loop setCursor from 0 to setCount:
+                set mainId to the item at setCursor in mainIds
+                if (mainId != the bim refused id) and ((the item at setCursor in droppedSets) = false):
+                    set setName to the item at setCursor in (nativeSet's recordSets's values)
+                    if (setName = (the string form of "OBS_Linear")) or (setName = (the string form of "OBS_System")):
+                        hand bim ifc psets of source (the item at setCursor in (nativeSet's recordCarriers's values)) through psetIndex of (nativeSet's psets's values) to mainId in target
+                    set setGuid to the item at setCursor in (nativeSet's recordGuids's values)
+                    if (the length of setGuid) = 22:
+                        note bim guid setGuid promoted as mainId in target
+                    note bim change of mainId in target
+            free bim pset index psetIndex
+        free droppedSets
+        free typeIds
+        free typeNames
+        free oldIds
+        free newIds
+        free mainIds
+        return landing
+
+# What was made of the records, for a message: "4 members, 2 systems, 170
+# reinforcement, 12 connections, 30 joints from their records; ".
+function the bim ifc record text of {bim ifc record landing record:landing}:
+    execute:
+        set summary to the string form of ""
+        set parts to an empty list of a string
+        if landing's linears > 0:
+            append ((the string form of landing's linears) + (the string form of " members")) to parts
+        if landing's systems > 0:
+            append ((the string form of landing's systems) + (the string form of " systems")) to parts
+        if landing's reinforcements > 0:
+            append ((the string form of landing's reinforcements) + (the string form of " reinforcement")) to parts
+        if landing's connections > 0:
+            append ((the string form of landing's connections) + (the string form of " connections")) to parts
+        if landing's joints > 0:
+            append ((the string form of landing's joints) + (the string form of " joints")) to parts
+        if (the length of parts) > 0:
+            set summary to (parts joined with ", ") + (the string form of " from their records; ")
+        if landing's leftOut > 0:
+            set summary to (summary + (the string form of landing's leftOut)) + (the string form of " records left out; ")
+        if (the length of landing's refusal) > 0:
+            set summary to (summary + landing's refusal) + (the string form of "; ")
+        free parts
+        return summary
