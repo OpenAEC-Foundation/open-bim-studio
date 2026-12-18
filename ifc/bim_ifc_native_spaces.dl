@@ -1,0 +1,497 @@
+# SPDX-License-Identifier: MPL-2.0
+# Rooms, systems and equipment read back as the model's own (with
+# `bim_ifc_native.dl`):
+#
+# A room: an IfcSpace that is one upright extrusion becomes a room object
+# on its storey, its LongName its name and its Name its number (the
+# application's export writes a room so: Name the number, LongName the
+# name), else its Name its name; as high as its extrusion; with its
+# property sets (the dwelling it belongs to among them). The base
+# quantities written with it (Qto_SpaceBaseQuantities) are the export's
+# own and are not kept. A region the application derives from the walls
+# and writes as a space of its own (GlobalId kind 9, named by its area) is
+# no room: it is left out, for the model derives it again.
+#
+# A system: an IfcDistributionSystem whose predefined type names a
+# discipline the model knows becomes a system of that discipline with the
+# elements assigned to it (IfcRelAssignsToGroup) that were made native.
+#
+# A piece of equipment: the application writes with each unit of an
+# equipment type the type's kind and sizes (property set OBS_Equipment,
+# whole millimetres; `ifc/bim_ifc.dl`). A unit read back with it is an
+# instance of an equipment type of that kind and those sizes (one type for
+# all units alike), so that it is a radiator, a WC or a lift again, with
+# its ports, symbol and properties, rather than a component of the file's
+# triangles.
+import ifc/bim_ifc_read.dl
+import ifc/bim_ifc_psets.dl
+import units/ifc/below/mep/common/bim_equipment.dl
+import lib/text.dl
+
+class:
+    patterns:
+        [a|] bim ifc native space record
+    members:
+        storey as an integer
+        name as a string
+        number as a string
+        outline as the type of (a cad topology list of a cad vector2)
+        foot as a 64 bit floating-point number
+        height as a 64 bit floating-point number
+
+class:
+    patterns:
+        [a|] bim ifc native system record
+    members:
+        name as a string
+        discipline as an integer
+        # The STEP instances assigned to it.
+        members as the type of (a cad topology list of an integer)
+
+# The set of properties the application writes with a unit of equipment.
+function the bim ifc equipment set name:
+    execute:
+        return the string form of "OBS_Equipment"
+
+# The names of the properties of that set: its kind, then each size in the
+# order of the size settings (`bim equipment width setting` on).
+function the bim ifc equipment property names:
+    execute:
+        return (the string form of "Kind Width Depth Height PortSize Mounting Pitch Pit Headroom Travel") split at " "
+
+# The start of the GlobalId the application gives a region it derives from
+# the walls (kind 9 of `the bim global id for kind`).
+local function the bim ifc derived region prefix:
+    execute:
+        return the string form of "094SRIKo2Kk"
+
+# The rooms of `stepFile`: each IfcSpace that is one upright extrusion
+# appended to `spaceList` (its STEP instance to `sourceList`, both made
+# native and left out of the import in `skippedList`); a derived region is
+# only left out.
+function append bim ifc spaces of {bim step file record:stepFile} among {a pointer to a list:containerOf} and {a pointer to a list:storeyAt} read by {a pointer to a bim ifc reader record:reader} to {a pointer to a list:spaceList} sourced {a pointer to a list:sourceList} skipping {a pointer to a list:skippedList} noting {a pointer to a list:entries}:
+    execute:
+        set spaceIds to the bim step instances of type (the string form of "IFCSPACE") in stepFile
+        set derivedPrefix to the bim ifc derived region prefix
+        loop spaceCursor from 0 to the length of spaceIds:
+            set spaceId to the item at spaceCursor in spaceIds
+            set spaceValue to the bim step instance spaceId in stepFile
+            set globalId to the bim step string of (the bim step argument 0 of spaceValue) in spaceValue
+            set spaceName to the bim step string of (the bim step argument 2 of spaceValue) in spaceValue
+            set longName to the string form of ""
+            if (the bim step argument count of spaceValue) > 7:
+                set longName to the bim step string of (the bim step argument 7 of spaceValue) in spaceValue
+            set placementId to the bim step reference of (the bim step argument 5 of spaceValue) in spaceValue
+            set shapeId to the bim step reference of (the bim step argument 6 of spaceValue) in spaceValue
+            free bim step instance spaceValue
+            set derived to false
+            if (the length of globalId) = 22:
+                set derived to (the substring of globalId from 0 spanning (the length of derivedPrefix) bytes) = derivedPrefix
+            if derived:
+                append spaceId to skippedList
+            else if shapeId >= 0:
+                set frame to the bim ifc object axes placementId in reader
+                set bodyId to the bim ifc body of shape shapeId in stepFile
+                set extrusions to the bim ifc extrusions of representation bodyId through frame in reader
+                if extrusions's found and ((the length of (extrusions's sweeps's values)) = 1):
+                    set sweep to the item at 0 in (extrusions's sweeps's values)
+                    set ring to extrusions's firstRing's values
+                    if ((sweep's z >= (0.99 * (the cad length of sweep))) and (sweep's z > 0.05)) and ((the length of ring) >= 3):
+                        set outline to a cad topology list of a cad vector2
+                        set foot to 1.0e30
+                        loop corner from 0 to the length of ring:
+                            set bottom to the item at corner in ring
+                            append (a cad vector2 with x bottom's x and y bottom's y) to (outline's values)
+                            set foot to the minimum of foot and bottom's z
+                        set roomName to spaceName
+                        set roomNumber to the string form of ""
+                        if (the length of longName) > 0:
+                            set roomName to longName
+                            set roomNumber to spaceName
+                        if (the length of roomName) = 0:
+                            set roomName to the string form of "Room"
+                        append (@intrinsic("construct", a bim ifc native space record, (the bim ifc storey of spaceId among containerOf and storeyAt), roomName, roomNumber, outline, foot, sweep's z)) to spaceList
+                        append spaceId to sourceList
+                        append spaceId to skippedList
+                        note bim ifc attributes of spaceId in stepFile to entries
+        free spaceIds
+
+# The discipline of a distribution system of IFC predefined type
+# `typeWord` (without its dots), or -1 for one the model has none for.
+function the bim discipline of ifc system type {a string:typeWord}:
+    execute:
+        if ((typeWord = (the string form of "DOMESTICCOLDWATER")) or (typeWord = (the string form of "DOMESTICHOTWATER"))) or (typeWord = (the string form of "WATERSUPPLY")):
+            return bim water discipline
+        if ((typeWord = (the string form of "DRAINAGE")) or (typeWord = (the string form of "SEWAGE"))) or (typeWord = (the string form of "WASTEWATER")):
+            return bim drainage discipline
+        if typeWord = (the string form of "HEATING"):
+            return bim heating discipline
+        if ((typeWord = (the string form of "VENTILATION")) or (typeWord = (the string form of "AIRCONDITIONING"))) or (typeWord = (the string form of "EXHAUST")):
+            return bim ventilation discipline
+        if (typeWord = (the string form of "RAINWATER")) or (typeWord = (the string form of "STORMWATER")):
+            return bim rainwater discipline
+        if ((typeWord = (the string form of "ELECTRICAL")) or (typeWord = (the string form of "LIGHTING"))) or (typeWord = (the string form of "POWERGENERATION")):
+            return bim electrical discipline
+        return -1
+
+# The distribution systems of `stepFile` of a discipline the model knows,
+# each with the STEP instances assigned to it.
+function the bim ifc systems of {bim step file record:stepFile}:
+    execute:
+        set systemList to a cad topology list of a bim ifc native system record
+        set instanceCount to the length of (stepFile's starts)
+        set systemAt to an empty list of an integer
+        loop instanceCursor from 0 to instanceCount:
+            append -1 to systemAt
+        set systemIds to the bim step instances of type (the string form of "IFCDISTRIBUTIONSYSTEM") in stepFile
+        loop systemCursor from 0 to the length of systemIds:
+            set systemId to the item at systemCursor in systemIds
+            set systemValue to the bim step instance systemId in stepFile
+            set systemName to the bim step string of (the bim step argument 2 of systemValue) in systemValue
+            set typeWord to the string form of ""
+            if (the bim step argument count of systemValue) > 6:
+                set typeWord to the bim step raw text of (the bim step argument 6 of systemValue) in systemValue
+            free bim step instance systemValue
+            set disciplineCode to the bim discipline of ifc system type ((typeWord with "." replaced by "") trimmed)
+            if disciplineCode >= 0:
+                if (the length of systemName) = 0:
+                    set systemName to the bim name of discipline disciplineCode
+                replace item at index systemId in systemAt with (the length of (systemList's values))
+                append (@intrinsic("construct", a bim ifc native system record, systemName, disciplineCode, a cad topology list of an integer)) to (systemList's values)
+        free systemIds
+        set relations to the bim step instances of type (the string form of "IFCRELASSIGNSTOGROUP") in stepFile
+        loop relationCursor from 0 to the length of relations:
+            set relation to the bim step instance (the item at relationCursor in relations) in stepFile
+            set groupId to the bim step reference of (the bim step argument 6 of relation) in relation
+            if (groupId >= 0) and (groupId < instanceCount):
+                set systemIndex to the item at groupId in systemAt
+                if systemIndex >= 0:
+                    set related to the bim step argument 4 of relation
+                    set held to the item at systemIndex in (systemList's values)
+                    loop memberCursor from 0 to the bim step count of related in relation:
+                        append (the bim step reference of (the bim step member memberCursor of related in relation) in relation) to (held's members's values)
+            free bim step instance relation
+        free relations
+        free systemAt
+        return systemList
+
+# The element made of STEP instance `sourceId` (`madeSources` and
+# `madeElements` pair them), or the refused id.
+function the bim element made of {integer:sourceId} among {a pointer to a list:madeSources} and {a pointer to a list:madeElements}:
+    execute:
+        loop cursor from 0 to the length of madeSources:
+            if (the item at cursor in madeSources) = sourceId:
+                return the item at cursor in madeElements
+        return the bim refused id
+
+# The systems of `systemList` added to `target` (one already there of the
+# same name and discipline is taken), each with the members made native;
+# a system none of whose members was is left out. How many were added.
+function add bim ifc systems {a pointer to a list:systemList} made of {a pointer to a list:madeSources} as {a pointer to a list:madeElements} to {a pointer to a bim model record:target}:
+    execute:
+        set added to 0
+        loop systemCursor from 0 to the length of systemList:
+            set nativeSystem to the item at systemCursor in systemList
+            set memberElements to an empty list of a 64 bit integer
+            loop memberCursor from 0 to the length of (nativeSystem's members's values):
+                set memberElement to the bim element made of (the item at memberCursor in (nativeSystem's members's values)) among madeSources and madeElements
+                if memberElement != the bim refused id:
+                    set listed to false
+                    loop listedCursor from 0 to the length of memberElements:
+                        if (the item at listedCursor in memberElements) = memberElement:
+                            set listed to true
+                    if listed = false:
+                        append memberElement to memberElements
+            if (the length of memberElements) > 0:
+                set systemId to the bim refused id
+                loop cursor from 0 to the length of (target's systems's values):
+                    set existing to the item at cursor in (target's systems's values)
+                    if (existing's name = nativeSystem's name) and (existing's discipline = nativeSystem's discipline):
+                        set systemId to existing's id
+                if systemId = the bim refused id:
+                    set systemId to add bim system named nativeSystem's name of discipline nativeSystem's discipline to target
+                    if systemId != the bim refused id:
+                        set added to added + 1
+                if systemId != the bim refused id:
+                    loop memberCursor from 0 to the length of memberElements:
+                        ignore (assign bim element (the item at memberCursor in memberElements) to system systemId in target)
+            free memberElements
+        return added
+
+# The rooms of `spaceList` (their STEP instances `sourceList`) added to
+# `target`, each on the level `storeyLevels` gives its storey (the first
+# level for none), with its property sets, its GlobalId listed as taken
+# over; one taken over before is left out. Each made room's source and id
+# appended to `madeSources` and `madeElements`. How many were made.
+function add bim ifc spaces {a pointer to a list:spaceList} sourced {a pointer to a list:sourceList} on {a pointer to a list:storeyLevels} through {bim pset index record:psetIndex} of {a pointer to a list:entries} taken {bim guid set record:takenSet} beside {a pointer to a bim guid set record:notedSet} recording {a pointer to a list:madeSources} and {a pointer to a list:madeElements} in {a pointer to a bim model record:target}:
+    execute:
+        set made to 0
+        loop spaceCursor from 0 to the length of spaceList:
+            set nativeSpace to the item at spaceCursor in spaceList
+            set spaceSource to the item at spaceCursor in sourceList
+            set spaceGuid to the bim ifc global id of indexed source spaceSource through psetIndex of entries
+            if ((bim guid spaceGuid is in set takenSet) = false) and ((the length of (target's levels's values)) > 0):
+                set levelId to (the item at 0 in (target's levels's values))'s id
+                if (nativeSpace's storey >= 0) and (nativeSpace's storey < (the length of storeyLevels)):
+                    set levelId to the item at nativeSpace's storey in storeyLevels
+                set fresh to add bim space object named nativeSpace's name numbered nativeSpace's number on levelId around (nativeSpace's outline's values) high nativeSpace's height to target
+                if fresh != the bim refused id:
+                    set made to made + 1
+                    hand bim ifc psets of source spaceSource through psetIndex of entries to fresh in target
+                    note bim guid spaceGuid first promoted as fresh beside set notedSet in target
+                    append spaceSource to madeSources
+                    append fresh to madeElements
+        return made
+
+# The kind and sizes the application wrote with unit `sourceId` (set
+# OBS_Equipment): the kind, then each size in millimetres; empty when it
+# has none, or names no kind the model knows.
+function the bim ifc equipment settings of source {integer:sourceId} through {bim pset index record:psetIndex} of {a pointer to a list:entries}:
+    execute:
+        set settingValues to an empty list of a 64 bit integer
+        set propertyNames to the bim ifc equipment property names
+        set found to an empty list of a boolean
+        loop nameCursor from 0 to the length of propertyNames:
+            append (0 as a 64 bit integer) to settingValues
+            append false to found
+        set setName to the bim ifc equipment set name
+        set entryAt to -1
+        if (sourceId >= 0) and (sourceId < (the length of (psetIndex's heads))):
+            set entryAt to the item at sourceId in (psetIndex's heads)
+        loop while entryAt >= 0:
+            set entry to the item at entryAt in entries
+            if entry's setName = setName:
+                loop nameCursor from 0 to the length of propertyNames:
+                    if entry's name = (the item at nameCursor in propertyNames):
+                        set numberReading to the bim real reading of entry's value
+                        if numberReading's valid:
+                            replace item at index nameCursor in settingValues with ((the rounded value of numberReading's value) as a 64 bit integer)
+                            replace item at index nameCursor in found with true
+            set entryAt to the item at entryAt in (psetIndex's nexts)
+        set kindCode to (the item at 0 in settingValues) as an integer
+        set complete to (the item at 0 in found) and ((kindCode > bim no equipment) and (kindCode < bim equipment kind count))
+        free propertyNames
+        free found
+        if complete = false:
+            clear settingValues
+        return settingValues
+
+# The equipment type of `target` of the kind and sizes `settingValues`
+# (`the bim ifc equipment settings of source`) named `typeName`: one already
+# there, or a new one built from them.
+function the bim ifc equipment type for {a pointer to a list:settingValues} named {a string:typeName} in {a pointer to a bim model record:target}:
+    execute:
+        set kindCode to (the item at 0 in settingValues) as an integer
+        loop cursor from 0 to the length of (target's components's values):
+            set definition to the item at cursor in (target's components's values)
+            if (definition's name = typeName) and ((the bim equipment kind of component definition's id in (@intrinsic("dereference", target))) = kindCode):
+                set same to true
+                loop sizeCursor from 1 to the length of settingValues:
+                    set reading to the bim setting ((bim equipment width setting) + (sizeCursor - 1)) of definition's id in (@intrinsic("dereference", target))
+                    if (reading's found = false) or (reading's value != (the item at sizeCursor in settingValues)):
+                        set same to false
+                if same:
+                    return definition's id
+        set componentId to add bim equipment type of kind kindCode named typeName to target
+        if componentId = the bim refused id:
+            return componentId
+        loop sizeCursor from 1 to the length of settingValues:
+            set bim setting ((bim equipment width setting) + (sizeCursor - 1)) of componentId to (the item at sizeCursor in settingValues) keeping true in target
+        ignore build bim equipment type componentId in target
+        return componentId
+
+# A stair, railing or ramp the application wrote with its parameters
+# (property sets OBS_Stair, OBS_Railing, OBS_Ramp; `ifc/bim_ifc.dl`):
+# its kind (0 a stair, 1 a railing, 2 a ramp), its storey, its numbers in
+# the order of `the bim ifc parameter names of assembly kind`, a railing's
+# path, its material and the GlobalId of the stair a railing stands on.
+class:
+    patterns:
+        [a|] bim ifc native assembly record
+    members:
+        kind as an integer
+        storey as an integer
+        numbers as the type of (a cad topology list of a 64 bit floating-point number)
+        points as the type of (a cad topology list of a cad vector2)
+        material as a string
+        host as a string
+
+# The property set of assembly kind `kindCode`.
+function the bim ifc parameter set of assembly kind {integer:kindCode}:
+    execute:
+        if kindCode = 0:
+            return the string form of "OBS_Stair"
+        if kindCode = 1:
+            return the string form of "OBS_Railing"
+        return the string form of "OBS_Ramp"
+
+# The numbers of that set, in order.
+function the bim ifc parameter names of assembly kind {integer:kindCode}:
+    execute:
+        if kindCode = 0:
+            return (the string form of "StartX StartY FinishX FinishY Width Risers Sweep") split at " "
+        if kindCode = 1:
+            return (the string form of "Height") split at " "
+        return (the string form of "StartX StartY FinishX FinishY Width Thickness Base Rise") split at " "
+
+# The stairs, railings and ramps of `stepFile` that carry the
+# application's parameters, appended to `assemblyList` (their STEP
+# instances to `sourceList`): each, with the parts it aggregates (its
+# flights and members, marked in `partFlags`), left out of the import.
+function append bim ifc assemblies of {bim step file record:stepFile} among {a pointer to a list:containerOf} and {a pointer to a list:storeyAt} to {a pointer to a list:assemblyList} sourced {a pointer to a list:sourceList} parts {a pointer to a list:partFlags} skipping {a pointer to a list:skippedList} noting {a pointer to a list:entries}:
+    execute:
+        set instanceCount to the length of (stepFile's starts)
+        set candidateIds to an empty list of an integer
+        set candidateKinds to an empty list of an integer
+        loop kindCode from 0 to 3:
+            set className to the string form of "IFCSTAIR"
+            if kindCode = 1:
+                set className to the string form of "IFCRAILING"
+            if kindCode = 2:
+                set className to the string form of "IFCRAMP"
+            set classIds to the bim step instances of type className in stepFile
+            loop cursor from 0 to the length of classIds:
+                append (the item at cursor in classIds) to candidateIds
+                append kindCode to candidateKinds
+            free classIds
+        if (the length of candidateIds) = 0:
+            free candidateIds
+            free candidateKinds
+            return nothing
+        set wantedFlags to an empty list of a boolean
+        loop instanceCursor from 0 to instanceCount:
+            append false to wantedFlags
+        loop cursor from 0 to the length of candidateIds:
+            replace item at index (the item at cursor in candidateIds) in wantedFlags with true
+        set gathered to the bim ifc psets of stepFile wanted wantedFlags scaled 1.0
+        free wantedFlags
+        set chosenFlags to an empty list of a boolean
+        loop instanceCursor from 0 to instanceCount:
+            append false to chosenFlags
+        loop cursor from 0 to the length of candidateIds:
+            set candidateId to the item at cursor in candidateIds
+            set kindCode to the item at cursor in candidateKinds
+            set setName to the bim ifc parameter set of assembly kind kindCode
+            set parameterNames to the bim ifc parameter names of assembly kind kindCode
+            set numberValues to a cad topology list of a 64 bit floating-point number
+            set numberFound to an empty list of a boolean
+            loop nameCursor from 0 to the length of parameterNames:
+                append 0.0 to (numberValues's values)
+                append false to numberFound
+            set materialName to the string form of "concrete"
+            set hostGuid to the string form of ""
+            set pathText to the string form of ""
+            loop entryCursor from 0 to the length of gathered:
+                set entry to the item at entryCursor in gathered
+                if (entry's elementId = (candidateId as a 64 bit integer)) and (entry's setName = setName):
+                    if entry's name = (the string form of "Material"):
+                        set materialName to entry's value
+                    if entry's name = (the string form of "Host"):
+                        set hostGuid to entry's value
+                    if entry's name = (the string form of "Path"):
+                        set pathText to entry's value
+                    loop nameCursor from 0 to the length of parameterNames:
+                        if entry's name = (the item at nameCursor in parameterNames):
+                            set numberReading to the bim real reading of entry's value
+                            if numberReading's valid:
+                                replace item at index nameCursor in (numberValues's values) with numberReading's value
+                                replace item at index nameCursor in numberFound with true
+            set complete to true
+            loop nameCursor from 0 to the length of numberFound:
+                if (the item at nameCursor in numberFound) = false:
+                    set complete to false
+            set pathPoints to a cad topology list of a cad vector2
+            if kindCode = 1:
+                set pairs to pathText split at ";"
+                loop pairCursor from 0 to the length of pairs:
+                    set halves to (the item at pairCursor in pairs) split at " "
+                    if (the length of halves) = 2:
+                        set readingX to the bim real reading of (the item at 0 in halves)
+                        set readingY to the bim real reading of (the item at 1 in halves)
+                        if readingX's valid and readingY's valid:
+                            append (a cad vector2 with x readingX's value and y readingY's value) to (pathPoints's values)
+                    free halves
+                free pairs
+                if (the length of (pathPoints's values)) < 2:
+                    set complete to false
+            free parameterNames
+            free numberFound
+            if complete:
+                append (@intrinsic("construct", a bim ifc native assembly record, kindCode, (the bim ifc storey of candidateId among containerOf and storeyAt), numberValues, pathPoints, materialName, hostGuid)) to assemblyList
+                append candidateId to sourceList
+                append candidateId to skippedList
+                replace item at index candidateId in chosenFlags with true
+                note bim ifc attributes of candidateId in stepFile to entries
+        free gathered
+        free candidateIds
+        free candidateKinds
+        # Their parts (IfcRelAggregates).
+        set relations to the bim step instances of type (the string form of "IFCRELAGGREGATES") in stepFile
+        loop relationCursor from 0 to the length of relations:
+            set relation to the bim step instance (the item at relationCursor in relations) in stepFile
+            set wholeId to the bim step reference of (the bim step argument 4 of relation) in relation
+            if (wholeId >= 0) and (wholeId < instanceCount):
+                if the item at wholeId in chosenFlags:
+                    set related to the bim step argument 5 of relation
+                    loop memberCursor from 0 to the bim step count of related in relation:
+                        set partId to the bim step reference of (the bim step member memberCursor of related in relation) in relation
+                        if (partId >= 0) and (partId < instanceCount):
+                            append partId to skippedList
+                            if partId < (the length of partFlags):
+                                replace item at index partId in partFlags with true
+            free bim step instance relation
+        free relations
+        free chosenFlags
+
+# The stairs and ramps, then the railings, of `assemblyList` added to
+# `target` as `add bim ifc spaces` adds rooms; a railing on a stair made
+# here stands on it. How many were made.
+function add bim ifc assemblies {a pointer to a list:assemblyList} sourced {a pointer to a list:sourceList} on {a pointer to a list:storeyLevels} through {bim pset index record:psetIndex} of {a pointer to a list:entries} taken {bim guid set record:takenSet} beside {a pointer to a bim guid set record:notedSet} recording {a pointer to a list:madeSources} and {a pointer to a list:madeElements} in {a pointer to a bim model record:target}:
+    execute:
+        set made to 0
+        set stairGuids to an empty list of a string
+        set stairIds to an empty list of a 64 bit integer
+        loop passIndex from 0 to 2:
+            loop assemblyCursor from 0 to the length of assemblyList:
+                set nativeAssembly to the item at assemblyCursor in assemblyList
+                set assemblySource to the item at assemblyCursor in sourceList
+                set railingPass to nativeAssembly's kind = 1
+                set assemblyGuid to the bim ifc global id of indexed source assemblySource through psetIndex of entries
+                if ((railingPass = (passIndex = 1)) and ((bim guid assemblyGuid is in set takenSet) = false)) and ((the length of (target's levels's values)) > 0):
+                    set levelId to (the item at 0 in (target's levels's values))'s id
+                    if (nativeAssembly's storey >= 0) and (nativeAssembly's storey < (the length of storeyLevels)):
+                        set levelId to the item at nativeAssembly's storey in storeyLevels
+                    set numberList to nativeAssembly's numbers's values
+                    set fresh to the bim refused id
+                    if nativeAssembly's kind = 1:
+                        set hostId to the bim refused id
+                        loop guidCursor from 0 to the length of stairGuids:
+                            if (the item at guidCursor in stairGuids) = nativeAssembly's host:
+                                set hostId to the item at guidCursor in stairIds
+                        set fresh to add bim railing on levelId along (nativeAssembly's points's values) hosted by hostId rising (the item at 0 in numberList) of nativeAssembly's material to target
+                    else:
+                        set runStart to a cad vector2 with x (the item at 0 in numberList) and y (the item at 1 in numberList)
+                        set runFinish to a cad vector2 with x (the item at 2 in numberList) and y (the item at 3 in numberList)
+                        if nativeAssembly's kind = 0:
+                            set riserTotal to (the rounded value of (the item at 5 in numberList)) as an integer
+                            set fresh to add bim stair on levelId from runStart to runFinish wide (the item at 4 in numberList) in riserTotal risers of nativeAssembly's material to target
+                            set sweepValue to the item at 6 in numberList
+                            if (fresh != the bim refused id) and (sweepValue != 0.0):
+                                set stairFound to the bim stair index of fresh in (@intrinsic("dereference", target))
+                                if stairFound's valid:
+                                    set stairValue to the item at stairFound's position in (target's stairs's values)
+                                    replace item at index stairFound's position in (target's stairs's values) with (@intrinsic("construct", a bim stair record, stairValue's id, stairValue's levelId, stairValue's start, stairValue's finish, stairValue's width, stairValue's riserCount, stairValue's material, sweepValue))
+                            if fresh != the bim refused id:
+                                append assemblyGuid to stairGuids
+                                append fresh to stairIds
+                        else:
+                            set fresh to add bim ramp on levelId from runStart to runFinish wide (the item at 4 in numberList) thick (the item at 5 in numberList) based at (the item at 6 in numberList) rising (the item at 7 in numberList) of nativeAssembly's material to target
+                    if fresh != the bim refused id:
+                        set made to made + 1
+                        hand bim ifc psets of source assemblySource through psetIndex of entries to fresh in target
+                        note bim guid assemblyGuid first promoted as fresh beside set notedSet in target
+                        append assemblySource to madeSources
+                        append fresh to madeElements
+        free stairGuids
+        free stairIds
+        return made
