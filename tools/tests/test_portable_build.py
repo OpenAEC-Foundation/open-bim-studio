@@ -48,3 +48,7 @@ class PortableBuildTest(unittest.TestCase):
         self.assertNotIn('-lX11', build.libraries('darwin'))
         self.assertIn('-lvulkan-1', build.libraries('win32'))
         self.assertIn('-lpng', build.libraries('darwin'))
+
+    def test_nested_font_padding(self):
+        source = 'the remainder of (4 - (the remainder of size divided by 4)) divided by 4'
+        self.assertEqual(build.normalize(source), '(4 - (size mod 4)) mod 4')

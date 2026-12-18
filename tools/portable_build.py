@@ -27,7 +27,14 @@ def normalize(source):
         if code.startswith(('"', '#')):
             return code
         code = code.replace('the inverse of ', 'not ')
-        return re.sub(r'the remainder of (.+?) divided by ', r'\1 mod ', code)
+        # Match the innermost remainder first (e.g. TrueType row padding).
+        while 'the remainder of ' in code:
+            left, _, right = code.rpartition('the remainder of ')
+            numerator, separator, denominator = right.partition(' divided by ')
+            if not separator:
+                break
+            code = left + numerator + ' mod ' + denominator
+        return code
 
     return re.sub(r'"(?:\\.|[^"\\])*"|#[^\n]*|[^"#\n]+', convert, source)
 
