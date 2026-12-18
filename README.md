@@ -22,7 +22,9 @@ Open BIM Studio runs on Windows and Linux with Vulkan and GLFW. The application 
 
 > **Development preview.** `main` is the shared development baseline, not a production release. Features and file formats are still evolving. A successful compiler build does not establish that the app, the installer or every modelling workflow has been tested.
 
+<!-- downloads -->
 [Windows x64 (.zip)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Windows-x64.zip) · [Linux x64 (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Linux-x64.tar.gz) · [macOS Intel (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-macOS-Intel.tar.gz)
+<!-- /downloads -->
 
 ## Windows in PowerShell
 
@@ -54,15 +56,19 @@ The first macOS build populates the DynLex cache. Subsequent builds with the sam
 
 1. In **Desktop previews → Run workflow**, select `main` and **Windows**. Check **Prepare a draft prerelease** before starting. Leave it unchecked for a test build.
 2. After a successful build, open the draft under [Releases](https://github.com/majd652/open-bim-studio/releases). Extract the Windows ZIP and test `bin\open-bim-studio.exe`.
-3. Verify the version and click **Publish release**. Under **Assets**, copy the new ZIP link and replace the Windows links in both READMEs. Check the link in a private browser window. Keep the existing links for platforms you did not rebuild.
+3. Verify the version and click **Publish release**. [Refresh README downloads](https://github.com/majd652/open-bim-studio/actions/workflows/release-links.yml) then updates both READMEs on `main`. Each platform keeps its most recently published package and matching checksum. After editing release assets, run that workflow manually to refresh the links without starting a build.
 
 ## Download
 
 Choose your system. No GitHub account is needed. These are unsigned previews. Test with a copy of your project.
 
+<!-- downloads -->
 [Windows x64 (.zip)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Windows-x64.zip) · [Linux x64 (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Linux-x64.tar.gz) · [macOS Intel (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-macOS-Intel.tar.gz)
+<!-- /downloads -->
 
-[SHA256SUMS.txt](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/SHA256SUMS.txt) · [Releases](https://github.com/majd652/open-bim-studio/releases)
+<!-- checksums -->
+[SHA256 Windows](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/SHA256SUMS.txt) · [SHA256 Linux](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/SHA256SUMS.txt) · [SHA256 macOS](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/SHA256SUMS.txt) · [Releases](https://github.com/majd652/open-bim-studio/releases)
+<!-- /checksums -->
 
 ### Windows 10/11 x64
 
