@@ -1,0 +1,340 @@
+# SPDX-License-Identifier: MPL-2.0
+# The model as a view sees it in its phase (renovation drawings):
+#
+# - a hole made later is not there yet: a door broken through an existing
+#   wall, the dormer's hole in an existing roof, a stair's void in an
+#   existing floor or a roof light leave their host whole in a view of an
+#   earlier phase, and in a drawing of the state before (existing,
+#   existing and demolished, demolition) of the phase they are made in;
+# - a door or window demolished in a wall that stays leaves the wall
+#   filled from the phase it is demolished in: an infill piece of the
+#   wall's type, as wide and high as the rough opening, built in that
+#   phase (so the red/yellow drawing draws it red), unless the opening's
+#   "Infill when demolished" is off (`bim opening infill setting`). The
+#   hole stays cut and the piece fills it, so a demolition drawing still
+#   shows the demolished door in its hole.
+#
+# A view whose phase sees the model otherwise gets its own evaluation of
+# that model (`the bim phase variant slot of view`), evaluated after the
+# editor's so that only the hosts and the infill are built again, and kept
+# while the editor's evaluation stands. A view that sees the model as it
+# is uses the editor's evaluation itself.
+import units/views/below/bim/bim_model.dl
+import units/views/below/bim/bim_joins.dl
+import units/views/below/views/common/bim_view.dl
+import units/views/below/elements/planar/bim_evaluate.dl
+import units/views/below/architectural/spaces/bim_spaces.dl
+import lib/string.dl
+
+# A phase variant of the model kept for the views that see it: `key` names
+# what differs (`the bim phase variant key of`), `generation` is the
+# editor's evaluation it was brought up to date with.
+class:
+    patterns:
+        [a|] bim phase variant record
+    members:
+        key as a string
+        generation as a 64 bit integer
+        modelValue as a bim model record
+        evaluation as a bim evaluation record
+
+# The infill piece of demolished opening `openingId` is a wall of this id
+# in a phase variant, past every id a model gives out.
+function the bim infill id base:
+    execute:
+        return 4503599627370496 as a 64 bit integer
+
+function the bim infill id of opening {a 64 bit integer:openingId}:
+    execute:
+        return openingId + (the bim infill id base)
+
+# Whether `elementId` is an infill piece of a phase variant.
+function bim element {a 64 bit integer:elementId} is an infill:
+    execute:
+        return elementId >= (the bim infill id base)
+
+# The opening infill piece `infillId` fills.
+function the bim opening filled by {a 64 bit integer:infillId}:
+    execute:
+        return infillId - (the bim infill id base)
+
+# Whether door or window `openingId` leaves its wall filled when it is
+# demolished ("Infill when demolished", on unless set off).
+function bim opening {a 64 bit integer:openingId} fills when demolished in {bim model record:modelValue}:
+    execute:
+        set reading to the bim setting (bim opening infill setting) of openingId in modelValue
+        return (reading's found = false) or (reading's value != (0 as a 64 bit integer))
+
+# Whether something of `holePhasing` (an opening's or a plate opening's)
+# is still to be made, or already filled, seen in a view of phase order
+# `viewOrder` that draws the state before (`stateBefore`) or not: its host
+# is drawn whole there.
+local function bim hole {bim phasing record:holePhasing} is shut at order {integer:viewOrder} before {boolean:stateBefore} in {bim model record:modelValue}:
+    execute:
+        set builtOrder to the bim phase order of holePhasing's createdId in modelValue
+        if builtOrder > viewOrder:
+            return true
+        if stateBefore and (builtOrder = viewOrder):
+            return true
+        return false
+
+# Whether demolished opening `openingValue` (phasing `holePhasing`) is
+# filled in a view of phase order `viewOrder`: demolished in or before it
+# (before it in a drawing of the state before), its infill on, its wall
+# straight.
+local function bim opening {bim opening record:openingValue} of {bim phasing record:holePhasing} is filled at order {integer:viewOrder} before {boolean:stateBefore} in {bim model record:modelValue}:
+    execute:
+        if holePhasing's demolishedId = the bim refused id:
+            return false
+        if (bim opening openingValue's id fills when demolished in modelValue) = false:
+            return false
+        set goneOrder to the bim phase order of holePhasing's demolishedId in modelValue
+        if goneOrder > viewOrder:
+            return false
+        if stateBefore and (goneOrder = viewOrder):
+            return false
+        set hostFound to the bim wall index of openingValue's hostId in modelValue
+        if hostFound's valid = false:
+            return false
+        if (the item at hostFound's position in (modelValue's walls's values))'s bulge != 0.0:
+            return false
+        set typeFound to the bim opening type index of openingValue's typeId in modelValue
+        if typeFound's valid = false:
+            return false
+        # Not where a later opening in the same wall takes its place (a
+        # door and window demolished for a wider break-through).
+        set halfWidth to (the bim rough width of (the item at typeFound's position in (modelValue's openingTypes's values))) * 0.5
+        loop cursor from 0 to the length of (modelValue's openings's values):
+            set otherOpening to the item at cursor in (modelValue's openings's values)
+            if (otherOpening's hostId = openingValue's hostId) and (otherOpening's id != openingValue's id):
+                set otherPhasing to the bim phasing of element otherOpening's id in modelValue
+                set otherType to the bim opening type index of otherOpening's typeId in modelValue
+                if (((bim hole otherPhasing is shut at order viewOrder before stateBefore in modelValue) = false) and (otherPhasing's demolishedId = the bim refused id)) and otherType's valid:
+                    set otherHalf to (the bim rough width of (the item at otherType's position in (modelValue's openingTypes's values))) * 0.5
+                    if (the absolute value of (otherOpening's offset - openingValue's offset)) < (halfWidth + otherHalf):
+                        return false
+        return true
+
+# What view `viewValue` sees otherwise than the model is, as text: the
+# openings not yet made (o), the infill pieces (f, with the phase they are
+# built in) and the plate openings not yet made or filled (h, plate and
+# serial); empty when it sees the model as it is.
+function the bim phase variant key of {bim model record:modelValue} seen in view {bim view definition record:viewValue}:
+    execute:
+        set written to the string form of ""
+        if (the length of (modelValue's phases's values)) = 0:
+            return written
+        set viewOrder to the bim phase order of viewValue's phaseId in modelValue
+        set stateBefore to bim view viewValue shows the state before in modelValue
+        loop cursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at cursor in (modelValue's openings's values)
+            set holePhasing to the bim phasing of element openingValue's id in modelValue
+            if bim hole holePhasing is shut at order viewOrder before stateBefore in modelValue:
+                set written to ((written + (the string form of "o")) + (the string form of openingValue's id)) + (the string form of ",")
+            else if bim opening openingValue of holePhasing is filled at order viewOrder before stateBefore in modelValue:
+                set written to ((written + (the string form of "f")) + (the string form of openingValue's id)) + (((the string form of ".") + (the string form of holePhasing's demolishedId)) + (the string form of ","))
+        loop cursor from 0 to the length of (modelValue's slabs's values):
+            set plateId to (the item at cursor in (modelValue's slabs's values))'s id
+            set serialCount to the bim plate opening serials of plateId in modelValue
+            loop serialCursor from 1 to (serialCount + 1):
+                if bim plate hole serialCursor of plateId is shut at order viewOrder before stateBefore in modelValue:
+                    set written to ((written + (the string form of "h")) + (the string form of plateId)) + (((the string form of ".") + (the string form of serialCursor)) + (the string form of ","))
+        return written
+
+# Whether plate opening `serial` of `plateId` is not there in a view of
+# phase order `viewOrder`: still to be made, or filled (in or before the
+# phase; before it in a drawing of the state before).
+local function bim plate hole {integer:holeSerial} of {a 64 bit integer:plateId} is shut at order {integer:viewOrder} before {boolean:stateBefore} in {bim model record:modelValue}:
+    execute:
+        if (the bim setting ((bim plate opening coordinates setting) + ((holeSerial - 1) * 8)) of plateId in modelValue)'s found = false:
+            return false
+        set holePhasing to the bim phasing of plate opening holeSerial of plateId in modelValue
+        if bim hole holePhasing is shut at order viewOrder before stateBefore in modelValue:
+            return true
+        if holePhasing's demolishedId = the bim refused id:
+            return false
+        set goneOrder to the bim phase order of holePhasing's demolishedId in modelValue
+        if stateBefore:
+            return goneOrder < viewOrder
+        return goneOrder <= viewOrder
+
+# The infill wall of opening `openingValue` in its wall: of the wall's type
+# along its centreline over the rough opening's width, from the sill
+# (above the storey) up the rough height, ends free (not joined).
+local function the bim infill wall of {bim opening record:openingValue} in {bim model record:modelValue}:
+    execute:
+        set hostValue to the item at (the bim wall index of openingValue's hostId in modelValue)'s position in (modelValue's walls's values)
+        set openingType to the item at (the bim opening type index of openingValue's typeId in modelValue)'s position in (modelValue's openingTypes's values)
+        set runX to hostValue's finish's x - hostValue's start's x
+        set runY to hostValue's finish's y - hostValue's start's y
+        set runLength to the square root of ((runX * runX) + (runY * runY))
+        set unitX to 0.0
+        set unitY to 0.0
+        if runLength > 0.0:
+            set unitX to runX / runLength
+            set unitY to runY / runLength
+        set halfWidth to (the bim rough width of openingType) * 0.5
+        set fromAlong to openingValue's offset - halfWidth
+        set toAlong to openingValue's offset + halfWidth
+        set fromSpot to a cad vector2 with x (hostValue's start's x + (unitX * fromAlong)) and y (hostValue's start's y + (unitY * fromAlong))
+        set toSpot to a cad vector2 with x (hostValue's start's x + (unitX * toAlong)) and y (hostValue's start's y + (unitY * toAlong))
+        return @intrinsic("construct", a bim wall record, the bim infill id of opening openingValue's id, hostValue's typeId, hostValue's levelId, fromSpot, toSpot, the bim rough height of openingType, 0.0, 0.0, 0.0, openingType's sill, the bim refused id)
+
+# `modelValue` as view `viewValue` sees it in its phase (see the top of the
+# file): the openings and plate openings not there left out, the infill
+# pieces added as walls with their phasing. The lists it changes are its
+# own copies, so `modelValue` stays as it is; its journal is new, so an
+# evaluation that follows it compares it record by record.
+function the bim phased model of {bim model record:modelValue} seen in view {bim view definition record:viewValue}:
+    execute:
+        set seenModel to modelValue
+        if (the length of (modelValue's phases's values)) = 0:
+            return seenModel
+        set viewOrder to the bim phase order of viewValue's phaseId in modelValue
+        set stateBefore to bim view viewValue shows the state before in modelValue
+        set seenModel's journal to a cad topology list of a 64 bit integer
+        set seenModel's walls to the cad clone of modelValue's walls
+        set seenModel's phasings to the cad clone of modelValue's phasings
+        set seenModel's settings to the cad clone of modelValue's settings
+        set keptOpenings to a cad topology list of a bim opening record
+        set unjoined to (bim not joined style) as a 64 bit integer
+        loop cursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at cursor in (modelValue's openings's values)
+            set holePhasing to the bim phasing of element openingValue's id in modelValue
+            if (bim hole holePhasing is shut at order viewOrder before stateBefore in modelValue) = false:
+                append openingValue to (keptOpenings's values)
+                if bim opening openingValue of holePhasing is filled at order viewOrder before stateBefore in modelValue:
+                    set infillWall to the bim infill wall of openingValue in modelValue
+                    append infillWall to (seenModel's walls's values)
+                    set phasingSlot to the bim insertion position of infillWall's id among (seenModel's phasings's values)
+                    insert (@intrinsic("construct", a bim phasing record, infillWall's id, holePhasing's demolishedId, the bim refused id)) into (seenModel's phasings's values) at index phasingSlot
+                    restore bim setting (bim join style start setting) of infillWall's id to unjoined keeping true in (the address of seenModel)
+                    restore bim setting (bim join style finish setting) of infillWall's id to unjoined keeping true in (the address of seenModel)
+        set seenModel's openings to keptOpenings
+        # The plate openings not there: their corners' settings left out.
+        set shutPlates to an empty list of a 64 bit integer
+        set shutSerials to an empty list of an integer
+        loop cursor from 0 to the length of (modelValue's slabs's values):
+            set plateId to (the item at cursor in (modelValue's slabs's values))'s id
+            set serialCount to the bim plate opening serials of plateId in modelValue
+            loop serialCursor from 1 to (serialCount + 1):
+                if bim plate hole serialCursor of plateId is shut at order viewOrder before stateBefore in modelValue:
+                    append plateId to shutPlates
+                    append serialCursor to shutSerials
+        if (the length of shutPlates) > 0:
+            set openSettings to a cad topology list of a bim setting record
+            set firstCorner to bim plate opening coordinates setting
+            loop cursor from 0 to the length of (seenModel's settings's values):
+                set entry to the item at cursor in (seenModel's settings's values)
+                set dropped to false
+                if (entry's code >= firstCorner) and (entry's code < (firstCorner + ((the bim plate opening limit) * 8))):
+                    set entrySerial to ((entry's code - firstCorner) / 8) + 1
+                    loop shutCursor from 0 to the length of shutPlates:
+                        if ((the item at shutCursor in shutPlates) = entry's elementId) and ((the item at shutCursor in shutSerials) = entrySerial):
+                            set dropped to true
+                if dropped = false:
+                    append entry to (openSettings's values)
+            set seenModel's settings to openSettings
+        free shutPlates
+        free shutSerials
+        return seenModel
+
+# How many phase variants an editor keeps (one per phase and filter in
+# use: an existing state and a new one in the common case).
+function the bim phase variant limit:
+    replacement:
+        4
+
+# The slot in `variants` (`bim phase variant record`) of the phase variant
+# view `viewId` sees `modelValue` in, made or brought up to date after
+# `evaluation` (the editor's, of `modelValue`); -1 when the view sees the
+# model as it is (and draws from `evaluation` itself).
+function the bim phase variant slot of view {a 64 bit integer:viewId} in {bim model record:modelValue} after {bim evaluation record:evaluation} among {a pointer to a list:variants}:
+    execute:
+        if (the length of (modelValue's phases's values)) = 0:
+            return -1
+        set viewFound to the bim view index of viewId in modelValue
+        if viewFound's valid = false:
+            return -1
+        set viewValue to the item at viewFound's position in (modelValue's views's values)
+        set variantKey to the bim phase variant key of modelValue seen in view viewValue
+        if (the length of variantKey) = 0:
+            return -1
+        # Its evaluation's generation is its own, apart from the editor's,
+        # so that what caches on it never takes one for the other.
+        set ownGeneration to evaluation's generation * (8 as a 64 bit integer)
+        loop variantCursor from 0 to the length of variants:
+            set entry to the item at variantCursor in variants
+            if entry's key = variantKey:
+                if entry's generation = evaluation's generation:
+                    return variantCursor
+                set seenModel to the bim phased model of modelValue seen in view viewValue
+                set entry's modelValue to seenModel
+                set keptEvaluation to entry's evaluation
+                update bim evaluation (the address of keptEvaluation) to seenModel
+                set keptEvaluation's generation to ownGeneration + ((variantCursor + 1) as a 64 bit integer)
+                set entry's evaluation to keptEvaluation
+                set entry's generation to evaluation's generation
+                replace item at index variantCursor in variants with entry
+                return variantCursor
+        set seenModel to the bim phased model of modelValue seen in view viewValue
+        set madeEvaluation to the bim evaluation of seenModel after evaluation
+        if (the length of variants) >= the bim phase variant limit:
+            remove item 0 from variants
+        set madeEvaluation's generation to ownGeneration + (((the length of variants) + 1) as a 64 bit integer)
+        append (@intrinsic("construct", a bim phase variant record, variantKey, evaluation's generation, seenModel, madeEvaluation)) to variants
+        return (the length of variants) - 1
+
+# The phase of view `viewId` (the refused id, the last, when it has none or
+# is no view).
+function the bim phase of view numbered {a 64 bit integer:viewId} in {bim model record:modelValue}:
+    execute:
+        set found to the bim view index of viewId in modelValue
+        if found's valid = false:
+            return the bim refused id
+        return (the item at found's position in (modelValue's views's values))'s phaseId
+
+# ---------------------------------------------------------------- rooms by phase
+
+# The rooms of storey `levelId` as view `viewId` sees them: bounded by
+# the walls standing in its phase, and by those demolished in it too when
+# its phase filter shows the state before (existing, existing and
+# demolished, demolition).
+function the bim spaces of {bim model record:modelValue} on level {a 64 bit integer:levelId} using {bim join index record:index} seen in view {a 64 bit integer:viewId}:
+    execute:
+        set found to the bim view index of viewId in modelValue
+        if ((the length of (modelValue's phases's values)) = 0) or (found's valid = false):
+            return the bim spaces of modelValue on level levelId using index
+        set viewValue to the item at found's position in (modelValue's views's values)
+        set keepDemolished to bim view viewValue shows the state before in modelValue
+        return the bim spaces of modelValue on level levelId using index in phase viewValue's phaseId keeping demolished keepDemolished
+
+# Whether saved room `spaceId` stands in view `viewId`'s phase: shown
+# there and not demolished in it.
+function bim saved room {a 64 bit integer:spaceId} stands in view numbered {a 64 bit integer:viewId} of {bim model record:modelValue}:
+    execute:
+        if (the length of (modelValue's phases's values)) = 0:
+            return true
+        if bim view numbered viewId phases out spaceId in modelValue:
+            return false
+        set found to the bim view index of viewId in modelValue
+        if found's valid = false:
+            return true
+        set viewValue to the item at found's position in (modelValue's views's values)
+        # A drawing of the state before (a demolition drawing) still has
+        # the rooms demolished in its phase.
+        if bim view viewValue shows the state before in modelValue:
+            return true
+        return (the bim phase state of element spaceId seen in viewValue's phaseId in modelValue) != bim phase demolished
+
+# Whether view `viewId`'s phase and phase filter leave element `elementId`
+# out (built later, demolished before, or filtered off); never in a model
+# without phases.
+function bim view numbered {a 64 bit integer:viewId} phases out {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        if (the length of (modelValue's phases's values)) = 0:
+            return false
+        set found to the bim view index of viewId in modelValue
+        if found's valid = false:
+            return false
+        return (the bim phase look of element elementId in view (the item at found's position in (modelValue's views's values)) in modelValue) = bim phase hidden look
