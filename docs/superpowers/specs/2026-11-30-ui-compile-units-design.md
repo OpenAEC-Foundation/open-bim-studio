@@ -659,7 +659,129 @@ types are `list:` lines in `units/plandraw/UNIT` and `units/frame/UNIT`
 library and its closure is what it calls of every unit, so none of these
 cuts shrinks it. Its frame loop is top-level code, not functions, so moving
 handler groups out of it is not a pure move (§7a); it stays under the
-ceiling and was not touched.
+ceiling and was not touched. (Done since: §5f.)
+
+## 5f. The program's frame loop as a unit, and the phased views' memory (measured, 2026-12-18, on `4e07804d`)
+
+**The memory.** The peak of `bash build.sh dev` from an empty unit
+directory was 1.22 GB for weeks and 1.42 GB at `4e07804d`, the merge of
+the phased views (`agent/phasing-2`). Each compiler call timed alone
+(`/usr/bin/time` round every call of a copy of `build.sh`) put all of the
+rise in one call, the program's (`dynlex ui/shell/main.dl -O1 -g`): 24.4 s
+and 1,222,148 KB at `a5788959`, 28.8 s and 1,422,900 KB at `4e07804d`. No
+library unit's peak passes 0.85 GB (the kernel library's); the frame unit
+rose from 0.62 to 0.72 GB. The cause: six calls of the frame loop drew a
+view through `the bim editor seen in view numbered … of (studio's editor)`
+(and `… in model view of`), an editor record returned by value into the
+program. Each call site takes the record out of the seam's block (`the
+unit result at`, `units/seam.dl`: a copy, then the block destroyed) and
+releases the temporary after the call, every list of its model and
+evaluation; that this is what the compile pays for is read from the
+generated code, not measured apart. The fix is measured. The frame and shell units now carry the five
+patterns the program calls instead (`the bim phased scene meshes of`,
+`record bim phased plan of`, `refresh bim phased section projection in`,
+`draw bim phased section of`, `draw bim phased elevation of`): they take
+`studio's editor` as the program passed it before and make the view's
+editor inside the library. The program's compile: 24.7 s and 1,225,668
+KB; the screens of plans, section, elevations, 3D view and a sheet are
+the same pixel for pixel.
+
+**The closure.** The program's closure was 28,031 lines and grew with
+every command, because all of its frame handling is top-level code in
+`main.dl` (5,533 lines, a loop of 4,345). Splitting units leaves it
+untouched (§5e); only lines that leave `main.dl` and the calls only they
+made (a below stub of about five lines each) take it down. A new library
+unit, **studio**, stands directly above shell and below the program. It
+holds the frame state record (`a bim shell state record`, moved unchanged
+to `ui/shell/bim_shell_state.dl`, with `a bim frame span record` for the
+profile's figures) and the loop's handler groups as functions that take
+the state by pointer, each moved in its own commit, in seventeen files
+`ui/shell/bim_frame_*.dl`:
+
+| group (file) | lines moved | program's closure after |
+|---|---|---|
+| start (`4e07804d`) | — | 28,031 |
+| a click in the chrome: ribbon, rail, headings, browser and Model Explorer rows (`chrome`) | 204 | 27,658 |
+| file screens and file commands: new, open, recent, save, save as (`files`) | 154 | 27,468 |
+| the API's and the command line's requests of the window (`requests`) | 120 | 27,322 |
+| the command keys: exports, tiling, dialogs, the editor's keys (`keys`) | 315 | 26,810 |
+| the view keys: section box, isolated storey, previous zoom, imports, Drawing Rules, sheet board (`view_keys`) | 233 | 26,505 |
+| the keys gathered as command codes (`gather`) | 90 | 26,372 |
+| the dialogs' keys: IFC tab, type manager, settings, grid popup, command line, context menu (`dialog_keys`) | 194 | 26,101 |
+| the 3D view drawn (`model_view`) | 254 | 25,657 |
+| the chrome drawn (`chrome_draw`) | 226 | 25,249 |
+| the lower panes drawn: section, schedule, sheet, board (`panes`) | 99 | 25,060 |
+| the pointer in the section pane (`section_pointer`) | 116 | 24,841 |
+| a press in the 3D view while a tool draws (`view_press`) | 121 | 24,704 |
+| a right click's menus (`context`) | 81 | 24,616 |
+| the 3D view's cube, keypad, flights, level extents, box faces (`view_pointer`) | 127 | 24,418 |
+| the gizmo, Align and the grips (`gizmo`) | 120 | 24,174 |
+| the left button released (`release`) | 91 | 23,969 |
+| the pointer over the 3D view while a tool draws (`view_hover`) | 89 | 23,803 |
+
+`main.dl` is now 2,611 lines (a loop of 1,734); the studio unit's
+closure is 24,706 lines.
+
+**How a group moves.** A group is a run of the loop's first-level
+statements, or the body of one `if` whose condition stays in the loop. Its
+lines move unchanged and only their indentation changes; the function's
+parameters carry the names the lines use. A script listed for each group
+the loop variables it reads that are set before it and those it sets that
+the loop reads after it; the second list decides the shape:
+
+- nothing read after: a plain action (most groups);
+- one value read after: the function returns it, and a variable the group
+  also reads goes in under another name and is copied to its old name on
+  the first line (`panelClicked`, `typeManagerOwnsFrame`, `gridAddApply`,
+  the 3D view's flags key), so that no parameter is assigned to;
+- the profile's figures: `a bim frame span record` (when a part began, how
+  long it took) or, for the 3D view's two, `a bim frame times record`.
+
+The frame's key lists go by pointer (`list:` lines in `units/studio/UNIT`
+give their element type), so `clear`, `append` and `free` act on the
+loop's own list, as they did. No group reads a field it passed as an
+argument after a call changed it: the state goes in as one pointer, and
+every other argument is a loop variable. A pattern word never names a
+parameter, and never `it`.
+
+**What stays in `main.dl`.** The start (`the bim shell state at start`,
+760 lines) calls the self-test entry (`generated/self_test.dl`, which
+`build.sh dev-test` rewrites), the version (`generated/version.dl`, new
+with every commit) and the window style of the platform
+(`generated/platform.dl`, before the loading screens, so that a dark
+title bar does not flash light): all three are the program's own files
+(`units/app/UNIT`), so the start stays. So do the start screen, File menu
+and dialogs drawn over everything (they draw the veil,
+`ui/shell/bim_window_veil.dl`, the program's one call into the compiler's
+graphics runtime), the frame's layout, the meshing and uploads, the plan
+pane, the navigation drags and the wheel, and the end of the frame. Each
+is a group the same way when the program needs room again.
+
+**What the cut needed.** The grid popup's unit
+(`bim grid spacing popup unit`, a constant copied into the studio's below
+file) names another constant, `bim millimetre unit`, that the below
+writer does not follow: `units/studio/UNIT` lists it as a `below:`
+pattern.
+
+| run | before (`4e07804d`) | after |
+|---|---|---|
+| `build.sh dev` from an empty build directory: the compiler calls, summed, and the peak | 247.9 s, 1,422,900 KB (238.2 s, 1,222,148 KB at `a5788959`) | 236.2 s, 871,660 KB |
+| the program's compile (`-O1 -g`) | 28.8 s, 1,422,900 KB | 11.8 s, 871,660 KB |
+| the studio unit's compile (`-O2`) | — | 5.3 s, 543,572 KB |
+| closure of `ui/shell/main.dl` | 28,031 | 23,803 |
+
+The other units' closures did not change, except frame (24,278 to
+24,324) and shell (22,241 to 22,264) by the phased views' patterns. The
+program's compile is now the shortest of the large ones and no longer
+the build's peak: the kernel library's (0.84 GB) and the program's
+(0.87 GB) are.
+
+The figures are of one run each on the same machine; other builds there
+waited on the compiler lock, whose wait is not in the compiler calls' sum.
+`build.sh dev` from an empty build directory took 238.96 s and peaked at
+869,164 KB on the result (258.9 s and 1,222,148 KB at `a5788959`, 269.1 s
+and 1,422,900 KB at `4e07804d`); the full test set, three at a time,
+passed (635 of 635, 13:04, 0.92 GB).
 
 ## 6. The kernel
 
