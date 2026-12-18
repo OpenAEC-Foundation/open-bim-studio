@@ -1,0 +1,786 @@
+# SPDX-License-Identifier: MPL-2.0
+# The plan's dimensions and tags, folded components, the plan lines of meshes
+# cut by the plan, sketches and text notes (split from `bim_plan_panel.dl`).
+import units/plandraw/below/ui/editor/bim_editor.dl
+import units/plandraw/below/ui/editor/bim_grid_handles.dl
+import units/plandraw/below/ui/editor/bim_grip_arrows.dl
+import units/plandraw/below/ui/editor/bim_tag_tools.dl
+import units/plandraw/below/ui/editor/bim_grid_head_edit.dl
+import units/plandraw/below/ui/editor/bim_temporary_dimensions.dl
+import units/plandraw/below/ui/editor/bim_tab_cycling.dl
+import units/plandraw/below/ui/editor/bim_opening_placing.dl
+import units/plandraw/below/ui/editor/bim_structure_placing.dl
+import units/plandraw/below/ui/editor/bim_underlay.dl
+import units/plandraw/below/ui/editor/bim_align_faces.dl
+import units/plandraw/below/viewer/vulkan/graphics.dl
+import units/plandraw/below/viewer/vulkan/context.dl
+import units/plandraw/below/exchange/ifcx/bim_ifcx_read.dl
+import units/plandraw/below/views/drawings/bim_text.dl
+import units/plandraw/below/materials/bim_hatch.dl
+import units/plandraw/below/exchange/import/bim_import.dl
+import units/plandraw/below/viewer/bim_canvas.dl
+import units/plandraw/below/viewer/bim_dimension_lettering.dl
+import units/plandraw/below/bim/bim_pens.dl
+import units/plandraw/below/viewer/bim_ray_bounds.dl
+import units/plandraw/below/views/schedules/bim_schedule.dl
+import units/plandraw/below/structural/rebar/bim_bending_schedule.dl
+import units/plandraw/below/ui/panels/bim_ui.dl
+import units/drawing/pages.dl
+import units/plandraw/below/views/drawings/bim_drawing_standard.dl
+import units/plandraw/below/structural/rebar/bim_reinforcement_drawing.dl
+import units/plandraw/below/exchange/import/bim_vector_reference.dl
+import units/plandraw/below/views/common/bim_crop.dl
+import units/plandraw/below/views/common/bim_callout.dl
+import units/plandraw/below/views/drawings/bim_plan_presentation.dl
+import units/plandraw/below/architectural/openings/bim_window_actions.dl
+import units/plandraw/below/architectural/openings/bim_opening_symbol.dl
+import kernel/planar/triangulate2.dl
+import units/plandraw/below/views/common/bim_category_tree.dl
+import units/plandraw/below/elements/linear/pile_tip_levels.dl
+import units/plandraw/below/elements/planar/bim_roof_forms.dl
+import units/plandraw/below/views/sheets/bim_sheet.dl
+import units/plandraw/below/bim/bim_grid_height.dl
+import units/plandraw/below/ui/editor/bim_text_note.dl
+import units/plandraw/below/architectural/stairs/bim_precast_flight.dl
+import ui/panels/bim_plan_elements.dl
+import ui/panels/bim_plan_strokes.dl
+
+
+# The associative dimensions of the active storey in the plan, as in Open 2D
+# Studio: the dimension line, extension lines from the measured features, a
+# 45-degree tick at each end and the value in millimetres over the middle.
+# Dimensions kept a paper distance off their base (exterior chains) lie as
+# far off on paper at the plan view's scale. The values are lettered
+# together (`letter bim dimension values`): each clear of the others, of
+# every dimension and extension line and of the labels and marks recorded
+# before them, beside its segment, staggered to the chain's outer side or
+# off it with a leader when it does not stand clear over its segment.
+function draw bim dimensions in plan of {bim editor record:editor} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set modelValue to editor's documentValue's current
+        if (the length of (modelValue's dimensions's values)) = 0:
+            return nothing
+        set storeyDimensions to the bim storey dimensions of editor
+        record bim dimensions storeyDimensions of modelValue at drawing scale (the bim scale of view editor's planViewId in modelValue) through transform on canvas
+        free storeyDimensions
+
+# The dimensions of the active storey's plan: those to its walls, to
+# openings in them and to grids (which run through every storey), not a
+# section's own.
+function the bim storey dimensions of {bim editor record:editor}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set storeyDimensions to an empty list of a bim dimension record
+        # An area plan (its drawing type draws the NEN 2580 areas) measures
+        # areas, not the building: it keeps the chains between the grids
+        # and leaves the other dimensions out.
+        set gridsOnly to false
+        set planTypeId to the bim plan drawing type of editor
+        if planTypeId != the bim refused id:
+            set gridsOnly to bim annotation bim area measures annotation applies to drawing type planTypeId in modelValue
+        loop cursor from 0 to the length of (modelValue's dimensions's values):
+            set dimensionValue to the item at cursor in (modelValue's dimensions's values)
+            set onStorey to false
+            set wallFound to the bim wall index of dimensionValue's first's elementId in modelValue
+            if wallFound's valid:
+                set onStorey to (the item at wallFound's position in (modelValue's walls's values))'s levelId = editor's levelId
+            set openingFound to the bim opening index of dimensionValue's first's elementId in modelValue
+            if openingFound's valid:
+                set hostFound to the bim wall index of (the item at openingFound's position in (modelValue's openings's values))'s hostId in modelValue
+                if hostFound's valid:
+                    set onStorey to (the item at hostFound's position in (modelValue's walls's values))'s levelId = editor's levelId
+                # An opening in a building system goes with its system.
+                set hostSystemFound to the bim curtain index of (the item at openingFound's position in (modelValue's openings's values))'s hostId in modelValue
+                if hostSystemFound's valid:
+                    set onStorey to (the item at hostSystemFound's position in (modelValue's curtains's values))'s levelId = editor's levelId
+            # A building system's own ends.
+            set systemFound to the bim curtain index of dimensionValue's first's elementId in modelValue
+            if systemFound's valid:
+                set onStorey to (the item at systemFound's position in (modelValue's curtains's values))'s levelId = editor's levelId
+            # Grids run through every storey.
+            if dimensionValue's first's feature = bim grid line feature:
+                set onStorey to (the bim grid index of dimensionValue's first's elementId in modelValue)'s valid
+            # What else a dimension tool refers to: a column, a beam, a
+            # floor, a roof, a stair, a ramp or a placed component.
+            if onStorey = false:
+                set onStorey to bim dimension reference dimensionValue's first stands on level editor's levelId in modelValue
+            if gridsOnly and (dimensionValue's first's feature != bim grid line feature):
+                set onStorey to false
+            # A section's dimensions are its own.
+            if onStorey and (dimensionValue's viewId = the bim refused id):
+                append dimensionValue to storeyDimensions
+        return storeyDimensions
+
+# How many pixels a paper millimetre takes on screen in a view drawn at
+# 1:`viewDenominator` through `transform` (`scale` pixels to the metre): a
+# metre is 1000 / `viewDenominator` paper millimetres.
+function the bim paper millimetre through {bim drawing transform record:transform} at drawing scale {a 64 bit floating-point number:viewDenominator}:
+    execute:
+        return (transform's scale * viewDenominator) / 1000.0
+
+# The least lettering size, in pixels, at which the screen letters a
+# dimension's value (its 2.5 mm at the view's scale): below it the values
+# are left out and the lines stay, as no reader makes out a smaller figure.
+function the bim least legible dimension pixels:
+    replacement:
+        3.0
+
+# Dimensions `drawnDimensions` (`bim dimension record`s of `modelValue`) drawn at
+# 1:`viewDenominator`: the dimension line, extension lines from the
+# measured features, a tick at each end and the value in millimetres,
+# lettered clear of every other value, line and mark. A plan draws its
+# storey's this way, a section its height chains.
+#
+# Everything about a dimension but its line widths has a size on paper (the
+# tick, the extension line's 1.5 mm gap and 2 mm overshoot, the 2.5 mm
+# value, its gap to the line, the leaders and every clearance of the
+# lettering), and a screen draws those sizes at the view's scale as well (a
+# paper millimetre being `the bim paper millimetre through … at drawing
+# scale`), so that at any zoom the screen shows the sheet's dimensions,
+# values in the same places, magnified or reduced: the values are lettered
+# on a canvas of that many pixels to the millimetre, over the labels the
+# screen canvas holds, as the sheet letters them, and the boxes it keeps
+# clear. The lines keep their screen widths in pixels; values smaller than
+# `the bim least legible dimension pixels` are left out on screen.
+function record bim dimensions {a pointer to a list:drawnDimensions} of {bim model record:modelValue} at drawing scale {a 64 bit floating-point number:viewDenominator} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        if (the length of drawnDimensions) = 0:
+            return nothing
+        set dimensionLines to an empty list of a cad vector2
+        set dimensionTicks to an empty list of a cad vector2
+        if canvas's paperScale > 0.0:
+            letter bim dimensions drawnDimensions of modelValue at drawing scale viewDenominator through transform into dimensionLines and dimensionTicks on canvas
+            record bim dimension strokes dimensionLines and dimensionTicks on canvas
+        else:
+            set perMillimetre to the bim paper millimetre through transform at drawing scale viewDenominator
+            if perMillimetre > 0.0:
+                set lettering to a new bim canvas
+                set lettering's paperScale to perMillimetre
+                loop textCursor from 0 to the length of (canvas's texts's values):
+                    append (the item at textCursor in (canvas's texts's values)) to (lettering's texts's values)
+                loop keptCursor from 0 to the length of (canvas's keepClear's values):
+                    append (the item at keptCursor in (canvas's keepClear's values)) to (lettering's keepClear's values)
+                set firstValue to the length of (lettering's texts's values)
+                letter bim dimensions drawnDimensions of modelValue at drawing scale viewDenominator through transform into dimensionLines and dimensionTicks on (the address of lettering)
+                set screenValues to an empty list of a bim canvas text record
+                loop valueCursor from firstValue to the length of (lettering's texts's values):
+                    append (the item at valueCursor in (lettering's texts's values)) to screenValues
+                record bim dimension annotation dimensionLines, dimensionTicks and screenValues lettered at perMillimetre recorded through transform redrawn through transform on canvas
+                free screenValues
+        free dimensionLines
+        free dimensionTicks
+
+# The dimensions `drawnDimensions` laid out on `canvas`, in its units: its
+# lines (dimension lines, extension lines and the values' leaders, as
+# pairs) into `dimensionLines`, its ticks into `dimensionTicks`, its values
+# lettered on `canvas` (`letter bim dimension values`), every size from the
+# canvas's symbol scale and lettering size, so on paper (`paperScale`)
+# paper millimetres.
+function letter bim dimensions {a pointer to a list:drawnDimensions} of {bim model record:modelValue} at drawing scale {a 64 bit floating-point number:viewDenominator} through {bim drawing transform record:transform} into {a pointer to a list:dimensionLines} and {a pointer to a list:dimensionTicks} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set index to the bim join index of modelValue
+        set drawingStandard to the bim drawing standard of modelValue
+        set onCanvas to @intrinsic("dereference", canvas)
+        set pendingValues to an empty list of a bim dimension value record
+        loop cursor from 0 to the length of drawnDimensions:
+            set dimensionValue to the item at cursor in drawnDimensions
+            set shape to the bim dimension line of dimensionValue in modelValue using index at drawing scale viewDenominator
+            if shape's valid:
+                append bim dimension shape shape through transform into dimensionLines and dimensionTicks under drawingStandard scaled (the bim symbol scale of onCanvas)
+                # A figure in millimetres is a whole number: a drawing gives
+                # no tenths of a millimetre (a 12.5 mm board would).
+                set valueText to the string form of ((the rounded value of (shape's value * 1000.0)) as a 64 bit integer)
+                set startPixel to the bim pixel of shape's start through transform
+                set finishPixel to the bim pixel of shape's finish through transform
+                append (a bim dimension value valueText between startPixel and finishPixel outward (the bim outer side of dimensionValue drawn as shape through transform scaled (the bim symbol scale of onCanvas))) to pendingValues
+        # Every value lettered clear of the others, the lines and the marks
+        # already on the canvas (`letter bim dimension values`).
+        ignore letter bim dimension values pendingValues among dimensionLines on canvas
+        free pendingValues
+
+# Records the dimension lines `dimensionLines` (with the extension lines
+# and leaders) in the dimension pen and the ticks `dimensionTicks`, black.
+function record bim dimension strokes {a pointer to a list:dimensionLines} and {a pointer to a list:dimensionTicks} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        record bim pen (bim dimension pen) strokes dimensionLines coloured 0, 0 and 0 wide 0.7 on canvas
+        record bim strokes dimensionTicks coloured 0, 0 and 0 wide 1.4 on canvas
+
+# Where `recordedPixel`, a pixel through `recordedTransform`, stands through
+# `currentTransform`: the same place in the model, after a pan or a zoom.
+function the bim redrawn pixel of {cad vector2:recordedPixel} from {bim drawing transform record:recordedTransform} to {bim drawing transform record:currentTransform}:
+    execute:
+        set sameScale to recordedTransform's scale = currentTransform's scale
+        set sameCentre to (recordedTransform's centre's x = currentTransform's centre's x) and (recordedTransform's centre's y = currentTransform's centre's y)
+        set sameOrigin to (recordedTransform's origin's x = currentTransform's origin's x) and (recordedTransform's origin's y = currentTransform's origin's y)
+        if (sameScale and sameCentre) and sameOrigin:
+            return recordedPixel
+        set modelX to recordedTransform's origin's x + ((recordedPixel's x - recordedTransform's centre's x) / recordedTransform's scale)
+        set modelY to recordedTransform's origin's y - ((recordedPixel's y - recordedTransform's centre's y) / recordedTransform's scale)
+        return the bim pixel of (a cad vector2 with x modelX and y modelY) through currentTransform
+
+# Records on the screen canvas `canvas` the dimensions laid out in the
+# pixels of `recordedTransform` at `perMillimetre` pixels to the paper
+# millimetre (`letter bim dimensions`), moved to `currentTransform`: the
+# lines `dimensionLines` and ticks `dimensionTicks` at their screen widths
+# in pixels, the values `valueLabels` magnified with the drawing (their
+# lettering size the paper text height at the view's scale, through the
+# screen's drawing face: `the bim lettering factor of`), left out when
+# smaller than `the bim least legible dimension pixels`.
+function record bim dimension annotation {a pointer to a list:dimensionLines}, {a pointer to a list:dimensionTicks} and {a pointer to a list:valueLabels} lettered at {a 64 bit floating-point number:perMillimetre} recorded through {bim drawing transform record:recordedTransform} redrawn through {bim drawing transform record:currentTransform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set magnified to currentTransform's scale / recordedTransform's scale
+        set movedLines to an empty list of a cad vector2
+        set movedTicks to an empty list of a cad vector2
+        loop lineCursor from 0 to the length of dimensionLines:
+            append (the bim redrawn pixel of (the item at lineCursor in dimensionLines) from recordedTransform to currentTransform) to movedLines
+        loop tickCursor from 0 to the length of dimensionTicks:
+            append (the bim redrawn pixel of (the item at tickCursor in dimensionTicks) from recordedTransform to currentTransform) to movedTicks
+        record bim dimension strokes movedLines and movedTicks on canvas
+        free movedLines
+        free movedTicks
+        loop valueCursor from 0 to the length of valueLabels:
+            set label to the item at valueCursor in valueLabels
+            set letterPixels to (((the bim paper text height) * perMillimetre) * (the bim lettering factor of label)) * magnified
+            if letterPixels >= (the bim least legible dimension pixels):
+                set spot to the bim redrawn pixel of (a cad vector2 with x label's x and y label's y) from recordedTransform to currentTransform
+                set label's x to spot's x
+                set label's y to spot's y
+                set label's anchor to the bim redrawn pixel of label's anchor from recordedTransform to currentTransform
+                set label's height to ((the bim paper text height) * letterPixels) / (the bim drawing face pixels)
+                append label to (canvas's texts's values)
+
+# A plan's dimensions as the screen last laid them out (`draw bim dimensions
+# in plan of … keeping`): for the plan `key` names, through `transform` at
+# `perMillimetre` pixels to the paper millimetre, their lines, ticks and
+# values (`labels`); `builds` counts the layouts.
+class:
+    patterns:
+        [a|] bim dimension recording record
+    members:
+        key as a string
+        transform as a bim drawing transform record
+        perMillimetre as a 64 bit floating-point number
+        lines as the type of (a cad topology list of a cad vector2)
+        ticks as the type of (a cad topology list of a cad vector2)
+        labels as the type of (a cad topology list of a bim canvas text record)
+        builds as an integer
+
+function an empty bim dimension recording:
+    execute:
+        set nowhere to a cad vector2 with x 0.0 and y 0.0
+        return @intrinsic("construct", a bim dimension recording record, (the string form of "unrecorded"), (@intrinsic("construct", a bim drawing transform record, nowhere, nowhere, 1.0)), 0.0, (a cad topology list of a cad vector2), (a cad topology list of a cad vector2), (a cad topology list of a bim canvas text record), 0)
+
+# Keeps in `recording` the dimensions `drawnDimensions` laid out through
+# `transform` at 1:`viewDenominator` on `lettering`, a canvas of the paper
+# millimetres of that view scale through `transform` (`the bim paper
+# millimetre through … at drawing scale`) holding the labels and marks
+# they keep clear of, under `planKey`.
+function keep bim dimensions {a pointer to a list:drawnDimensions} of {bim model record:modelValue} at drawing scale {a 64 bit floating-point number:viewDenominator} through {bim drawing transform record:transform} lettered on {a pointer to a bim canvas record:lettering} in {a pointer to a bim dimension recording record:recording} keyed {a string:planKey}:
+    execute:
+        set dimensionLines to an empty list of a cad vector2
+        set dimensionTicks to an empty list of a cad vector2
+        set firstValue to the length of (lettering's texts's values)
+        if (the length of drawnDimensions) > 0:
+            letter bim dimensions drawnDimensions of modelValue at drawing scale viewDenominator through transform into dimensionLines and dimensionTicks on lettering
+        set keptLines to a cad topology list of a cad vector2
+        loop lineCursor from 0 to the length of dimensionLines:
+            append (the item at lineCursor in dimensionLines) to (keptLines's values)
+        set keptTicks to a cad topology list of a cad vector2
+        loop tickCursor from 0 to the length of dimensionTicks:
+            append (the item at tickCursor in dimensionTicks) to (keptTicks's values)
+        set keptValues to a cad topology list of a bim canvas text record
+        loop valueCursor from firstValue to the length of (lettering's texts's values):
+            append (the item at valueCursor in (lettering's texts's values)) to (keptValues's values)
+        set recording's lines to keptLines
+        set recording's ticks to keptTicks
+        set recording's labels to keptValues
+        set recording's transform to transform
+        set recording's perMillimetre to lettering's paperScale
+        set recording's key to planKey
+        set recording's builds to recording's builds + 1
+        free dimensionLines
+        free dimensionTicks
+
+# Records on the screen canvas `canvas` the dimensions kept in `recording`
+# (`keep bim dimensions`), moved to `transform`: a pan or a zoom moves and
+# magnifies them without laying them out again.
+function record bim dimensions kept in {a pointer to a bim dimension recording record:recording} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        record bim dimension annotation (recording's lines's values), (recording's ticks's values) and (recording's labels's values) lettered at recording's perMillimetre recorded through recording's transform redrawn through transform on canvas
+
+# The side of dimension `dimensionValue`, drawn as `shape`, away from what
+# it measures, as a unit direction in the pixels of `transform`: its
+# outward direction when it is kept a paper distance off its base, else the
+# way its extension lines run to the line; zero when it has neither. A
+# reach shorter than half a symbol unit (`symbolScale` canvas units, an
+# eighth of a paper millimetre on a canvas of paper millimetres) counts as
+# none, so that a layout made at one zoom holds magnified at another.
+local function the bim outer side of {bim dimension record:dimensionValue} drawn as {bim dimension line record:shape} through {bim drawing transform record:transform} scaled {a 64 bit floating-point number:symbolScale}:
+    execute:
+        set least to 0.5 * symbolScale
+        set fromPixel to the bim pixel of shape's startFoot through transform
+        set toPixel to the bim pixel of shape's start through transform
+        if (the cad distance from fromPixel to toPixel) <= least:
+            set fromPixel to the bim pixel of shape's finishFoot through transform
+            set toPixel to the bim pixel of shape's finish through transform
+        if dimensionValue's paperOffset > 0.0:
+            set fromPixel to the bim pixel of dimensionValue's place through transform
+            set toPixel to the bim pixel of (a cad vector2 with x (dimensionValue's place's x + dimensionValue's outward's x) and y (dimensionValue's place's y + dimensionValue's outward's y)) through transform
+        set reach to the cad distance from fromPixel to toPixel
+        if reach <= least:
+            return a cad vector2 with x 0.0 and y 0.0
+        return a cad vector2 with x ((toPixel's x - fromPixel's x) / reach) and y ((toPixel's y - fromPixel's y) / reach)
+
+# The tags of the active storey: the type's name centred at the tag's place,
+# with a thin leader to the element when the tag stands more than 0.9 m away.
+# A linear element's tag placed on or near it stands beside it, clear of its
+# outline (`the bim member tag place beside`); a column's under NEN 47 on a
+# leader top right of it (`record bim column label`), moved as far as its
+# tag was moved from the column's middle (ui/editor/bim_tag_tools.dl).
+function draw bim tags in plan of {bim editor record:editor} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set leaders to an empty list of a cad vector2
+        # On screen the tags are lettered the paper text height at the plan's
+        # scale; what is given in pixels of the drawing face goes along.
+        set tagUnit to 1.0
+        if canvas's paperScale <= 0.0:
+            set tagUnit to ((the bim paper text height) * (the bim plan paper unit of (@intrinsic("dereference", canvas)) through transform drawn at 1 to (the bim scale of view editor's planViewId in modelValue))) / (the bim drawing face pixels)
+        set reinforcementLabels to the bim reinforcement plan labels of modelValue ascii false
+        loop labelIndex from 0 to the length of (reinforcementLabels's labels's values):
+            set labelValue to the item at labelIndex in (reinforcementLabels's labels's values)
+            if labelValue's levelId = editor's levelId:
+                set placePixel to the bim pixel of labelValue's place through transform
+                set textPixel to a cad vector2 with x placePixel's x and y (placePixel's y + ((labelValue's lineIndex as a 64 bit floating-point number) * (16.0 * tagUnit)))
+                record bim centred text labelValue's text at textPixel's x and (textPixel's y + (4.0 * tagUnit)) coloured 0, 0 and 0 on canvas
+                set fromPixel to the bim pixel of (a cad vector2 with x labelValue's anchor's x and y labelValue's anchor's y) through transform
+                set gap to the cad distance from fromPixel to textPixel
+                if gap > (14.0 * tagUnit):
+                    append fromPixel to leaders
+                    append (a cad vector2 with x (textPixel's x + (((fromPixel's x - textPixel's x) / gap) * (10.0 * tagUnit))) and y (textPixel's y + (((fromPixel's y - textPixel's y) / gap) * (10.0 * tagUnit)))) to leaders
+        # A drawing type that switches door and window tags off (an area
+        # plan) shows none of them, the ones placed by hand neither.
+        set openingTagsShown to true
+        set tagTypeId to the bim plan drawing type of editor
+        if tagTypeId != the bim refused id:
+            set openingTagsShown to bim annotation bim opening tags annotation is kept for drawing type tagTypeId in modelValue
+        loop cursor from 0 to the length of (modelValue's tags's values):
+            set tagValue to the item at cursor in (modelValue's tags's values)
+            set target to the bim tag anchor of tagValue's elementId in modelValue
+            set isReinforcement to (the bim reinforcement index of tagValue's elementId in modelValue)'s valid
+            set tagShown to openingTagsShown
+            if tagShown = false:
+                set tagShown to (the bim opening index of tagValue's elementId in modelValue)'s valid = false
+            if ((target's valid and tagShown) and (target's levelId = editor's levelId)) and ((isReinforcement = false) or (reinforcementLabels's valid = false)):
+                set textPixel to the bim pixel of tagValue's place through transform
+                set tagText to the bim tag text of tagValue's elementId in modelValue
+                if isReinforcement:
+                    set tagText to the string form of "Reinforcement labels unavailable: invalid geometry"
+                # Only the anchor and direction follow model coordinates.
+                # Canvas text retains its fixed screen/export text height.
+                set tagFirst to a cad vector2 with x 0.0 and y 0.0
+                set tagLast to a cad vector2 with x 1.0 and y 0.0
+                set tagAnchor to a cad vector2 with x textPixel's x and y (textPixel's y + (4.0 * tagUnit))
+                set nearby to (the cad distance from target's origin to tagValue's place) <= 0.9
+                set besideColumn to false
+                set linearFound to the bim linear index of tagValue's elementId in modelValue
+                if linearFound's valid:
+                    set taggedLinear to the item at linearFound's position in (modelValue's linears's values)
+                    set taggedType to the bim type of linear taggedLinear in modelValue
+                    set firstPixel to the bim pixel of (a cad vector2 with x taggedLinear's start's x and y taggedLinear's start's y) through transform
+                    set lastPixel to the bim pixel of (a cad vector2 with x taggedLinear's finish's x and y taggedLinear's finish's y) through transform
+                    set taggedRise to the absolute value of (taggedLinear's finish's z - taggedLinear's start's z)
+                    set taggedRun to the square root of (((taggedLinear's finish's x - taggedLinear's start's x) * (taggedLinear's finish's x - taggedLinear's start's x)) + ((taggedLinear's finish's y - taggedLinear's start's y) * (taggedLinear's finish's y - taggedLinear's start's y)))
+                    set letterHigh to 13.0 * tagUnit
+                    if canvas's paperScale > 0.0:
+                        set letterHigh to (the bim paper text height) * canvas's paperScale
+                    # A millimetre on paper, in canvas units.
+                    set paperGap to letterHigh / (the bim paper text height)
+                    if taggedRise > taggedRun:
+                        # A column: under NEN 47 its profile top right of
+                        # it on a leader, as the plan's labels letter it.
+                        # Moved from the column's middle, the label moves as
+                        # far and its leader follows.
+                        if (the bim drawing standard of modelValue) = bim nen standard:
+                            set besideColumn to true
+                            set nearby to true
+                            set columnHalf to ((the maximum of taggedType's width and taggedType's depth) * 0.5) * transform's scale
+                            set labelHeight to the bim column label height at (the bim scale of view editor's planViewId in modelValue)
+                            set labelLetters to letterHigh * (labelHeight / (the bim paper text height))
+                            # On screen the lettering grows with the zoom as
+                            # the tag's paper height does.
+                            set labelSized to labelHeight
+                            if canvas's paperScale <= 0.0:
+                                set labelSized to ((the bim paper text height) * labelLetters) / (the bim drawing face pixels)
+                            set columnShift to a cad vector2 with x (textPixel's x - firstPixel's x) and y (textPixel's y - firstPixel's y)
+                            record bim column label tagText at firstPixel reaching columnHalf clear by paperGap shifted by columnShift lettered labelLetters sized labelSized coloured 0, 0 and 0 into leaders on canvas
+                    else if (the cad distance from firstPixel to lastPixel) > 0.000001:
+                        set tagFirst to firstPixel
+                        set tagLast to lastPixel
+                        # Placed on or near the member anywhere along it
+                        # (within 0.9 m of its axis), not only by its start.
+                        set footPixel to the bim member tag place beside firstPixel to lastPixel from textPixel half wide 0.0 clear by 0.0 lettered 0.0
+                        set nearby to ((the cad distance from footPixel to textPixel) / transform's scale) <= 0.9
+                        if nearby:
+                            set tagAnchor to the bim member tag place beside firstPixel to lastPixel from textPixel half wide ((taggedType's width * 0.5) * transform's scale) clear by paperGap lettered letterHigh
+                if besideColumn = false:
+                    record bim member tag tagText at tagAnchor along tagFirst to tagLast on canvas
+                if nearby = false:
+                    set fromPixel to the bim pixel of target's origin through transform
+                    set gap to the cad distance from fromPixel to textPixel
+                    # The leader ends at the edge of the tag's lettering (a
+                    # third of a letter's height clear of it), not in it.
+                    set letterHigh to 13.0 * tagUnit
+                    if canvas's paperScale > 0.0:
+                        set letterHigh to (the bim paper text height) * canvas's paperScale
+                    set boxReach to (((the bim lettering width of tagText in face (bim widest lettering)) * letterHigh) * 0.5) + (0.3 * letterHigh)
+                    set boxRise to 0.8 * letterHigh
+                    set towardX to fromPixel's x - textPixel's x
+                    set towardY to fromPixel's y - textPixel's y
+                    set edgeShare to 1.0
+                    if (the absolute value of towardX) > 0.000001:
+                        set edgeShare to the minimum of edgeShare and (boxReach / (the absolute value of towardX))
+                    if (the absolute value of towardY) > 0.000001:
+                        set edgeShare to the minimum of edgeShare and (boxRise / (the absolute value of towardY))
+                    if (gap > (14.0 * tagUnit)) and (edgeShare < 1.0):
+                        append fromPixel to leaders
+                        append (a cad vector2 with x (textPixel's x + (towardX * edgeShare)) and y (textPixel's y + (towardY * edgeShare))) to leaders
+        record bim pen (bim dimension pen) strokes leaders coloured 0, 0 and 0 wide 0.5 on canvas
+        free leaders
+
+# The strokes of one dimension in pixels: its line and extension lines into
+# `lines`, its two ticks into `ticks`.
+function append bim dimension shape {bim dimension line record:shape} through {bim drawing transform record:transform} into {a pointer to a list:lines} and {a pointer to a list:ticks}:
+    execute:
+        append bim dimension shape shape through transform into lines and ticks under (bim nen standard)
+
+# The same, its ends as drawing standard `standardCode` draws them.
+function append bim dimension shape {bim dimension line record:shape} through {bim drawing transform record:transform} into {a pointer to a list:lines} and {a pointer to a list:ticks} under {integer:standardCode}:
+    execute:
+        append bim dimension shape shape through transform into lines and ticks under standardCode scaled 1.0
+
+# The same at `symbolScale` canvas units to the symbol unit (`the bim
+# symbol scale of`): the ticks, the extension lines' gap and overshoot,
+# and the least span that gets ticks (half a unit) all scale with it.
+function append bim dimension shape {bim dimension line record:shape} through {bim drawing transform record:transform} into {a pointer to a list:lines} and {a pointer to a list:ticks} under {integer:standardCode} scaled {a 64 bit floating-point number:symbolScale}:
+    execute:
+        set startPixel to the bim pixel of shape's start through transform
+        set finishPixel to the bim pixel of shape's finish through transform
+        append startPixel to lines
+        append finishPixel to lines
+        set startFootPixel to the bim pixel of shape's startFoot through transform
+        set finishFootPixel to the bim pixel of shape's finishFoot through transform
+        append bim extension line from startFootPixel to startPixel scaled symbolScale into lines
+        append bim extension line from finishFootPixel to finishPixel scaled symbolScale into lines
+        set span to the cad distance from startPixel to finishPixel
+        if span > (0.5 * symbolScale):
+            append bim dimension ends at startPixel and finishPixel along ((finishPixel's x - startPixel's x) / span) and ((finishPixel's y - startPixel's y) / span) under standardCode scaled symbolScale into ticks
+
+# An extension line from the measured feature at `footPixel` to the
+# dimension line at `linePixel`: clear of the feature by 1.5 mm and past the
+# line by 2 mm (six and eight symbol units), none when the line lies closer
+# to the feature than that gap.
+local function append bim extension line from {cad vector2:footPixel} to {cad vector2:linePixel} scaled {a 64 bit floating-point number:symbolScale} into {a pointer to a list:lines}:
+    execute:
+        set reach to the cad distance from footPixel to linePixel
+        set clearance to 6.0 * symbolScale
+        if reach <= clearance:
+            return nothing
+        set ux to (linePixel's x - footPixel's x) / reach
+        set uy to (linePixel's y - footPixel's y) / reach
+        set overshoot to 8.0 * symbolScale
+        append (a cad vector2 with x (footPixel's x + (ux * clearance)) and y (footPixel's y + (uy * clearance))) to lines
+        append (a cad vector2 with x (linePixel's x + (ux * overshoot)) and y (linePixel's y + (uy * overshoot))) to lines
+
+# The instances of components with solid parts on the active storey, in the
+# plan from their placed meshes (`sceneMeshes`), as `append bim plan lines of`
+# draws meshes: those of a category the plan shows (Services equipment for
+# a radiator or a lift, Masses for another component), as a click in the
+# plan picks them (`select bim editor element at`).
+function draw bim folded components in plan of {bim editor record:editor} among {a pointer to a list:sceneMeshes} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set foldedMeshes to a cad topology list of a bim scene mesh record
+        set foldedPlacements to a cad topology list of a bim instance record
+        loop cursor from 0 to the length of sceneMeshes:
+            set entry to the item at cursor in sceneMeshes
+            set placementFound to the bim instance index of entry's elementId in modelValue
+            set foldedShown to false
+            if placementFound's valid:
+                set foldedShown to bim category (the bim category of element entry's elementId in modelValue) is visible in editor's planRules
+            if foldedShown and ((bim editor hides (entry's elementId) in plan of editor) = false):
+                set placement to the item at placementFound's position in (modelValue's instances's values)
+                set definitionFound to the bim component index of placement's componentId in modelValue
+                if (placement's levelId = editor's levelId) and definitionFound's valid:
+                    if bim component (the item at definitionFound's position in (modelValue's components's values)) is folded:
+                        append entry to (foldedMeshes's values)
+                        append placement to (foldedPlacements's values)
+        set cutLines to an empty list of a cad vector2
+        set belowLines to an empty list of a cad vector2
+        set cutHeight to (the bim storey elevation of editor) + (the bim plan cut height of editor)
+        # The feature edges of a component are found once, on its first
+        # instance, and kept in the component's own coordinates (that
+        # instance's placement undone); every further instance places them
+        # anew. Finding them is the costly part for a mesh of thousands of
+        # triangles placed many times.
+        set knownComponents to an empty list of a 64 bit integer
+        set knownStarts to an empty list of an integer
+        set knownCounts to an empty list of an integer
+        set localEdges to an empty list of a cad vector3
+        loop cursor from 0 to the length of (foldedMeshes's values):
+            set entry to the item at cursor in (foldedMeshes's values)
+            set placement to the item at cursor in (foldedPlacements's values)
+            append bim plan slices of (entry's shape) parted at cutHeight to cutLines
+            set lift to (the bim storey elevation of editor) + (the bim rise of instance placement's id in modelValue)
+            set cosine to the cosine of placement's angle
+            set sine to the sine of placement's angle
+            set knownAt to -1
+            loop knownCursor from 0 to the length of knownComponents:
+                if (the item at knownCursor in knownComponents) = placement's componentId:
+                    set knownAt to knownCursor
+            set features to an empty list of a cad vector3
+            if knownAt < 0:
+                append bim feature edges of entry's shape to features
+                append placement's componentId to knownComponents
+                append (the length of localEdges) to knownStarts
+                append (the length of features) to knownCounts
+                loop featureCursor from 0 to the length of features:
+                    set placedSpot to the item at featureCursor in features
+                    set offX to placedSpot's x - placement's origin's x
+                    set offY to placedSpot's y - placement's origin's y
+                    append (a cad vector3 with x ((offX * cosine) + (offY * sine)), y ((offY * cosine) - (offX * sine)) and z (placedSpot's z - lift)) to localEdges
+            else:
+                set edgeStart to the item at knownAt in knownStarts
+                loop featureCursor from 0 to (the item at knownAt in knownCounts):
+                    set localSpot to the item at (edgeStart + featureCursor) in localEdges
+                    append (a cad vector3 with x (((localSpot's x * cosine) - (localSpot's y * sine)) + placement's origin's x), y (((localSpot's x * sine) + (localSpot's y * cosine)) + placement's origin's y) and z (localSpot's z + lift)) to features
+            append bim plan underlines features beneath cutHeight to belowLines
+            free features
+        free knownComponents
+        free knownStarts
+        free knownCounts
+        free localEdges
+        record bim plan lines cutLines and belowLines through transform on canvas
+        free belowLines
+        free cutLines
+
+# Appends, as pairs of plan points, where the horizontal plane at `cutHeight`
+# passes through the scene meshes `sceneMeshes` (each triangle it crosses
+# gives one segment) to `cutLines`, and their feature edges below it to
+# `belowLines`. The plan draws meshes this way, components and imported
+# elements alike.
+function append bim plan lines of {a pointer to a list:sceneMeshes} cut at {a 64 bit floating-point number:cutHeight} into {a pointer to a list:cutLines} and {a pointer to a list:belowLines}:
+    execute:
+        loop cursor from 0 to the length of sceneMeshes:
+            set entry to the item at cursor in sceneMeshes
+            append bim plan slices of (entry's shape) parted at cutHeight to cutLines
+            set features to an empty list of a cad vector3
+            append bim feature edges of entry's shape to features
+            append bim plan underlines features beneath cutHeight to belowLines
+            free features
+
+# Appends, as pairs of plan points, where the horizontal plane at
+# `cutHeight` passes through the triangles of `shape`.
+function append bim plan slices of {fast mesh record:shape} parted at {a 64 bit floating-point number:cutHeight} to {a pointer to a list:cutLines}:
+    execute:
+        set points to shape's positions's values
+        set triangleCorners to shape's triangles's values
+        set triangle to 0
+        loop while (triangle + 2) < the length of triangleCorners:
+            set crossings to an empty list of a cad vector2
+            loop side from 0 to 3:
+                set from to the item at (the item at (triangle + side) in triangleCorners) in points
+                set onto to the item at (the item at (triangle + (the remainder of (side + 1) divided by 3)) in triangleCorners) in points
+                if ((from's z - cutHeight) * (onto's z - cutHeight)) < 0.0:
+                    set fraction to (cutHeight - from's z) / (onto's z - from's z)
+                    append (a cad vector2 with x (from's x + ((onto's x - from's x) * fraction)) and y (from's y + ((onto's y - from's y) * fraction))) to crossings
+            if (the length of crossings) = 2:
+                append (the item at 0 in crossings) to cutLines
+                append (the item at 1 in crossings) to cutLines
+            free crossings
+            set triangle to triangle + 3
+
+# Appends, as pairs of plan points, what of the edges `features` (pairs of
+# points) lies at or under `cutHeight`.
+function append bim plan underlines {a pointer to a list:features} beneath {a 64 bit floating-point number:cutHeight} to {a pointer to a list:belowLines}:
+    execute:
+        set featureCursor to 0
+        loop while (featureCursor + 1) < the length of features:
+            set from to the item at featureCursor in features
+            set onto to the item at (featureCursor + 1) in features
+            if (from's z <= cutHeight) or (onto's z <= cutHeight):
+                if from's z > cutHeight:
+                    set from to the cad sum of onto and ((the cad difference of from and onto) scaled by ((cutHeight - onto's z) / (from's z - onto's z)))
+                if onto's z > cutHeight:
+                    set onto to the cad sum of from and ((the cad difference of onto and from) scaled by ((cutHeight - from's z) / (onto's z - from's z)))
+                append (a cad vector2 with x from's x and y from's y) to belowLines
+                append (a cad vector2 with x onto's x and y onto's y) to belowLines
+            set featureCursor to featureCursor + 2
+
+# Records the plan lines of `append bim plan lines of`: the cut black, the
+# edges below it thin and grey, as the plan shows linear elements.
+function record bim plan lines {a pointer to a list:cutLines} and {a pointer to a list:belowLines} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set belowPixels to an empty list of a cad vector2
+        loop cursor from 0 to the length of belowLines:
+            append (the bim pixel of (the item at cursor in belowLines) through transform) to belowPixels
+        set cutPixels to an empty list of a cad vector2
+        loop cursor from 0 to the length of cutLines:
+            append (the bim pixel of (the item at cursor in cutLines) through transform) to cutPixels
+        record bim pen (bim visible pen) strokes belowPixels coloured 80, 80 and 80 wide 0.7 on canvas
+        record bim pen (bim cut pen) strokes cutPixels coloured 0, 0 and 0 wide 1.4 on canvas
+        free belowPixels
+        free cutPixels
+
+# The sketch elements of the active storey in the plan: faces filled (masses
+# a shade darker), with their outlines, lines, and texts; following the plan's
+# rules for lines, texts and masses.
+# Text note `element` of `modelValue` recorded on `canvas`, `noteUnit`
+# canvas units to the paper millimetre: each line from the anchor down, a
+# line pitch apart, starting at the anchor, centred on it or ending at it
+# as the note is aligned, lettered the note's height on paper (on a screen
+# canvas as many times the drawing face as that is in pixels).
+function record bim text note {bim sketch record:element} of {bim model record:modelValue} lettered {a 64 bit floating-point number:noteUnit} units to the millimetre through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set anchorPixel to the bim pixel of (the item at 0 in (element's points's values)) through transform
+        set paperHeight to the bim text note height of element's id in modelValue
+        set letterUnits to paperHeight * noteUnit
+        set sizeField to paperHeight
+        if canvas's paperScale <= 0.0:
+            set sizeField to ((the bim paper text height) * letterUnits) / (the bim drawing face pixels)
+        set alignCode to the bim text note alignment of element's id in modelValue
+        set noteLines to the bim text note lines of element's content
+        loop lineCursor from 0 to the length of noteLines:
+            set lineText to the item at lineCursor in noteLines
+            set baseline to anchorPixel's y + (((lineCursor as a 64 bit floating-point number) * (the bim text note line pitch)) * letterUnits)
+            if (the length of lineText) > 0:
+                if alignCode = bim text note centred:
+                    record bim centred text lineText at anchorPixel's x and baseline sized sizeField coloured 20, 24 and 34 on canvas
+                else:
+                    set lineStart to anchorPixel's x - (the bim text note shift of a line ((the bim lettering width of lineText in face (bim widest lettering)) * letterUnits) wide aligned alignCode)
+                    record bim text lineText at lineStart and baseline sized sizeField coloured 20, 24 and 34 on canvas
+        free noteLines
+
+function draw bim sketches of {bim editor record:editor} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas} using {bim text atlas record:typeface}:
+    execute:
+        draw bim sketches of editor through transform on canvas using typeface referencing true
+
+function draw bim sketches of {bim editor record:editor} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas} using {bim text atlas record:typeface} referencing {boolean:includeReferences}:
+    execute:
+        if includeReferences:
+            record cached bim vectors of view editor's planViewId in editor's vectorCache through transform on canvas
+        set drawn to the bim drawn sketches of editor's documentValue's current seen from view editor's planViewId
+        set elements to drawn's values
+        set flatFill to an empty list of a cad vector2
+        set massFill to an empty list of a cad vector2
+        set edges to an empty list of a cad vector2
+        set strokes to an empty list of a cad vector2
+        set separatorDashes to an empty list of a cad vector2
+        # A placed unit's lines above the cut (a diffuser) or under the floor
+        # (a lift's pit) are dashed; a reflected plan draws those above as
+        # seen and leaves out the units below.
+        set sketchCut to the bim plan cut height of editor
+        set sketchLooksUp to bim plan of editor looks up
+        set overheadDashes to an empty list of a cad vector2
+        set overheadDash to the bim dash of line (bim dashed line) else 6.0 on (@intrinsic("dereference", canvas))
+        set overheadGap to the bim gap of line (bim dashed line) else 3.0 on (@intrinsic("dereference", canvas))
+        loop cursor from 0 to the length of elements:
+            set element to the item at cursor in elements
+            set overhead to false
+            if element's kind = bim line sketch:
+                if (the bim instance index of element's id in editor's documentValue's current)'s valid:
+                    set overhead to (element's height > sketchCut) or ((element's height < (0.0 - 0.0005)) and (sketchLooksUp = false))
+                    if sketchLooksUp and (overhead = false):
+                        set element's levelId to the bim refused id
+                    if sketchLooksUp:
+                        set overhead to false
+            if (element's levelId = editor's levelId) and ((bim editor hides (element's id) in plan of editor) = false):
+                set ring to element's points's values
+                if (element's kind = bim image sketch) and (bim category bim mass category is visible in editor's planRules):
+                    set corners to a cad topology list of a cad vector2
+                    loop imageCorner from 0 to 4:
+                        append (the bim pixel of (the item at (3 - imageCorner) in ring) through transform) to (corners's values)
+                    append (@intrinsic("construct", a bim canvas image record, element's content, corners)) to (canvas's images's values)
+                if (element's kind = bim face sketch) and (bim category bim mass category is visible in editor's planRules):
+                    set rings to an empty list of the type of (an empty list of a cad vector2)
+                    append ring to rings
+                    if element's height > 0.0:
+                        append bim fill of rings through transform to massFill
+                    else:
+                        append bim fill of rings through transform to flatFill
+                    free rings
+                    loop corner from 0 to the length of ring:
+                        append (the bim pixel of (the item at corner in ring) through transform) to edges
+                        append (the bim pixel of (the item at (the remainder of (corner + 1) divided by (the length of ring)) in ring) through transform) to edges
+                if (element's kind = bim line sketch) and (bim category (the bim stroke category of owner element's id in editor's documentValue's current) is visible in editor's planRules):
+                    # A room separation line is a room's bound, not a line
+                    # of the building: thin and dashed on screen, and left
+                    # off paper, as Dutch drawings leave it.
+                    if bim line element's id separates rooms in editor's documentValue's current:
+                        if canvas's paperScale <= 0.0:
+                            append bim dashes of (element's points's values) through transform dashing 5.0 into separatorDashes
+                    else if overhead:
+                        append bim dashes of (element's points's values) through transform dashing overheadDash with gaps overheadGap into overheadDashes
+                    else:
+                        append (the bim pixel of (the item at 0 in ring) through transform) to strokes
+                        append (the bim pixel of (the item at 1 in ring) through transform) to strokes
+        # Free meshes, seen from above: their faces turned up filled as
+        # masses, and every edge.
+        if bim category bim mass category is visible in editor's planRules:
+            loop cursor from 0 to the length of (editor's documentValue's current's meshes's values):
+                set meshValue to the item at cursor in (editor's documentValue's current's meshes's values)
+                if (meshValue's levelId = editor's levelId) and ((bim editor hides (meshValue's id) in plan of editor) = false):
+                    set start to 0
+                    loop while start < the length of (meshValue's faces's values):
+                        set faceRing to the bim plan outline of mesh face start of meshValue
+                        if (the bim normal of mesh face start of meshValue)'s z > 1e-6:
+                            set rings to an empty list of the type of (an empty list of a cad vector2)
+                            append faceRing to rings
+                            append bim fill of rings through transform to massFill
+                            free rings
+                        loop corner from 0 to the length of faceRing:
+                            append (the bim pixel of (the item at corner in faceRing) through transform) to edges
+                            append (the bim pixel of (the item at (the remainder of (corner + 1) divided by (the length of faceRing)) in faceRing) through transform) to edges
+                        free faceRing
+                        set start to start + ((the item at start in (meshValue's faces's values)) + 1)
+        record bim triangles flatFill coloured 232, 234 and 238 on canvas
+        record bim triangles massFill coloured 206, 210 and 218 on canvas
+        record bim strokes edges coloured 120, 126 and 140 wide 1.0 on canvas
+        record bim strokes strokes coloured 30, 34 and 44 wide 1.5 on canvas
+        record bim strokes separatorDashes coloured 120, 126 and 140 wide 1.0 on canvas
+        record bim strokes overheadDashes coloured 30, 34 and 44 wide 1.0 on canvas
+        free overheadDashes
+        # The ports of placed units that no duct or pipe reaches, ringed on
+        # screen (not on paper) so that the open ones show.
+        if (canvas's paperScale <= 0.0) and (bim category bim services equipment category is visible in editor's planRules):
+            set openPorts to the bim open equipment ports on editor's levelId in editor's documentValue's current
+            set portRings to an empty list of a cad vector2
+            loop portCursor from 0 to the length of (openPorts's values):
+                set openPort to the item at portCursor in (openPorts's values)
+                set portPixel to the bim pixel of (a cad vector2 with x openPort's spot's x and y openPort's spot's y) through transform
+                loop chord from 0 to 12:
+                    set firstTurn to ((chord as a 64 bit floating-point number) * 6.283185307179586) / 12.0
+                    set nextTurn to (((chord + 1) as a 64 bit floating-point number) * 6.283185307179586) / 12.0
+                    append (a cad vector2 with x (portPixel's x + (5.0 * (the cosine of firstTurn))) and y (portPixel's y + (5.0 * (the sine of firstTurn)))) to portRings
+                    append (a cad vector2 with x (portPixel's x + (5.0 * (the cosine of nextTurn))) and y (portPixel's y + (5.0 * (the sine of nextTurn)))) to portRings
+            record bim strokes portRings coloured 225, 110 and 20 wide 1.5 on canvas
+            free portRings
+        free separatorDashes
+        free flatFill
+        free massFill
+        free edges
+        free strokes
+        # The text notes of this view (`ui/editor/bim_text_note.dl`), at
+        # their height on paper at the view's scale; not the one being
+        # typed, which the typing shows.
+        if bim category bim text category is visible in editor's planRules:
+            set noteModel to editor's documentValue's current
+            set noteUnit to canvas's paperScale
+            if noteUnit <= 0.0:
+                set noteUnit to the bim paper millimetre through transform at drawing scale (the bim scale of view editor's planViewId in noteModel)
+            set typedNote to the bim edited text note of editor
+            loop cursor from 0 to the length of elements:
+                set element to the item at cursor in elements
+                if ((element's levelId = editor's levelId) and (element's kind = bim text sketch)) and ((element's id != typedNote) and ((bim editor hides (element's id) in plan of editor) = false)):
+                    if bim text note element's id shows in view editor's planViewId of noteModel:
+                        record bim text note element of noteModel lettered noteUnit units to the millimetre through transform on canvas

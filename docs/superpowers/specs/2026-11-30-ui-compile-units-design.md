@@ -562,6 +562,105 @@ all (0 patterns) and the scene, refreshed next, did not compile.
 a unit no longer holds. (When a file moves up, as in §5c, the old unit
 comes first and its own refresh removed them in time.)
 
+## 5e. Headroom for the plan, the model and the shell (measured, 2026-12-18, on `fdb0e396`)
+
+**The problem.** By `fdb0e396` three units were close to the ceiling again:
+plan 28,928 lines, model 28,774 and shell 28,281. A unit's closure has a
+fixed part that does not shrink with its files (the kernel's shared source
+and the library, about 10,200 lines, and the records of the units below,
+about 5,500), so a unit holds about 8,000 lines of its own files, below
+files and entry before it passes 24,000. Each of the three gave up a group to
+a new unit; the files that moved changed in their import lines only (written
+by `unit_seam.py imports`).
+
+- **assemblies**, directly above model (below connections): the model code
+  that derives an element's parts from its record and that no model file
+  imports or calls: stairs, ramps and spiral flights
+  (`architectural/stairs/bim_stair.dl`, `bim_ramp.dl`, `bim_stair_spiral.dl`,
+  `bim_stair_types.dl`, `bim_system_cuts.dl`), the building system types and
+  window constructions (`pattern/common/bim_system_types.dl`,
+  `bim_window_construction.dl`), windows placed in openings
+  (`architectural/openings/bim_window_actions.dl`, `bim_window_placement.dl`,
+  `bim_opening_detail.dl`), precast corbels and bearing joints
+  (`elements/linear/bim_corbels.dl`, `bim_precast_joints.dl`) and the
+  reinforcement that hangs on them (`structural/rebar/bim_reinforcement_owner.dl`,
+  `bim_reinforcement_voids.dl`, `bim_strands.dl`): 15 files, 5,494 lines,
+  169 seam patterns. The group is the closure of `bim_stair.dl` upward
+  within the model (a file that imports or calls a moved file moves too:
+  `bim_strands.dl` calls the curtain-wall parts of `bim_stair.dl`), plus the
+  precast group, which only the reinforcement owner calls. The model's seam
+  fell from 790 to 631 patterns.
+- **frame**, directly below shell: the parts of the frame that are functions
+  (`ui/shell/bim_app_parts.dl`), the element drawings
+  (`bim_element_drawing.dl`), the view projection (`bim_view_projection.dl`)
+  and the reinforcement view (`structural/rebar/bim_reinforcement_view.dl`):
+  4 files, 4,869 lines, 83 seam patterns. They form one import cycle that
+  calls nothing else of the shell; the shell keeps the section and elevation
+  editing (`bim_section_edit.dl`, `bim_section_move.dl`,
+  `bim_view_dimensions.dl`, `bim_elevation_screen.dl`), the sheet renderer,
+  the sheet workspace and title block editing, the plan zoom and the icon,
+  and calls the frame through `units/shell/below/`.
+- **plandraw**, directly below plan: what the plan draws of the model. The
+  plan unit was one file of 7,352 lines (`bim_plan_panel.dl`) and five small
+  ones, so no group of whole files was enough; the panel's top-level blocks
+  (functions and records, each with the comment lines above it) were moved
+  unchanged into three new files, chosen along the call graph so that no
+  moved block calls a block that stays: `bim_plan_strokes.dl` (631 lines:
+  the screen layout and camera records, the plan transform, strokes, fills,
+  hatches, the section-mark helpers, mesh welding and feature edges),
+  `bim_plan_elements.dl` (2,899: section marks, slabs, floor voids, shafts,
+  spaces and room labels, north arrow and level marks, linear elements and
+  their reinforcement, annotations, centre lines, pile tips, area measures,
+  building systems and stairs) and `bim_plan_dimensions.dl` (786:
+  dimensions, tags, folded components, plan lines of cut meshes, sketches and
+  text notes). With them went `bim_plan_projection.dl` and
+  `bim_filter_strokes.dl` whole: 5 files, 5,356 lines, 92 seam patterns. No
+  line of a moved block changed; a local helper always moved with all its
+  callers (that put the section marks with the room labels, which keep clear
+  of them). The panel (3,183 lines) keeps the window's layout, schedules, cut
+  faces and openings, grids, the visibility panel, the selection, the join
+  icons and the previews drawn over the plan; the recording, the grid
+  controls and the modify options stay with it.
+
+| unit | closure before | after |
+|---|---|---|
+| model | 28,774 | 22,480 |
+| assemblies (new) | — | 15,773 |
+| plan | 28,928 | 22,888 |
+| plandraw (new) | — | 23,803 |
+| shell | 28,281 | 22,009 |
+| frame (new) | — | 23,725 |
+| `ui/shell/main.dl` | 27,760 | 27,854 |
+
+The other units' closures moved by at most 145 lines (gpu and viewdefs fell
+by 145 with the model's smaller records, viewpanel rose by 58). The five largest unit
+closures now are editbase (26,738), automation (26,097), properties
+(25,515), scene (25,096) and editcore (24,806); the program is 27,854.
+
+| run (empty `build/units`, kernel built) | before | after |
+|---|---|---|
+| `build.sh dev` | 3:55 (227 s CPU), 1.21 GB | 3:55 (226 s CPU), 1.21 GB |
+| full test set, three at a time | not run | 12:29 (616 of 616 pass), 0.96 GB |
+
+Three more libraries cost no measurable build time: what the three units
+compiled before is now compiled in six smaller closures.
+
+**What the cut needed.** Moving functions out of a file that stays in its
+unit leaves them in that file's facade until the unit is written again; the
+facade then defines each moved pattern a second time and the new unit's seam
+search finds no caller for it (the fault of §5d, for functions instead of
+files). The stale facade (`units/plan/facade/ui/panels/bim_plan_panel.dl`)
+was removed by hand before `unit_seam.py check`. Thirteen patterns that only
+their own unit called before (ten of the plan panel, three of the frame), now on a seam, take a list parameter: their element
+types are `list:` lines in `units/plandraw/UNIT` and `units/frame/UNIT`
+(found with `unit_seam.py lists`, the rest read from the code).
+
+**Not done.** `ui/shell/main.dl`, the program, is 27,854 lines; it is not a
+library and its closure is what it calls of every unit, so none of these
+cuts shrinks it. Its frame loop is top-level code, not functions, so moving
+handler groups out of it is not a pure move (§7a); it stays under the
+ceiling and was not touched.
+
 ## 6. The kernel
 
 The kernel library's closure is 32,231 lines: `kernel/brep` 19,093

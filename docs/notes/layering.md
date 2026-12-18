@@ -92,3 +92,11 @@ panels), so both have headroom under the 30,000-line ceiling.
 Later that day the scene unit gave up the view definitions (`views/common`
 and the drawing standards) to a new unit directly below it, viewdefs, which
 stands on the model alone; the scene calls it through its below files.
+On 2026-12-18 three more units gave up groups to new units: the model the
+code that derives elements' parts (stairs, building systems, windows in
+openings, precast corbels and joints, the reinforcement on them) to
+assemblies, directly above it; the plan what it draws of the model (the plan
+panel's drawing functions, moved whole into three new files, with the
+projection and the filter strokes) to plandraw, directly below it; the shell
+the frame's parts, the element drawings and the view projection to frame,
+directly below it.
