@@ -31,6 +31,7 @@ import ui/editor/bim_cursor_input.dl
 import ui/editor/bim_temporary_dimensions.dl
 import ui/editor/bim_tab_cycling.dl
 import ui/editor/bim_wall_chain_keys.dl
+import ui/editor/bim_sketch_undo.dl
 import ui/editor/bim_opening_placing.dl
 import units/editcore/below/ui/editor/bim_segment_snaps.dl
 import units/editcore/below/ui/editor/bim_pile_tip_tool.dl
@@ -436,6 +437,15 @@ function select bim editor element at {cad vector2:location} in {a pointer to a 
                             select bim editor 30 numbered spec's id in editor
                             return nothing
         set modelValue to editor's documentValue's current
+        # A placed component with solid parts (equipment, a box drawn as an
+        # air handler) inside its plan extent, before the room it stands in:
+        # a radiator against a wall stands on the room's edge.
+        set solidPlacement to the bim solid instance at location on editor's levelId within editor's pickTolerance in modelValue
+        if solidPlacement != the bim refused id:
+            set placedShown to bim category (the bim category of element solidPlacement in modelValue) is visible in editor's planRules
+            if placedShown and ((bim editor hides solidPlacement in plan of (@intrinsic("dereference", editor))) = false):
+                select bim editor bim instance picked numbered solidPlacement in editor
+                return nothing
         # A space is selected on its edge only, from inside the room: a
         # click within the pick tolerance of its outline (`bim room edge
         # of … is taken at`). The wall along that edge keeps a click on its
@@ -466,14 +476,6 @@ function select bim editor element at {cad vector2:location} in {a pointer to a 
         if linearId != the bim refused id:
             select bim editor bim linear picked numbered linearId in editor
             return nothing
-        # A placed component with solid parts (equipment, a box drawn as an
-        # air handler) inside its plan extent.
-        set solidPlacement to the bim solid instance at location on editor's levelId within editor's pickTolerance in modelValue
-        if solidPlacement != the bim refused id:
-            set placedShown to bim category (the bim category of element solidPlacement in modelValue) is visible in editor's planRules
-            if placedShown and ((bim editor hides solidPlacement in plan of (@intrinsic("dereference", editor))) = false):
-                select bim editor bim instance picked numbered solidPlacement in editor
-                return nothing
         set curtainId to the bim curtain at location in (@intrinsic("dereference", editor)) within (editor's pickTolerance * 2.0)
         if curtainId != the bim refused id:
             # Select the whole system first, then a part on another click.
@@ -522,6 +524,11 @@ function select bim editor element at {cad vector2:location} in {a pointer to a 
         if edgeSlab != the bim refused id:
             select bim editor bim slab picked numbered edgeSlab in editor
             return nothing
+        # A click on nothing lets go of a section, an elevation or a callout
+        # chosen before: the properties show the view again, as in Revit.
+        if editor's extending = false:
+            if (the bim view index of editor's propertiesViewId in editor's documentValue's current)'s valid:
+                set editor's propertiesViewId to the bim refused id
         select bim editor bim nothing picked numbered (the bim refused id) in editor
 
 # The handles of the selected wall or slab; none for another selection.
@@ -984,7 +991,9 @@ function press bim editor pointer in {a pointer to a bim editor record:editor}:
             place bim editor system grid line at point in editor
             return nothing
         if bim editor sketches a boundary (@intrinsic("dereference", editor)):
+            set sketchBefore to the bim sketch state of (@intrinsic("dereference", editor))
             press bim editor boundary sketch in editor
+            keep bim sketch step from sketchBefore in editor
             return nothing
         if editor's editMode:
             if editor's grabbing:
@@ -1385,7 +1394,14 @@ function press bim editor pointer in {a pointer to a bim editor record:editor}:
                 set editor's message to the string form of "Moved"
             return nothing
         if editor's tool = bim wall tool:
-            if editor's chainActive:
+            # A click on the chain's first point closes the loop and ends
+            # the chain, as C does (`close bim wall chain`).
+            set closesLoop to false
+            if editor's chainActive and ((the length of (editor's modify's chainWalls's values)) >= 2):
+                set closesLoop to (the cad distance from point to editor's modify's chainFirst) <= 1e-6
+            if closesLoop:
+                ignore close bim wall chain in editor
+            else if editor's chainActive:
                 add bim editor wall to point in editor
             else:
                 set editor's chainActive to true
@@ -1468,8 +1484,14 @@ function press bim editor pointer in {a pointer to a bim editor record:editor}:
             begin bim transaction in (the address of (editor's documentValue))
             set made to add bim section view from editor's sectionStart to point to (the address of (editor's documentValue's current))
             commit bim transaction in (the address of (editor's documentValue))
+            # The plan stays in front with the new section selected, as a
+            # grid drawn is; its tab waits behind (`sectionInBackground`),
+            # and a double click on it (or its row) opens it.
             show bim editor section view made in editor
-            set editor's message to the string form of "Section placed"
+            set editor's modify's sectionInBackground to true
+            set editor's tool to bim select tool
+            select bim editor section made in editor
+            set editor's message to the string form of "Section placed and selected: double-click it, or its row, to open it"
             return nothing
         # Select tool. On the selected slab, pressing on a corner drags it and
         # pressing on an edge's middle pushes that side across itself.
@@ -1496,6 +1518,22 @@ function press bim editor pointer in {a pointer to a bim editor record:editor}:
         # or Y only (`ui/editor/bim_grip_arrows.dl`), before the grips.
         if press bim editor grip arrow in editor:
             return nothing
+        # Shift or Ctrl with a click toggles what lies under the pointer, on
+        # a grip of the selection too (a wall's middle or end): no grip is
+        # dragged then.
+        if editor's extending and (editor's tool = bim select tool):
+            select bim editor element at editor's pointerLocation in editor
+            return nothing
+        # The selected elevation's mark under the pointer drags the mark.
+        if (editor's selectionKind = bim nothing picked) and (editor's extending = false):
+            set markUnder to the bim elevation mark at editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
+            if (markUnder != the bim refused id) and (markUnder = editor's propertiesViewId):
+                set editor's sectionDragId to markUnder
+                set editor's dragOrigin to editor's pointerLocation
+                begin bim transaction in (the address of (editor's documentValue))
+                set editor's dragging to true
+                set editor's dragMoved to false
+                return nothing
         # An end of the selected section's line under the pointer drags
         # that end along the line: the section grows or shrinks.
         set chosenSection to the bim selected section of (@intrinsic("dereference", editor))
@@ -1874,8 +1912,78 @@ function place bim editor selection by {bim transform record:change} in {a point
                 else:
                     if (move bim curtain wall elementId to newStart and newFinish in target) = false:
                         set valid to false
+        # A shift keeps the walls joined to a moved wall joined, as
+        # dragging the wall's body does (and Revit's Move): their ends at
+        # its ends go along, an end on its face follows it across. Move's
+        # Disjoin leaves them where they are.
+        if ((change's kind = bim shift transform kind) and (editor's modify's disjoin = false)) and valid:
+            if (stretch bim walls joined to ids shifted by change's shift from original in target) = false:
+                set valid to false
         free ids
         return valid
+
+# The walls joined to the walls `movedIds` (as they stood in `original`)
+# stretched to stay joined after a shift by `offset`: an end at a moved
+# wall's end shifts with it, an end on a moved wall's centreline shifts by
+# the part of `offset` across that wall. Walls moved themselves are left
+# alone. False when a stretched wall is refused.
+local function stretch bim walls joined to {a pointer to a list:movedIds} shifted by {cad vector2:offset} from {bim model record:original} in {a pointer to a bim model record:target}:
+    execute:
+        set stretchedAll to true
+        set originalWalls to original's walls's values
+        loop otherCursor from 0 to the length of originalWalls:
+            set other to the item at otherCursor in originalWalls
+            set otherMoved to false
+            loop movedCursor from 0 to the length of movedIds:
+                if (the item at movedCursor in movedIds) = other's id:
+                    set otherMoved to true
+            if otherMoved = false:
+                set startShift to a cad vector2 with x 0.0 and y 0.0
+                set finishShift to a cad vector2 with x 0.0 and y 0.0
+                set startHeld to false
+                set finishHeld to false
+                loop movedCursor from 0 to the length of movedIds:
+                    set movedFound to the bim wall index of (the item at movedCursor in movedIds) in original
+                    if movedFound's valid:
+                        set movedWall to the item at movedFound's position in originalWalls
+                        if movedWall's levelId = other's levelId:
+                            set acrossShift to the bim shift across wall movedWall of offset
+                            if startHeld = false:
+                                if ((the cad distance from other's start to movedWall's start) <= the bim join tolerance) or ((the cad distance from other's start to movedWall's finish) <= the bim join tolerance):
+                                    set startShift to offset
+                                    set startHeld to true
+                                else if (the bim distance from other's start to the centreline of movedWall) <= the bim join tolerance:
+                                    set startShift to acrossShift
+                                    set startHeld to true
+                            if finishHeld = false:
+                                if ((the cad distance from other's finish to movedWall's start) <= the bim join tolerance) or ((the cad distance from other's finish to movedWall's finish) <= the bim join tolerance):
+                                    set finishShift to offset
+                                    set finishHeld to true
+                                else if (the bim distance from other's finish to the centreline of movedWall) <= the bim join tolerance:
+                                    set finishShift to acrossShift
+                                    set finishHeld to true
+                if startHeld or finishHeld:
+                    set stretchedStart to a cad vector2 with x (other's start's x + startShift's x) and y (other's start's y + startShift's y)
+                    set stretchedFinish to a cad vector2 with x (other's finish's x + finishShift's x) and y (other's finish's y + finishShift's y)
+                    if (the cad distance from stretchedStart to stretchedFinish) <= 1e-6:
+                        set stretchedAll to false
+                    else if (move bim wall other's id to stretchedStart and stretchedFinish in target) = false:
+                        set stretchedAll to false
+        return stretchedAll
+
+# The part of `offset` across straight wall `wallValue` (all of it for an
+# arc or a wall of no length): what an end on its face moves by.
+local function the bim shift across wall {bim wall record:wallValue} of {cad vector2:offset}:
+    execute:
+        set runX to wallValue's finish's x - wallValue's start's x
+        set runY to wallValue's finish's y - wallValue's start's y
+        set run to the square root of ((runX * runX) + (runY * runY))
+        if (run <= 1e-9) or (wallValue's bulge != 0.0):
+            return offset
+        set alongX to runX / run
+        set alongY to runY / run
+        set along to (offset's x * alongX) + (offset's y * alongY)
+        return a cad vector2 with x (offset's x - (along * alongX)) and y (offset's y - (along * alongY))
 
 function drag bim editor gizmo by {cad vector2:offset} lifting {a 64 bit floating-point number:rise} turning {a 64 bit floating-point number:turnAngle} about {cad vector2:pivot} in {a pointer to a bim editor record:editor}:
     execute:
@@ -2817,7 +2925,18 @@ function apply bim editor scale by {a 64 bit floating-point number:factor} in {a
 
 function start bim editor modify command {integer:code} in {a pointer to a bim editor record:editor}:
     execute:
-        if (code >= 2400) and (code <= 2408):
+        if (code >= 2400) and (code <= 2409):
+            # Move's Disjoin (Revit): the walls joined to the moved walls
+            # stay where they are rather than stretching along.
+            if code = 2409:
+                set editor's modify's disjoin to editor's modify's disjoin = false
+                if editor's modify's disjoin:
+                    set editor's message to the string form of "Move: Disjoin on, joined walls stay where they are"
+                else:
+                    set editor's message to the string form of "Move: Disjoin off, joined walls stretch to stay joined"
+                if (editor's tool = bim move tool) and (editor's moveStage = 2):
+                    reposition bim editor selection by (the bim shift transform by (a cad vector2 with x 0.0 and y 0.0)) in editor
+                    show bim editor preview in editor
             if code = 2408:
                 set editor's modify's multiple to editor's modify's multiple = false
                 if editor's tool = bim copy tool:
