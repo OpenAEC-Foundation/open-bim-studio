@@ -57,7 +57,15 @@ function the bim section fit of {bim editor record:editor} in {bim screen layout
         set fittedToCrop to false
         if fittedFound's valid:
             set fittedView to the item at fittedFound's position in (editor's documentValue's current's views's values)
-            if fittedView's cropped:
+            # An elevation fits what its sheet's viewport shows (its crop,
+            # else its line over the drawn heights).
+            if bim view fittedView is an elevation:
+                set elevationExtent to the bim model extent of view fittedView's id in editor's documentValue's current
+                if elevationExtent's valid:
+                    set low to a cad vector2 with x (the minimum of elevationExtent's low's x and elevationExtent's high's x) and y (the minimum of elevationExtent's low's y and elevationExtent's high's y)
+                    set high to a cad vector2 with x (the maximum of elevationExtent's low's x and elevationExtent's high's x) and y (the maximum of elevationExtent's low's y and elevationExtent's high's y)
+                    set fittedToCrop to true
+            else if fittedView's cropped:
                 set low to a cad vector2 with x (the minimum of fittedView's cropLow's x and fittedView's cropHigh's x) and y (the minimum of fittedView's cropLow's y and fittedView's cropHigh's y)
                 set high to a cad vector2 with x (the maximum of fittedView's cropLow's x and fittedView's cropHigh's x) and y (the maximum of fittedView's cropLow's y and fittedView's cropHigh's y)
                 set fittedToCrop to true
@@ -236,7 +244,13 @@ function the bim crossing of grid {bim grid record:gridValue} for {bim editor re
         set ox to gridValue's start's x - editor's sectionFirst's x
         set oy to gridValue's start's y - editor's sectionFirst's y
         set onGrid to ((ox * dy) - (oy * dx)) / denominator
-        return @intrinsic("construct", a bim grid crossing record, (onGrid >= 0.0) and (onGrid <= 1.0), ((ox * gy) - (oy * gx)) / denominator)
+        set alongLine to ((ox * gy) - (oy * gx)) / denominator
+        # An elevation's line runs outside the building, past where the
+        # grids end: a grid stands in it where its line, drawn on, meets
+        # the elevation's within its length (as its sheet draws it).
+        if (the bim elevation in the section panel of editor) != the bim refused id:
+            return @intrinsic("construct", a bim grid crossing record, (alongLine >= 0.0) and (alongLine <= run), alongLine)
+        return @intrinsic("construct", a bim grid crossing record, (onGrid >= 0.0) and (onGrid <= 1.0), alongLine)
 
 # The extent of everything cut by the section, in section coordinates; not
 # valid when nothing is.
@@ -981,6 +995,13 @@ function draw bim heights in section of {bim editor record:editor} cut {bim view
 # clears the selection when there is none.
 function pick bim section element of {bim editor record:editor} at {cad vector2:pixel} in {bim screen layout record:layout}:
     execute:
+        # An elevation cuts nothing: its levels and grids, over its whole
+        # width (the press in the section panel narrows the levels to where
+        # their lines run, `press bim section pointer`).
+        if (the bim elevation in the section panel of editor) != the bim refused id:
+            set wholeRun to the cad distance from editor's sectionFirst to editor's sectionSecond
+            pick bim elevation datum of editor at pixel in layout with levels from 0.0 to wholeRun
+            return nothing
         set fit to the bim section fit of editor in layout
         set kindCode to bim nothing picked
         set chosenId to the bim refused id
@@ -1081,6 +1102,49 @@ function pick bim section element of {bim editor record:editor} at {cad vector2:
         else:
             set chosenId to the bim refused id
         select bim editor kindCode numbered chosenId in (the address of editor)
+
+# A press at `pixel` in an elevation shown in the section panel: the level
+# whose line (drawn from `levelsFrom` to `levelsTo` along the elevation,
+# beside the building), head or label lies under it, or the grid whose head
+# or stub above the building does (`draw bim grids met endlessly`); else
+# nothing is selected, so that the press picks an edge seen in the
+# elevation or starts a selection box. A click on a level's label starts
+# typing its name or elevation, as in a section.
+function pick bim elevation datum of {bim editor record:editor} at {cad vector2:pixel} in {bim screen layout record:layout} with levels from {a 64 bit floating-point number:levelsFrom} to {a 64 bit floating-point number:levelsTo}:
+    execute:
+        set fit to the bim section fit of editor in layout
+        set modelValue to editor's documentValue's current
+        if fit's valid:
+            if bim category bim grid category is visible in editor's sectionRules:
+                set drawnTop to (the bim drawn heights of modelValue)'s y
+                loop gridCursor from 0 to the length of (modelValue's grids's values):
+                    set gridValue to the item at gridCursor in (modelValue's grids's values)
+                    set crossing to the bim crossing of grid gridValue for editor
+                    if crossing's valid:
+                        set gridTop to the bim pixel of (a cad vector2 with x crossing's along and y (the bim section top of grid gridValue under drawnTop in modelValue)) through fit's transform
+                        set gridHead to a cad vector2 with x gridTop's x and y (gridTop's y - ((bim elevation grid head lift) * (bim grid screen head radius)))
+                        set onStub to ((the absolute value of (pixel's x - gridTop's x)) <= 5.0) and ((pixel's y >= gridHead's y) and (pixel's y <= gridTop's y))
+                        if onStub or ((the cad distance from pixel to gridHead) <= 12.0):
+                            select bim editor bim grid picked numbered gridValue's id in (the address of editor)
+                            return nothing
+            set lineLeft to (the bim pixel of (a cad vector2 with x levelsFrom and y 0.0) through fit's transform)'s x
+            set lineRight to (the bim pixel of (a cad vector2 with x levelsTo and y 0.0) through fit's transform)'s x
+            loop levelCursor from 0 to the length of (modelValue's levels's values):
+                set levelValue to the item at levelCursor in (modelValue's levels's values)
+                set levelY to (the bim pixel of (a cad vector2 with x 0.0 and y levelValue's elevation) through fit's transform)'s y
+                set onLine to ((the absolute value of (pixel's y - levelY)) <= 5.0) and ((pixel's x >= (lineLeft - 4.0)) and (pixel's x <= (lineRight + 16.0)))
+                set onLabel to ((pixel's x > (lineRight + 16.0)) and (pixel's x < (lineRight + 140.0))) and ((pixel's y >= (levelY - 24.0)) and (pixel's y <= (levelY + 12.0)))
+                if onLine or onLabel:
+                    select bim editor bim level picked numbered levelValue's id in (the address of editor)
+                    if onLabel and (pixel's y < (levelY - 3.0)):
+                        start bim editor property bim level name property in (the address of editor)
+                        set editor's propertyText to levelValue's name
+                        set editor's message to ((the string form of "Level ") + levelValue's name) + (the string form of ": type its name and press Enter (Esc cancels)")
+                    else if onLabel:
+                        start bim editor property bim level elevation property in (the address of editor)
+                        set editor's message to ((the string form of "Level ") + levelValue's name) + (the string form of ": type its elevation and press Enter (Esc cancels)")
+                    return nothing
+        select bim editor bim nothing picked numbered (the bim refused id) in (the address of editor)
 
 # The section, fitted into the right panel, with the level's floor line; the
 # cut of the selected wall or slab is drawn in the selection colour.
@@ -2101,7 +2165,11 @@ function the bim tab label of kind {integer:tabKind} detail {a 64 bit integer:de
         if tabKind = bim model tab:
             set modelFound to the bim view index of detail in editor's documentValue's current
             if modelFound's valid:
-                return (the item at modelFound's position in (editor's documentValue's current's views's values))'s name
+                set modelShown to the item at modelFound's position in (editor's documentValue's current's views's values)
+                # Held level toward an elevation (its Shaded graphics).
+                if bim view modelShown is an elevation:
+                    return modelShown's name + (the string form of " (shaded)")
+                return modelShown's name
             return the string form of "3D"
         if tabKind = bim section tab:
             set sectionFound to the bim view index of detail in editor's documentValue's current

@@ -246,6 +246,15 @@ function the bim ground height of {bim model record:modelValue}:
 # stand against the background (`the bim outline split of`).
 function the bim elevation drawing of {bim editor record:editor} among {a pointer to a list:sceneMeshes} for {bim view definition record:viewValue}:
     execute:
+        set noMarks to an empty list of a bim projected edge record
+        set drawnEdges to the bim elevation drawing of editor among sceneMeshes for viewValue marking glass into noMarks
+        free noMarks
+        return drawnEdges
+
+# The same, with the marks of the glass it sees (`append bim elevation
+# glass marks of`) appended to `glassMarks`.
+function the bim elevation drawing of {bim editor record:editor} among {a pointer to a list:sceneMeshes} for {bim view definition record:viewValue} marking glass into {a pointer to a list:glassMarks}:
+    execute:
         set modelValue to editor's documentValue's current
         set elevationLine to the bim elevation line of (viewValue's detail as an integer) in modelValue
         if elevationLine's valid = false:
@@ -257,7 +266,200 @@ function the bim elevation drawing of {bim editor record:editor} among {a pointe
         set meshes to the bim projection meshes of editor among sceneMeshes in view viewValue's id under viewRules
         set elevationPlane to the bim section plane from elevationLine's lineStart to elevationLine's lineFinish
         set seenEdges to the bim projected edges of (meshes's values) on elevationPlane from 0.0 to run within viewValue's depth behind (an empty bim view)
+        append bim elevation glass marks of editor among (meshes's values) in view viewValue's id under viewRules from elevationLine's lineStart to elevationLine's lineFinish into glassMarks
         return the bim outline split of (seenEdges's values) among (meshes's values) on elevationPlane from 0.0 to run within viewValue's depth
+
+# ------------------------------------------------------------------ glass
+
+# The glass of the windows elevation-like view `viewId` sees under
+# `viewRules`, looking left of the plan line from `lineStart` to
+# `lineFinish`, marked as drawings mark glazing in elevation: two short
+# parallel strokes slanting up to the right across the middle of each pane
+# (the infill of `the bim opening view of`, which draws no edge of its own),
+# appended to `glassMarks` as edges of the window, in drawing coordinates.
+# A mark is drawn only where nothing of `meshes` (the view's projection
+# meshes) stands in front of the glass, so that a column or a wall before a
+# window hides its marks as it hides its frame. A pane seen edge on, or too
+# small to mark, has none; doors keep their leaves unmarked.
+function append bim elevation glass marks of {bim editor record:editor} among {a pointer to a list:meshes} in view {a 64 bit integer:viewId} under {bim view rules record:viewRules} from {cad vector2:lineStart} to {cad vector2:lineFinish} into {a pointer to a list:glassMarks}:
+    execute:
+        set lineRun to the cad distance from lineStart to lineFinish
+        if lineRun <= 1e-9:
+            return nothing
+        set modelValue to editor's documentValue's current
+        set alongX to (lineFinish's x - lineStart's x) / lineRun
+        set alongY to (lineFinish's y - lineStart's y) / lineRun
+        # The panes first: their rectangles in drawing coordinates and
+        # their depths at either side.
+        set paneIds to an empty list of a 64 bit integer
+        set paneLows to an empty list of a cad vector2
+        set paneHighs to an empty list of a cad vector2
+        set paneDepths to an empty list of a cad vector2
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at openingCursor in (modelValue's openings's values)
+            set typeFound to the bim opening type index of openingValue's typeId in modelValue
+            set glazed to typeFound's valid
+            if glazed:
+                set glazed to (the item at typeFound's position in (modelValue's openingTypes's values))'s isDoor = false
+            if glazed:
+                set glazed to bim view viewId for editor projects openingValue's id in category (the bim category of element openingValue's id in modelValue) under viewRules
+            if glazed:
+                set hostedId to the bim window system in opening openingValue's id in modelValue
+                if hostedId != the bim refused id:
+                    set glazed to (bim view viewId for editor projects hostedId in category (the bim category of element hostedId in modelValue) under viewRules) = false
+            if glazed:
+                set openingShapes to the bim opening view of openingValue in modelValue
+                set paneCorners to openingShapes's infill's positions's values
+                set paneNormals to openingShapes's infill's normals's values
+                if (openingShapes's valid and ((the length of paneCorners) >= 4)) and ((the length of paneNormals) >= 1):
+                    set paneNormal to the item at 0 in paneNormals
+                    set facing to the absolute value of ((paneNormal's x * (0.0 - alongY)) + (paneNormal's y * alongX))
+                    if facing > 0.25:
+                        set lowSpot to a cad vector2 with x 1e300 and y 1e300
+                        set highSpot to a cad vector2 with x -1e300 and y -1e300
+                        set lowDepth to 0.0
+                        set highDepth to 0.0
+                        loop cornerCursor from 0 to the length of paneCorners:
+                            set corner to the item at cornerCursor in paneCorners
+                            set cornerAlong to ((corner's x - lineStart's x) * alongX) + ((corner's y - lineStart's y) * alongY)
+                            set cornerDepth to ((corner's y - lineStart's y) * alongX) - ((corner's x - lineStart's x) * alongY)
+                            if cornerAlong < lowSpot's x:
+                                set lowDepth to cornerDepth
+                            if cornerAlong > highSpot's x:
+                                set highDepth to cornerDepth
+                            set lowSpot to a cad vector2 with x (the minimum of lowSpot's x and cornerAlong) and y (the minimum of lowSpot's y and corner's z)
+                            set highSpot to a cad vector2 with x (the maximum of highSpot's x and cornerAlong) and y (the maximum of highSpot's y and corner's z)
+                        if (((highSpot's x - lowSpot's x) > 0.05) and ((highSpot's y - lowSpot's y) > 0.05)) and ((lowSpot's x < lineRun) and (highSpot's x > 0.0)):
+                            append openingValue's id to paneIds
+                            append lowSpot to paneLows
+                            append highSpot to paneHighs
+                            append (a cad vector2 with x lowDepth and y highDepth) to paneDepths
+        if (the length of paneIds) = 0:
+            free paneIds
+            free paneLows
+            free paneHighs
+            free paneDepths
+            return nothing
+        # Each mesh's box in drawing coordinates and its nearest depth, so
+        # that a pane is tested against the few that stand before it.
+        set boxLows to an empty list of a cad vector2
+        set boxHighs to an empty list of a cad vector2
+        set boxNearest to an empty list of a 64 bit floating-point number
+        loop meshCursor from 0 to the length of meshes:
+            set meshCorners to (the item at meshCursor in meshes)'s shape's positions's values
+            set meshLow to a cad vector2 with x 1e300 and y 1e300
+            set meshHigh to a cad vector2 with x -1e300 and y -1e300
+            set meshNear to 1e300
+            loop cornerCursor from 0 to the length of meshCorners:
+                set corner to the item at cornerCursor in meshCorners
+                set cornerAlong to ((corner's x - lineStart's x) * alongX) + ((corner's y - lineStart's y) * alongY)
+                set cornerDepth to ((corner's y - lineStart's y) * alongX) - ((corner's x - lineStart's x) * alongY)
+                set meshLow to a cad vector2 with x (the minimum of meshLow's x and cornerAlong) and y (the minimum of meshLow's y and corner's z)
+                set meshHigh to a cad vector2 with x (the maximum of meshHigh's x and cornerAlong) and y (the maximum of meshHigh's y and corner's z)
+                set meshNear to the minimum of meshNear and cornerDepth
+            append meshLow to boxLows
+            append meshHigh to boxHighs
+            append meshNear to boxNearest
+        set blockers to an empty list of an integer
+        set strokeStarts to an empty list of a cad vector2
+        set strokeEnds to an empty list of a cad vector2
+        loop paneCursor from 0 to the length of paneIds:
+            set paneId to the item at paneCursor in paneIds
+            set paneLow to the item at paneCursor in paneLows
+            set paneHigh to the item at paneCursor in paneHighs
+            set paneDepth to the item at paneCursor in paneDepths
+            set paneWide to paneHigh's x - paneLow's x
+            set deepest to the maximum of paneDepth's x and paneDepth's y
+            clear blockers
+            loop meshCursor from 0 to the length of meshes:
+                if (the item at meshCursor in meshes)'s elementId != paneId:
+                    set meshLow to the item at meshCursor in boxLows
+                    set meshHigh to the item at meshCursor in boxHighs
+                    set overlaps to ((meshLow's x < paneHigh's x) and (meshHigh's x > paneLow's x)) and ((meshLow's y < paneHigh's y) and (meshHigh's y > paneLow's y))
+                    if overlaps and ((the item at meshCursor in boxNearest) < (deepest - 0.01)):
+                        append meshCursor to blockers
+            # Two strokes at 45 degrees through the pane's middle, a little
+            # apart across their direction: 0.4 and 0.25 of the pane's
+            # smaller side long.
+            set markSide to the minimum of paneWide and (paneHigh's y - paneLow's y)
+            set middleX to (paneLow's x + paneHigh's x) * 0.5
+            set middleY to (paneLow's y + paneHigh's y) * 0.5
+            clear strokeStarts
+            clear strokeEnds
+            set firstHalf to markSide * 0.2
+            set secondHalf to markSide * 0.125
+            set apart to markSide * 0.06
+            append (a cad vector2 with x ((middleX + apart) - firstHalf) and y ((middleY - apart) - firstHalf)) to strokeStarts
+            append (a cad vector2 with x ((middleX + apart) + firstHalf) and y ((middleY - apart) + firstHalf)) to strokeEnds
+            append (a cad vector2 with x ((middleX - apart) - secondHalf) and y ((middleY + apart) - secondHalf)) to strokeStarts
+            append (a cad vector2 with x ((middleX - apart) + secondHalf) and y ((middleY + apart) + secondHalf)) to strokeEnds
+            loop strokeCursor from 0 to the length of strokeStarts:
+                set strokeFrom to the item at strokeCursor in strokeStarts
+                set strokeTo to the item at strokeCursor in strokeEnds
+                # The stroke in 16 pieces, each kept when nothing stands
+                # before the glass at its middle; kept pieces in a row join.
+                set runFrom to strokeFrom
+                set running to false
+                loop pieceCursor from 0 to 16:
+                    set pieceStart to a cad vector2 with x (strokeFrom's x + (((strokeTo's x - strokeFrom's x) * (pieceCursor as a 64 bit floating-point number)) / 16.0)) and y (strokeFrom's y + (((strokeTo's y - strokeFrom's y) * (pieceCursor as a 64 bit floating-point number)) / 16.0))
+                    set pieceEnd to a cad vector2 with x (strokeFrom's x + (((strokeTo's x - strokeFrom's x) * ((pieceCursor + 1) as a 64 bit floating-point number)) / 16.0)) and y (strokeFrom's y + (((strokeTo's y - strokeFrom's y) * ((pieceCursor + 1) as a 64 bit floating-point number)) / 16.0))
+                    set probe to a cad vector2 with x ((pieceStart's x + pieceEnd's x) * 0.5) and y ((pieceStart's y + pieceEnd's y) * 0.5)
+                    set glassDepth to paneDepth's x
+                    if paneWide > 1e-9:
+                        set glassDepth to paneDepth's x + (((paneDepth's y - paneDepth's x) * (probe's x - paneLow's x)) / paneWide)
+                    set blocked to bim spot probe at depth glassDepth is covered by blockers among meshes from lineStart along (a cad vector2 with x alongX and y alongY)
+                    if blocked = false:
+                        if running = false:
+                            set runFrom to pieceStart
+                            set running to true
+                    else if running:
+                        append (@intrinsic("construct", a bim projected edge record, paneId, runFrom, pieceStart, glassDepth, false)) to glassMarks
+                        set running to false
+                    if running and (pieceCursor = 15):
+                        append (@intrinsic("construct", a bim projected edge record, paneId, runFrom, pieceEnd, glassDepth, false)) to glassMarks
+        free strokeStarts
+        free strokeEnds
+        free blockers
+        free boxLows
+        free boxHighs
+        free boxNearest
+        free paneIds
+        free paneLows
+        free paneHighs
+        free paneDepths
+
+# Whether a triangle of the meshes numbered `blockers` among `meshes`
+# covers drawing spot `probe` nearer than `glassDepth` (a centimetre to
+# spare), the view looking left of the plan line from `lineStart` along
+# `lineWay`.
+local function bim spot {cad vector2:probe} at depth {a 64 bit floating-point number:glassDepth} is covered by {a pointer to a list:blockers} among {a pointer to a list:meshes} from {cad vector2:lineStart} along {cad vector2:lineWay}:
+    execute:
+        loop blockerCursor from 0 to the length of blockers:
+            set blockingMesh to the item at (the item at blockerCursor in blockers) in meshes
+            set meshCorners to blockingMesh's shape's positions's values
+            set meshIndices to blockingMesh's shape's triangles's values
+            loop triangleCursor from 0 to ((the length of meshIndices) / 3):
+                set cornerA to the item at (the item at (triangleCursor * 3) in meshIndices) in meshCorners
+                set cornerB to the item at (the item at ((triangleCursor * 3) + 1) in meshIndices) in meshCorners
+                set cornerC to the item at (the item at ((triangleCursor * 3) + 2) in meshIndices) in meshCorners
+                set alongA to ((cornerA's x - lineStart's x) * lineWay's x) + ((cornerA's y - lineStart's y) * lineWay's y)
+                set alongB to ((cornerB's x - lineStart's x) * lineWay's x) + ((cornerB's y - lineStart's y) * lineWay's y)
+                set alongC to ((cornerC's x - lineStart's x) * lineWay's x) + ((cornerC's y - lineStart's y) * lineWay's y)
+                set heightA to cornerA's z
+                set heightB to cornerB's z
+                set heightC to cornerC's z
+                set doubleArea to ((alongB - alongA) * (heightC - heightA)) - ((alongC - alongA) * (heightB - heightA))
+                if (the absolute value of doubleArea) > 1e-12:
+                    set weightB to (((probe's x - alongA) * (heightC - heightA)) - ((alongC - alongA) * (probe's y - heightA))) / doubleArea
+                    set weightC to (((alongB - alongA) * (probe's y - heightA)) - ((probe's x - alongA) * (heightB - heightA))) / doubleArea
+                    set weightA to (1.0 - weightB) - weightC
+                    if ((weightA >= 0.0) and (weightB >= 0.0)) and (weightC >= 0.0):
+                        set depthA to ((cornerA's y - lineStart's y) * lineWay's x) - ((cornerA's x - lineStart's x) * lineWay's y)
+                        set depthB to ((cornerB's y - lineStart's y) * lineWay's x) - ((cornerB's x - lineStart's x) * lineWay's y)
+                        set depthC to ((cornerC's y - lineStart's y) * lineWay's x) - ((cornerC's x - lineStart's x) * lineWay's y)
+                        if (((weightA * depthA) + (weightB * depthB)) + (weightC * depthC)) < (glassDepth - 0.01):
+                            return true
+        return false
 
 # How far an elevation's ground line runs past the building either side,
 # and how far past the building its level lines begin, in metres.
@@ -500,22 +702,23 @@ function record bim reinforcement of {bim editor record:editor} in section view 
 # left of the building.
 function record bim elevation {bim view definition record:viewValue} of {bim editor record:editor} among {a pointer to a list:sceneMeshes} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
     execute:
-        set modelValue to editor's documentValue's current
-        set elevationLine to the bim elevation line of (viewValue's detail as an integer) in modelValue
-        if elevationLine's valid = false:
-            return nothing
-        set run to the cad distance from elevationLine's lineStart to elevationLine's lineFinish
-        set groundHeight to the bim ground height of modelValue
-        set projectedEdges to the bim elevation drawing of editor among sceneMeshes for viewValue
-        set elevationRules to the bim rules of view viewValue in modelValue
-        record bim projected edges (projectedEdges's values) above groundHeight styled by elevationRules in modelValue through transform on canvas
-        # Its reinforcement, seen through the concrete.
-        record bim reinforcement of editor in section view viewValue's id under elevationRules from elevationLine's lineStart to elevationLine's lineFinish cutting false above groundHeight through transform on canvas
-        # The building's reach along the line, above the ground.
+        set glassMarks to an empty list of a bim projected edge record
+        set projectedEdges to the bim elevation drawing of editor among sceneMeshes for viewValue marking glass into glassMarks
+        record bim elevation viewValue of editor showing (projectedEdges's values) glazed glassMarks through transform on canvas
+        free glassMarks
+
+# Where an elevation's ground line runs along its line of `run` metres,
+# given its edges `projectedEdges` above `groundHeight`: x and y its ends,
+# a little past the building either side; with `levelsWanted` where its
+# level lines run instead: x their start, beside the building's right side,
+# y their end, the ground line's (`record bim elevation`; the section panel
+# picks a level there).
+function the bim elevation span of {a pointer to a list:projectedEdges} above {a 64 bit floating-point number:groundHeight} along {a 64 bit floating-point number:run} levels {boolean:levelsWanted}:
+    execute:
         set buildingLeft to 1e300
         set buildingRight to -1e300
-        loop edgeCursor from 0 to the length of (projectedEdges's values):
-            set seenEdge to the item at edgeCursor in (projectedEdges's values)
+        loop edgeCursor from 0 to the length of projectedEdges:
+            set seenEdge to the item at edgeCursor in projectedEdges
             if (seenEdge's start's y >= groundHeight) or (seenEdge's finish's y >= groundHeight):
                 set buildingLeft to the minimum of buildingLeft and (the minimum of seenEdge's start's x and seenEdge's finish's x)
                 set buildingRight to the maximum of buildingRight and (the maximum of seenEdge's start's x and seenEdge's finish's x)
@@ -526,12 +729,47 @@ function record bim elevation {bim view definition record:viewValue} of {bim edi
             set groundLeft to the maximum of 0.0 and (buildingLeft - (the bim elevation ground overrun))
             set groundRight to the minimum of run and (buildingRight + (the bim elevation ground overrun))
             set levelsFrom to the minimum of groundRight and (buildingRight + (the bim elevation level gap))
-        set groundPairs to an empty list of a cad vector2
-        append (the bim pixel of (a cad vector2 with x groundLeft and y groundHeight) through transform) to groundPairs
-        append (the bim pixel of (a cad vector2 with x groundRight and y groundHeight) through transform) to groundPairs
+        if levelsWanted:
+            return a cad vector2 with x levelsFrom and y groundRight
+        return a cad vector2 with x groundLeft and y groundRight
+
+# The same elevation from its edges `projectedEdges` and glass marks
+# `glassMarks` worked out before (`the bim elevation drawing of … marking
+# glass into`): the section panel keeps them between frames, so that the
+# screen draws the sheet's elevation without projecting it again.
+function record bim elevation {bim view definition record:viewValue} of {bim editor record:editor} showing {a pointer to a list:projectedEdges} glazed {a pointer to a list:glassMarks} through {bim drawing transform record:transform} on {a pointer to a bim canvas record:canvas}:
+    execute:
+        set modelValue to editor's documentValue's current
+        set elevationLine to the bim elevation line of (viewValue's detail as an integer) in modelValue
+        if elevationLine's valid = false:
+            return nothing
+        set run to the cad distance from elevationLine's lineStart to elevationLine's lineFinish
+        set groundHeight to the bim ground height of modelValue
+        set elevationRules to the bim rules of view viewValue in modelValue
+        record bim projected edges projectedEdges above groundHeight styled by elevationRules in modelValue through transform on canvas
+        # The glass of its windows, in the thin pen.
         set shade to 60
         if canvas's paperScale > 0.0:
             set shade to 0
+        set glassPairs to an empty list of a cad vector2
+        loop markCursor from 0 to the length of glassMarks:
+            set glassMark to the item at markCursor in glassMarks
+            if (glassMark's start's y >= groundHeight) and (glassMark's finish's y >= groundHeight):
+                append (the bim pixel of glassMark's start through transform) to glassPairs
+                append (the bim pixel of glassMark's finish through transform) to glassPairs
+        record bim pen (bim thin pen) strokes glassPairs coloured shade, shade and shade wide 1.0 on canvas
+        free glassPairs
+        # Its reinforcement, seen through the concrete.
+        record bim reinforcement of editor in section view viewValue's id under elevationRules from elevationLine's lineStart to elevationLine's lineFinish cutting false above groundHeight through transform on canvas
+        # The building's reach along the line, above the ground.
+        set groundSpan to the bim elevation span of projectedEdges above groundHeight along run levels false
+        set groundLeft to groundSpan's x
+        set groundRight to groundSpan's y
+        set levelSpan to the bim elevation span of projectedEdges above groundHeight along run levels true
+        set levelsFrom to levelSpan's x
+        set groundPairs to an empty list of a cad vector2
+        append (the bim pixel of (a cad vector2 with x groundLeft and y groundHeight) through transform) to groundPairs
+        append (the bim pixel of (a cad vector2 with x groundRight and y groundHeight) through transform) to groundPairs
         record bim pen (bim cut pen) strokes groundPairs coloured shade, shade and shade wide 2.0 on canvas
         free groundPairs
         set levelsShown to editor
@@ -736,11 +974,35 @@ class:
         # What the section's plane cuts of the building systems' parts
         # (`the bim section cut faces of`).
         faces as the type of (a cad topology list of a bim section cut face record)
+        # An elevation shown instead (`the bim elevation in the section
+        # panel of`): its glass marks, where its level lines run (drawing x
+        # from `levels`'s x to its y), and its drawing as last recorded on
+        # screen with the key of what it was recorded for
+        # (`ui/shell/bim_elevation_screen.dl`).
+        glass as the type of (a cad topology list of a bim projected edge record)
+        levels as a cad vector2
+        drawn as a bim canvas record
+        drawnKey as a string
+        # How long its projection took, in microseconds.
+        projectedIn as a 64 bit integer
 
 function a new bim section projection cache:
     execute:
         set nowhere to a cad vector2 with x 0.0 and y 0.0
-        return @intrinsic("construct", a bim section projection cache record, (-1) as a 64 bit integer, (-1) as a 64 bit integer, the bim refused id, nowhere, nowhere, -1, a cad topology list of a bim projected edge record, a cad topology list of a bim section cut face record)
+        return @intrinsic("construct", a bim section projection cache record, (-1) as a 64 bit integer, (-1) as a 64 bit integer, the bim refused id, nowhere, nowhere, -1, a cad topology list of a bim projected edge record, a cad topology list of a bim section cut face record, a cad topology list of a bim projected edge record, nowhere, a new bim canvas, the string form of "", 0 as a 64 bit integer)
+
+# The elevation the section panel shows (`show bim editor section view`
+# takes an elevation too): its view's id, else the refused id.
+function the bim elevation in the section panel of {bim editor record:editor}:
+    execute:
+        if editor's hasSection = false:
+            return the bim refused id
+        set shownFound to the bim view index of editor's sectionViewId in editor's documentValue's current
+        if shownFound's valid = false:
+            return the bim refused id
+        if bim view (the item at shownFound's position in (editor's documentValue's current's views's values)) is an elevation:
+            return editor's sectionViewId
+        return the bim refused id
 
 # Brings `cache` up to the section `editor` shows, among the scene's meshes
 # `sceneMeshes`; no edges when it shows none.
@@ -760,8 +1022,24 @@ function refresh bim section projection in {a pointer to a bim section projectio
         set cache's lineFinish to editor's sectionSecond
         set cache's meshCount to the length of sceneMeshes
         set cache's faces to a cad topology list of a bim section cut face record
+        set cache's glass to a cad topology list of a bim projected edge record
+        set cache's drawnKey to the string form of ""
         if editor's hasSection = false:
             set cache's edges to a cad topology list of a bim projected edge record
+            return nothing
+        # An elevation: its edges and glass as its sheet draws them, and
+        # where its level lines run.
+        set elevationId to the bim elevation in the section panel of editor
+        if elevationId != the bim refused id:
+            set elevationFound to the bim view index of elevationId in editor's documentValue's current
+            set elevationValue to the item at elevationFound's position in (editor's documentValue's current's views's values)
+            set projectionStarted to the bim microseconds now
+            set glassFound to a cad topology list of a bim projected edge record
+            set cache's edges to the bim elevation drawing of editor among sceneMeshes for elevationValue marking glass into (glassFound's values)
+            set cache's glass to glassFound
+            set elevationRun to the cad distance from editor's sectionFirst to editor's sectionSecond
+            set cache's levels to the bim elevation span of (cache's edges's values) above (the bim ground height of editor's documentValue's current) along elevationRun levels true
+            set cache's projectedIn to (the bim microseconds now) - projectionStarted
             return nothing
         set viewDepth to 0.0
         set viewFound to the bim view index of editor's sectionViewId in editor's documentValue's current
