@@ -1,0 +1,363 @@
+# SPDX-License-Identifier: MPL-2.0
+# A slab given as a mesh (a triangulated face set or a B-rep; the
+# application's own export writes every plate so, its openings cut and its
+# ends cut for joins) measured as the model's plate: an upright prism whose
+# top and foot are level and whose other faces all stand upright. The
+# boundary of its top gives its outline (the ring of the largest area) and
+# its holes (the other rings); a corner on a straight run of the boundary
+# is left out. The model's plate opening is a quadrilateral, so a slab with
+# a hole of another shape is not measured: it stays an imported element, as
+# does a slab whose top and foot differ in area (a sloped or stepped one).
+import lib/std.dl
+
+class:
+    patterns:
+        [a|] bim ifc measured plate record
+    members:
+        found as a boolean
+        # Its outline seen from above, anticlockwise.
+        outline as the type of (a cad topology list of a cad vector2)
+        # Its holes, four corners each, one after the other.
+        holes as the type of (a cad topology list of a cad vector2)
+        top as a 64 bit floating-point number
+        thickness as a 64 bit floating-point number
+
+# The signed area of `ring` seen from above (anticlockwise positive).
+local function the bim ifc ring area of {a pointer to a list:ring}:
+    execute:
+        set doubled to 0.0
+        loop corner from 0 to the length of ring:
+            set here to the item at corner in ring
+            set following to the item at (the remainder of (corner + 1) divided by (the length of ring)) in ring
+            set doubled to doubled + ((here's x * following's y) - (following's x * here's y))
+        return doubled * 0.5
+
+# `ring` without the corners that lie on the straight line between their
+# neighbours (within a fifth of a millimetre) or on a neighbour.
+local function the bim ifc ring without straight corners {a pointer to a list:ring}:
+    execute:
+        set kept to an empty list of a cad vector2
+        loop corner from 0 to the length of ring:
+            append (the item at corner in ring) to kept
+        set changed to true
+        loop while changed and ((the length of kept) > 3):
+            set changed to false
+            set corner to 0
+            loop while (corner < (the length of kept)) and ((the length of kept) > 3):
+                set count to the length of kept
+                set before to the item at (the remainder of ((corner + count) - 1) divided by count) in kept
+                set here to the item at corner in kept
+                set after to the item at (the remainder of (corner + 1) divided by count) in kept
+                set runX to after's x - before's x
+                set runY to after's y - before's y
+                set runLong to the square root of ((runX * runX) + (runY * runY))
+                set offLine to 0.0
+                if runLong > 1e-9:
+                    set offLine to (the absolute value of (((here's x - before's x) * runY) - ((here's y - before's y) * runX))) / runLong
+                set nearBefore to ((the absolute value of (here's x - before's x)) < 0.0002) and ((the absolute value of (here's y - before's y)) < 0.0002)
+                # On the line, and between its neighbours (not a spike back).
+                set alongValue to 0.0
+                if runLong > 1e-9:
+                    set alongValue to (((here's x - before's x) * runX) + ((here's y - before's y) * runY)) / runLong
+                set between to (alongValue > -0.0002) and (alongValue < (runLong + 0.0002))
+                if nearBefore or ((offLine < 0.0002) and between):
+                    remove item corner from kept
+                    set changed to true
+                else:
+                    set corner to corner + 1
+        return kept
+
+# For each edge from `fromList` to `toList` (point numbers below
+# `pointCount`): 1 when no other edge runs between the same two points
+# (either way), else 0 for all of them but the first, which counts them.
+local function the bim ifc single uses of edges {a pointer to a list:fromList} to {a pointer to a list:toList} among {integer:pointCount}:
+    execute:
+        set edgeCount to the length of fromList
+        set edgeBuckets to (edgeCount * 2) + 1
+        set edgeHeads to an empty list of an integer
+        loop bucketCursor from 0 to edgeBuckets:
+            append -1 to edgeHeads
+        set edgeChain to an empty list of an integer
+        set edgeUses to an empty list of an integer
+        loop edgeCursor from 0 to edgeCount:
+            set fromPoint to the item at edgeCursor in fromList
+            set toPoint to the item at edgeCursor in toList
+            set lowPoint to the minimum of fromPoint and toPoint
+            set highPoint to the maximum of fromPoint and toPoint
+            set edgeKey to ((lowPoint as a 64 bit integer) * (pointCount as a 64 bit integer)) + (highPoint as a 64 bit integer)
+            set edgeBucket to (the remainder of edgeKey divided by (edgeBuckets as a 64 bit integer)) as an integer
+            set heldEdge to the item at edgeBucket in edgeHeads
+            set twin to -1
+            loop while (heldEdge >= 0) and (twin < 0):
+                set heldFrom to the item at heldEdge in fromList
+                set heldTo to the item at heldEdge in toList
+                if ((the minimum of heldFrom and heldTo) = lowPoint) and ((the maximum of heldFrom and heldTo) = highPoint):
+                    set twin to heldEdge
+                else:
+                    set heldEdge to the item at heldEdge in edgeChain
+            if twin >= 0:
+                replace item at index twin in edgeUses with ((the item at twin in edgeUses) + 1)
+                append 0 to edgeUses
+                append -1 to edgeChain
+            else:
+                append 1 to edgeUses
+                append (the item at edgeBucket in edgeHeads) to edgeChain
+                replace item at index edgeBucket in edgeHeads with edgeCursor
+        free edgeHeads
+        free edgeChain
+        return edgeUses
+
+# The plate the triangles `cornerList` (in the world, three corners a
+# triangle) make, measured as above; `found` false when they make none.
+function the bim ifc plate measured in {a pointer to a list:cornerList}:
+    execute:
+        set plateResult to @intrinsic("construct", a bim ifc measured plate record, false, a cad topology list of a cad vector2, a cad topology list of a cad vector2, 0.0, 0.0)
+        set cornerTotal to the length of cornerList
+        if (cornerTotal < 24) or ((the remainder of cornerTotal divided by 3) != 0):
+            return plateResult
+        set lowZ to 1.0e30
+        set highZ to -1.0e30
+        loop cornerCursor from 0 to cornerTotal:
+            set spot to the item at cornerCursor in cornerList
+            set lowZ to the minimum of lowZ and spot's z
+            set highZ to the maximum of highZ and spot's z
+        set thick to highZ - lowZ
+        if (thick < 0.01) or (thick > 3.0):
+            return plateResult
+        # The corners welded to a tenth of a millimetre.
+        set bucketCount to (cornerTotal * 2) + 1
+        set bucketHeads to an empty list of an integer
+        loop bucketCursor from 0 to bucketCount:
+            append -1 to bucketHeads
+        set chainNext to an empty list of an integer
+        set keysX to an empty list of a 64 bit integer
+        set keysY to an empty list of a 64 bit integer
+        set keysZ to an empty list of a 64 bit integer
+        set welded to an empty list of a cad vector3
+        set weldedAt to an empty list of an integer
+        loop cornerCursor from 0 to cornerTotal:
+            set spot to the item at cornerCursor in cornerList
+            set keyX to (@intrinsic("ceil", (spot's x * 10000.0) - 0.5)) as a 64 bit integer
+            set keyY to (@intrinsic("ceil", (spot's y * 10000.0) - 0.5)) as a 64 bit integer
+            set keyZ to (@intrinsic("ceil", (spot's z * 10000.0) - 0.5)) as a 64 bit integer
+            set hashedKey to ((keyX * (73856093 as a 64 bit integer)) + (keyY * (19349663 as a 64 bit integer))) + (keyZ * (83492791 as a 64 bit integer))
+            if hashedKey < (0 as a 64 bit integer):
+                set hashedKey to (0 as a 64 bit integer) - hashedKey
+            set bucketAt to (the remainder of hashedKey divided by (bucketCount as a 64 bit integer)) as an integer
+            set heldAt to the item at bucketAt in bucketHeads
+            set foundAt to -1
+            loop while (heldAt >= 0) and (foundAt < 0):
+                if (((the item at heldAt in keysX) = keyX) and ((the item at heldAt in keysY) = keyY)) and ((the item at heldAt in keysZ) = keyZ):
+                    set foundAt to heldAt
+                else:
+                    set heldAt to the item at heldAt in chainNext
+            if foundAt < 0:
+                set foundAt to the length of welded
+                append spot to welded
+                append keyX to keysX
+                append keyY to keysY
+                append keyZ to keysZ
+                append (the item at bucketAt in bucketHeads) to chainNext
+                replace item at index bucketAt in bucketHeads with foundAt
+            append foundAt to weldedAt
+        free bucketHeads
+        free chainNext
+        free keysX
+        free keysY
+        free keysZ
+        # The faces sorted: the top's edges kept (in the triangles' turn),
+        # the areas of top and foot summed, every other face upright.
+        set pointCount to the length of welded
+        set edgeFrom to an empty list of an integer
+        set edgeTo to an empty list of an integer
+        set topArea to 0.0
+        set footArea to 0.0
+        set upright to true
+        set firstCorner to 0
+        loop while (firstCorner + 2) < cornerTotal:
+            set first to the item at firstCorner in weldedAt
+            set second to the item at (firstCorner + 1) in weldedAt
+            set third to the item at (firstCorner + 2) in weldedAt
+            if ((first != second) and (second != third)) and (first != third):
+                set a to the item at first in welded
+                set b to the item at second in welded
+                set c to the item at third in welded
+                set abX to b's x - a's x
+                set abY to b's y - a's y
+                set abZ to b's z - a's z
+                set acX to c's x - a's x
+                set acY to c's y - a's y
+                set acZ to c's z - a's z
+                set normalX to (abY * acZ) - (abZ * acY)
+                set normalY to (abZ * acX) - (abX * acZ)
+                set normalZ to (abX * acY) - (abY * acX)
+                set normalLong to the square root of (((normalX * normalX) + (normalY * normalY)) + (normalZ * normalZ))
+                set atTop to ((the absolute value of (a's z - highZ)) < 0.0005) and (((the absolute value of (b's z - highZ)) < 0.0005) and ((the absolute value of (c's z - highZ)) < 0.0005))
+                set atFoot to ((the absolute value of (a's z - lowZ)) < 0.0005) and (((the absolute value of (b's z - lowZ)) < 0.0005) and ((the absolute value of (c's z - lowZ)) < 0.0005))
+                if atTop:
+                    set topArea to topArea + ((the absolute value of normalZ) * 0.5)
+                    append first to edgeFrom
+                    append second to edgeTo
+                    append second to edgeFrom
+                    append third to edgeTo
+                    append third to edgeFrom
+                    append first to edgeTo
+                else if atFoot:
+                    set footArea to footArea + ((the absolute value of normalZ) * 0.5)
+                else if (the absolute value of normalZ) > (0.01 * normalLong):
+                    set upright to false
+            set firstCorner to firstCorner + 3
+        free weldedAt
+        if ((upright = false) or (topArea < 0.01)) or ((the absolute value of (topArea - footArea)) > (0.01 * topArea)):
+            free welded
+            free edgeFrom
+            free edgeTo
+            return plateResult
+        # The top's boundary: its edges that no other edge of the top runs
+        # along (either way). A triangle without area (one filling a
+        # T-junction, left out when read) leaves such an edge on the long
+        # side and two on the short ones: the edges left are cut at the
+        # corners that lie on them and matched again.
+        set firstUses to the bim ifc single uses of edges edgeFrom to edgeTo among pointCount
+        set candidateFrom to an empty list of an integer
+        set candidateTo to an empty list of an integer
+        set onCandidate to an empty list of a boolean
+        loop pointCursor from 0 to pointCount:
+            append false to onCandidate
+        loop edgeCursor from 0 to the length of edgeFrom:
+            if (the item at edgeCursor in firstUses) = 1:
+                append (the item at edgeCursor in edgeFrom) to candidateFrom
+                append (the item at edgeCursor in edgeTo) to candidateTo
+                replace item at index (the item at edgeCursor in edgeFrom) in onCandidate with true
+                replace item at index (the item at edgeCursor in edgeTo) in onCandidate with true
+        free firstUses
+        set candidatePoints to an empty list of an integer
+        loop pointCursor from 0 to pointCount:
+            if the item at pointCursor in onCandidate:
+                append pointCursor to candidatePoints
+        free onCandidate
+        clear edgeFrom
+        clear edgeTo
+        loop edgeCursor from 0 to the length of candidateFrom:
+            set fromPoint to the item at edgeCursor in candidateFrom
+            set toPoint to the item at edgeCursor in candidateTo
+            set fromSpot to the item at fromPoint in welded
+            set toSpot to the item at toPoint in welded
+            set runX to toSpot's x - fromSpot's x
+            set runY to toSpot's y - fromSpot's y
+            set runLong to the square root of ((runX * runX) + (runY * runY))
+            # The corners on it, by their distance along it.
+            set cutPoints to an empty list of an integer
+            set cutAlong to an empty list of a 64 bit floating-point number
+            if runLong > 0.0002:
+                loop pointCursor from 0 to the length of candidatePoints:
+                    set onPoint to the item at pointCursor in candidatePoints
+                    if (onPoint != fromPoint) and (onPoint != toPoint):
+                        set onSpot to the item at onPoint in welded
+                        set alongValue to (((onSpot's x - fromSpot's x) * runX) + ((onSpot's y - fromSpot's y) * runY)) / runLong
+                        set offLine to (the absolute value of (((onSpot's x - fromSpot's x) * runY) - ((onSpot's y - fromSpot's y) * runX))) / runLong
+                        if ((offLine < 0.0002) and (alongValue > 0.0002)) and (alongValue < (runLong - 0.0002)):
+                            set slot to the length of cutAlong
+                            set moving to slot > 0
+                            loop while moving:
+                                if (the item at (slot - 1) in cutAlong) > alongValue:
+                                    set slot to slot - 1
+                                    set moving to slot > 0
+                                else:
+                                    set moving to false
+                            insert alongValue into cutAlong at index slot
+                            insert onPoint into cutPoints at index slot
+            set pieceFrom to fromPoint
+            loop cutCursor from 0 to the length of cutPoints:
+                append pieceFrom to edgeFrom
+                append (the item at cutCursor in cutPoints) to edgeTo
+                set pieceFrom to the item at cutCursor in cutPoints
+            append pieceFrom to edgeFrom
+            append toPoint to edgeTo
+            free cutPoints
+            free cutAlong
+        free candidateFrom
+        free candidateTo
+        free candidatePoints
+        set edgeCount to the length of edgeFrom
+        set edgeUses to the bim ifc single uses of edges edgeFrom to edgeTo among pointCount
+        # Each boundary corner has one boundary edge leaving it; the rings
+        # are followed from edge to edge.
+        set leaving to an empty list of an integer
+        loop pointCursor from 0 to pointCount:
+            append -1 to leaving
+        set pinched to false
+        loop edgeCursor from 0 to edgeCount:
+            if (the item at edgeCursor in edgeUses) = 1:
+                set fromPoint to the item at edgeCursor in edgeFrom
+                if (the item at fromPoint in leaving) >= 0:
+                    set pinched to true
+                replace item at index fromPoint in leaving with edgeCursor
+        set rings to an empty list of the type of (an empty list of a cad vector2)
+        set walked to an empty list of a boolean
+        loop edgeCursor from 0 to edgeCount:
+            append false to walked
+        loop edgeCursor from 0 to edgeCount:
+            if ((the item at edgeCursor in edgeUses) = 1) and ((the item at edgeCursor in walked) = false):
+                set ringPoints to an empty list of a cad vector2
+                set walking to edgeCursor
+                set closed to false
+                set steps to 0
+                loop while (walking >= 0) and ((closed = false) and (steps <= edgeCount)):
+                    replace item at index walking in walked with true
+                    set cornerPoint to the item at (the item at walking in edgeFrom) in welded
+                    append (a cad vector2 with x cornerPoint's x and y cornerPoint's y) to ringPoints
+                    set walking to the item at (the item at walking in edgeTo) in leaving
+                    set steps to steps + 1
+                    if walking = edgeCursor:
+                        set closed to true
+                    else if walking >= 0:
+                        if the item at walking in walked:
+                            set walking to -1
+                if closed and ((the length of ringPoints) >= 3):
+                    append (the bim ifc ring without straight corners ringPoints) to rings
+                else:
+                    set pinched to true
+                free ringPoints
+        free leaving
+        free walked
+        free edgeUses
+        free edgeFrom
+        free edgeTo
+        free welded
+        # The ring of the largest area is the outline, the others holes.
+        set outerAt to -1
+        set outerArea to 0.0
+        loop ringCursor from 0 to the length of rings:
+            set ringArea to the absolute value of (the bim ifc ring area of (the item at ringCursor in rings))
+            if ringArea > outerArea:
+                set outerArea to ringArea
+                set outerAt to ringCursor
+        set holesFit to (outerAt >= 0) and (pinched = false)
+        set netArea to outerArea
+        loop ringCursor from 0 to the length of rings:
+            if ringCursor != outerAt:
+                set holeRing to the item at ringCursor in rings
+                set netArea to netArea - (the absolute value of (the bim ifc ring area of holeRing))
+                if (the length of holeRing) != 4:
+                    set holesFit to false
+        if holesFit and ((the absolute value of (netArea - topArea)) <= (0.01 * topArea)):
+            set outerRing to the item at outerAt in rings
+            set anticlockwise to (the bim ifc ring area of outerRing) > 0.0
+            loop corner from 0 to the length of outerRing:
+                set taken to corner
+                if anticlockwise = false:
+                    set taken to ((the length of outerRing) - 1) - corner
+                append (the item at taken in outerRing) to (plateResult's outline's values)
+            loop ringCursor from 0 to the length of rings:
+                if ringCursor != outerAt:
+                    set holeRing to the item at ringCursor in rings
+                    loop corner from 0 to 4:
+                        append (the item at corner in holeRing) to (plateResult's holes's values)
+            set plateResult's top to highZ
+            set plateResult's thickness to thick
+            set plateResult's found to (the length of (plateResult's outline's values)) >= 3
+        loop ringCursor from 0 to the length of rings:
+            free (the item at ringCursor in rings)
+        free rings
+        return plateResult
