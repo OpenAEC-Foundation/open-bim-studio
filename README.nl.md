@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download de preview](#download)
+### [Download de preview](#download) · [PowerShell](#windows-in-powershell)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -22,25 +22,36 @@ Open BIM Studio draait op Windows en Linux met Vulkan en GLFW. De applicatie en 
 
 > **Ontwikkelpreview.** `main` is de gedeelde ontwikkelbasis, geen productierelease. Functies en bestandsformaten veranderen nog. Dat de compiler een build maakt, betekent niet dat de app, de installer of elke modelleerwerkwijze getest is.
 
+## Windows in PowerShell
+
+Open PowerShell in de map `open-bim-studio`. Sluit de app voordat je opnieuw bouwt.
+
+| Wat wil je doen? | Opdracht |
+|---|---|
+| Bouwen en openen | `.\studio.ps1 build` |
+| Opnieuw openen | `.\studio.ps1` |
+| Alleen de .exe maken | `.\studio.ps1 build -NoStart` |
+| Het voorbeeldgebouw openen | `.\studio.ps1 -Example` |
+
+Je kunt ook dubbelklikken op **`build\windows-app\open-bim-studio.exe`**. Laat de DLL’s, shaders en lettertypen ernaast staan. Wil je de app op een andere pc gebruiken? Pak daar de hele `build\desktop-native-win32\Open-BIM-Studio.zip` uit en open `bin\open-bim-studio.exe`.
+
+**Eerste build op een nieuwe pc** — Installeer Git voor Windows, Python 3.12 en PowerShell 7. De opdracht haalt zo nodig DynLex op en start de installatie van de bouwtools via WinGet. Dit kan om beheerdersrechten vragen en lang duren. Wil je alleen de app gebruiken? Kies de [Windows-download](#download).
+
 ## Download
 
 Meld je aan bij GitHub en download het archief voor jouw systeem. Dit zijn tijdelijke GitHub Actions-previews van deze fork. Maak een back-up en test met een kopie van je project. Beide previews vereisen een videokaart en stuurprogramma met Vulkan-ondersteuning. Je hebt geen compiler of npm nodig.
 
 ### Windows 10/11 x64
 
-Pak de [Windows-download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17131972129) uit. Open in de uitgepakte map PowerShell in de submap met het tweede archief `Open-BIM-Studio.zip`. Kies een lege doelmap.
+1. [Download Windows 2026.51.0](https://github.com/majd652/open-bim-studio/actions/runs/50083138302/artifacts/17135799001) en pak de ZIP uit.
+2. Pak de ZIP met `portable` in de naam ook uit.
+3. Dubbelklik in `Open BIM Studio` op `bin\open-bim-studio.exe`.
 
-~~~powershell
-Expand-Archive .\Open-BIM-Studio.zip -DestinationPath .\Studio
-Set-Location .\Studio
-.\bin\open-bim-studio.exe --example
-~~~
-
-Dubbelklik voor een gewone start op `bin\open-bim-studio.exe`. Houd de DLL’s en gegevensmappen bij elkaar. De preview is niet ondertekend. Als Windows de app blokkeert, controleer dan de herkomst en volg het beveiligingsbeleid van je organisatie.
+De portable versie is gecontroleerd. De meegeleverde MSI is nog niet op een schone pc getest. Beide zijn ongetekende previews.
 
 ### Linux x86-64 · Ubuntu 24.04
 
-Pak de [Linux-download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17129390451) uit. Open een terminal naast `Open-BIM-Studio.tar.gz` in de uitgepakte map. Gebruik X11 of XWayland. Installeer op Ubuntu zo nodig de bibliotheken met de eerste twee opdrachten.
+Pak de [Linux-download](https://github.com/majd652/open-bim-studio/actions/runs/50083138214/artifacts/17134781352) uit. Open een terminal naast `Open-BIM-Studio.tar.gz` in de uitgepakte map. Gebruik X11 of XWayland. Installeer op Ubuntu zo nodig de bibliotheken met de eerste twee opdrachten.
 
 ~~~sh
 sudo apt update
@@ -56,8 +67,6 @@ Start normaal met `./bin/open-bim-studio`. Controleer ontbrekende bibliotheken m
 ### Eerste controle
 
 Wissel in het voorbeeld tussen plattegrond en 3D, teken een wand, sla een nieuw bestand op en open het opnieuw. Vervang `--example` door het pad naar een `.ifcxb`-bestand tussen aanhalingstekens om het direct te openen. Met `--self-test` controleer je de opstart zonder het grafische venster te testen.
-
-Beide downloads zijn gebouwd met commit `4ecdc052` en missen de vertaalbestanden. Kopieer voor Engels, Nederlands en Laotiaans de map [localisation](localisation) uit de repository naar `Studio`, naast `bin`. Controleer vóór het herstarten of `Studio/localisation/messages/nl.json` bestaat.
 
 Is een download verlopen, kijk dan bij [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml) naar de laatste geslaagde taak voor jouw platform. Zie het [acceptatierapport](docs/notes/acceptatie-desktop-2026-12-17.md).
 
@@ -125,7 +134,7 @@ Bron van de getallen: bestanden `*/tests/*.expected.txt` buiten `kernel/`, `*.dl
 ## Huidige beperkingen
 
 - **Geen productierelease.** Bestandsformaten kunnen tussen previews nog veranderen.
-- **Windows heeft nog geen geteste installer.** De native port en de ZIP/MSI-pijplijn staan in de repository.
+- **Windows** — Gebruik voor de praktijktest de portable ZIP.
 - **De Linux-app heeft X11 nodig.** Hij draait onder XWayland, niet als native Wayland-client.
 - **Sparingen in platen hebben nog geen afgeronde werkwijze in de interface.** De geometrie is wel geïntegreerd.
 - **Grote modellen zijn traag.** Prestaties bij grote modellen en volledige GUI-regressietests zijn in bewerking.
@@ -154,6 +163,10 @@ git switch main
 git pull --ff-only origin main
 ~~~
 
+Op Windows volg je de [PowerShell-stappen](#windows-in-powershell).
+
+### Linux · Ubuntu 24.04
+
 Begin voor een nieuwe build in een lege bovenliggende map met Git en Python 3.12. Kloon beide repositories naast elkaar. De vastgezette compiler bevat de correctie voor geneste flex-aanroepen al. Laat de oude compilerpatches weg. Reserveer extra tijd en schijfruimte voor LLVM.
 
 ~~~sh
@@ -163,22 +176,6 @@ cd dynlex
 git checkout --detach 8df7b7292433046ad2126b4aabd5751ab9ce5204
 git -c "url.https://github.com/.insteadOf=git@github.com:" submodule update --init --recursive
 ~~~
-
-### Windows · PowerShell 7
-
-Gebruik Git voor Windows, Visual Studio C++ Build Tools en PowerShell 7 (`winget install --id Microsoft.PowerShell`). Voer de opdrachten vanuit `dynlex` in hetzelfde PowerShell 7-venster uit. Ontbreekt `OSArchitecture`, stap dan van Windows PowerShell 5.1 over naar `pwsh`. Herhaal het installatiescript in elke nieuwe sessie voor de omgevingsvariabelen.
-
-~~~powershell
-.\scripts\install.ps1
-& 'C:\Program Files\Git\bin\bash.exe' ./scripts/build.sh --release
-Set-Location ..\open-bim-studio
-python -B tools/portable_build.py ..\dynlex\build\dynlex.exe --windows-checks
-.\build\desktop-native-win32\package\bin\open-bim-studio.exe --example
-~~~
-
-Voor de aparte route met `scripts/dev-windows.ps1 -App` kopieer je `scripts/dev-windows.example.ps1` naar `.dynlex-windows.local.ps1` en pas je de paden aan. Zet het absolute pad naar de compilermap in `.dynlex-root.local` in UTF-8 met `C:/...`. Start `build/windows-app/open-bim-studio.exe`.
-
-### Linux · Ubuntu 24.04
 
 Begin in `dynlex` met Clang, Ninja en GNU binutils beschikbaar.
 

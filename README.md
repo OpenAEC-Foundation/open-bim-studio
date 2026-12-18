@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#license)
 
-### [Download the preview](#download)
+### [Download the preview](#download) · [PowerShell](#windows-in-powershell)
 
 ![The example building in the 3D view: two storeys of layered walls with windows on piles, the grid, and a small plan inset](docs/images/readme/hero.png)
 
@@ -22,25 +22,36 @@ Open BIM Studio runs on Windows and Linux with Vulkan and GLFW. The application 
 
 > **Development preview.** `main` is the shared development baseline, not a production release. Features and file formats are still evolving. A successful compiler build does not establish that the app, the installer or every modelling workflow has been tested.
 
+## Windows in PowerShell
+
+Open PowerShell in the `open-bim-studio` folder. Close the app before rebuilding.
+
+| Task | Command |
+|---|---|
+| Build and open | `.\studio.ps1 build` |
+| Open again | `.\studio.ps1` |
+| Build the .exe only | `.\studio.ps1 build -NoStart` |
+| Open the example building | `.\studio.ps1 -Example` |
+
+You can also double-click **`build\windows-app\open-bim-studio.exe`**. Keep the DLLs, shaders and fonts beside it. To use the app on another PC, extract the entire `build\desktop-native-win32\Open-BIM-Studio.zip` there and open `bin\open-bim-studio.exe`.
+
+**First build on a new PC** — Install Git for Windows, Python 3.12 and PowerShell 7. The command fetches DynLex if needed and starts build tool installation using WinGet. This may require administrator approval and take a long time. To try the app without building, use the [Windows download](#download).
+
 ## Download
 
 Sign in to GitHub and download the archive for your system. These are temporary GitHub Actions previews of this fork. Back up your projects and use a copy for testing. Both previews require a Vulkan-capable GPU and driver. No compiler or npm is needed.
 
 ### Windows 10/11 x64
 
-Extract the [Windows download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17131972129). In the extracted folder, open PowerShell in the directory containing the inner `Open-BIM-Studio.zip`. Use an empty destination.
+1. [Download Windows 2026.51.0](https://github.com/majd652/open-bim-studio/actions/runs/50083138302/artifacts/17135799001) and extract the ZIP.
+2. Extract the inner ZIP with `portable` in its name.
+3. In `Open BIM Studio`, double-click `bin\open-bim-studio.exe`.
 
-~~~powershell
-Expand-Archive .\Open-BIM-Studio.zip -DestinationPath .\Studio
-Set-Location .\Studio
-.\bin\open-bim-studio.exe --example
-~~~
-
-For a normal start, double-click `bin\open-bim-studio.exe`. Keep the DLLs and resource folders together. The preview is unsigned. If Windows blocks it, verify the source and follow your organisation’s security policy.
+The portable build was checked. The included MSI still needs testing on a clean PC. Both are unsigned previews.
 
 ### Linux x86-64 · Ubuntu 24.04
 
-Extract the [Linux download](https://github.com/majd652/open-bim-studio/actions/runs/50073121551/artifacts/17129390451). Open a terminal next to `Open-BIM-Studio.tar.gz` in the extracted folder. Use X11 or XWayland. Install missing runtime packages on Ubuntu with the first two commands.
+Extract the [Linux download](https://github.com/majd652/open-bim-studio/actions/runs/50083138214/artifacts/17134781352). Open a terminal next to `Open-BIM-Studio.tar.gz` in the extracted folder. Use X11 or XWayland. Install missing runtime packages on Ubuntu with the first two commands.
 
 ~~~sh
 sudo apt update
@@ -56,8 +67,6 @@ For a normal start, run `./bin/open-bim-studio`. If a library is missing, check 
 ### First check
 
 In the example, switch between the floor plan and 3D, draw a wall, save a new file and reopen it. Replace `--example` with a quoted path to an `.ifcxb` file to open it directly. Use `--self-test` for a startup check without testing the graphics window.
-
-Both downloads use commit `4ecdc052` and omit the translation files. To add English, Dutch and Lao, copy the [localisation](localisation) folder from the repository into `Studio` alongside `bin`. Check that `Studio/localisation/messages/nl.json` exists before restarting.
 
 If a download expires, check [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml) for the latest successful job for your platform. See the [acceptance report in Dutch](docs/notes/acceptatie-desktop-2026-12-17.md).
 
@@ -125,7 +134,7 @@ Count sources: files matching `*/tests/*.expected.txt` outside `kernel/`, `*.dl`
 ## Current limitations
 
 - **Not a production release.** File formats can still change between previews.
-- **Windows has no tested installer yet.** The native port and the ZIP/MSI pipeline are in the repository.
+- **Windows** — Use the portable ZIP for testing.
 - **The Linux app needs X11.** It runs under XWayland, not as a native Wayland client.
 - **Plate openings have no finished GUI workflow.** The geometry is integrated.
 - **Large models are slow.** Large-model performance and full GUI regression coverage are active work.
@@ -154,6 +163,10 @@ git switch main
 git pull --ff-only origin main
 ~~~
 
+On Windows, follow the [PowerShell steps](#windows-in-powershell).
+
+### Linux · Ubuntu 24.04
+
 For a fresh build, start in an empty parent directory with Git and Python 3.12. Clone the two repositories side by side. The pinned compiler already contains the nested flex fix. Do not apply the old compiler patches. Allow extra time and disk space for LLVM.
 
 ~~~sh
@@ -163,22 +176,6 @@ cd dynlex
 git checkout --detach 8df7b7292433046ad2126b4aabd5751ab9ce5204
 git -c "url.https://github.com/.insteadOf=git@github.com:" submodule update --init --recursive
 ~~~
-
-### Windows · PowerShell 7
-
-Use Git for Windows, Visual Studio C++ Build Tools and PowerShell 7 (`winget install --id Microsoft.PowerShell`). Run these commands from `dynlex` in the same PowerShell 7 window. If `OSArchitecture` is missing, switch from Windows PowerShell 5.1 to `pwsh`. Rerun the install script in each new session to set the environment.
-
-~~~powershell
-.\scripts\install.ps1
-& 'C:\Program Files\Git\bin\bash.exe' ./scripts/build.sh --release
-Set-Location ..\open-bim-studio
-python -B tools/portable_build.py ..\dynlex\build\dynlex.exe --windows-checks
-.\build\desktop-native-win32\package\bin\open-bim-studio.exe --example
-~~~
-
-For the separate `scripts/dev-windows.ps1 -App` workflow, copy `scripts/dev-windows.example.ps1` to `.dynlex-windows.local.ps1` and adjust the paths. Write the absolute compiler checkout path to `.dynlex-root.local` in UTF-8 using `C:/...`. Start `build/windows-app/open-bim-studio.exe`.
-
-### Linux · Ubuntu 24.04
 
 Start in `dynlex` with Clang, Ninja and GNU binutils available.
 

@@ -2,7 +2,20 @@
 
 17 december 2026 · Windows x64 en Linux x86-64
 
-## Overdracht voor de praktijktest
+## Hertest op 18 december 2026
+
+De [korte Windows-instructies](../../README.nl.md#windows-in-powershell) staan nu bovenaan. De downloadlinks in beide README’s verwijzen naar de pakketten van 53c5c771. De eerdere downloads en de momentopname van 17 december staan hieronder voor vergelijking.
+
+| Controle | Resultaat |
+|---|---|
+| Start vanuit Verkenner | De oude exe van 7 december sloot vanuit de eigen map met exitcode 1 omdat build/shaders/screen_vertex.spv ontbrak. De nieuwe build plaatst shaders, fonts, iconen, DLL’s en vertalingen naast de exe. Het script controleert de shader voordat het de oude exe vervangt. |
+| Windows-download 2026.51.0 | De SHA-256 van de portable ZIP en MSI komt overeen met de meegeleverde lijst. De uitgepakte app startte vanuit windows-app in 1,31 s. De MSI is niet geïnstalleerd. |
+| Lokaal bouwen | PowerShell vond llvm-nm niet. Het script zoekt nu ook in de LLVM-map onder Program Files. Daarna slaagde `.\studio.ps1 build -NoStart` met de DynLex-compiler van 8df7b729 en de aanwezige afhankelijkheden. De automatische installatie op een lege pc is nog niet getest. |
+| Lokaal starten | De exe in build/windows-app is bytegelijk aan de uitvoer in het pakket. Het venster van versie 2026.51 dev (0e589ae8) reageerde vanuit de eigen map na 1,217 s en sloot met exitcode 0. Ook `.\studio.ps1` opende een reagerend venster. |
+| Regressies | 38/38 tests voor de buildhulpmiddelen geslaagd, inclusief foutafhandeling bij een mislukte build en een ontbrekende shader. |
+| Linux | De nieuwe Ubuntu-download is op SHA-256 gecontroleerd en bevat de executable en de drie vertalingen. De grafische test blijft open. |
+
+## Overdracht voor de praktijktest op 17 december
 
 Gebruik de [download- en startinstructies](../../README.nl.md#download). De broncode op main bevat de wijzigingen van bim/desktop tot en met 53c5c771. Git haalt geen uitvoerbare bestanden op. De koppelingen in de README verwijzen naar afzonderlijk gecontroleerde previews. De Windows-installer en macOS vallen buiten deze overdracht.
 

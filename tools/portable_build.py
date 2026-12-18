@@ -139,6 +139,11 @@ def link_and_package(stage, compiler, objects, target, windows_checks=False):
         deps = Path(os.environ['DYNLEX_WINDOWS_DEPENDENCY_ROOT'])
         cc = [tools / 'bin/cc.exe', '--target=x86_64-w64-mingw32']
         runtime = compiler.parent / 'windows-runtime/libdynlex_runtime.a'
+        if not runtime.is_file() and compiler.parent.name == 'bin':
+            # CMake-installed DynLex (the Windows compiler artifact).
+            runtime = compiler.parent.parent / 'lib/dynlex/libdynlex_runtime.a'
+        if not runtime.is_file():
+            raise FileNotFoundError(runtime)
         flags.insert(0, f'-L{deps / "lib"}')
         for dll in (deps / 'bin').glob('*.dll'):
             shutil.copy2(dll, binary)
