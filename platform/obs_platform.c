@@ -27,6 +27,9 @@
 #include <process.h>
 #else
 #include <fcntl.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <limits.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -88,6 +91,11 @@ int64_t obs_platform_executable_folder(char *buffer, int64_t size) {
 	for (int64_t cursor = 0; cursor < length; cursor++)
 		if (buffer[cursor] == '\\')
 			buffer[cursor] = '/';
+#elif defined(__APPLE__)
+    uint32_t capacity = size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
+    if (_NSGetExecutablePath(buffer, &capacity) != 0)
+        return -1;
+    int64_t length = (int64_t)strlen(buffer);
 #else
 	ssize_t read = readlink("/proc/self/exe", buffer, (size_t)(size - 1));
 	if (read <= 0)
@@ -892,7 +900,12 @@ static int obs_hb_load(void) {
     memcpy(&obs_hb.field, &symbol, sizeof(symbol)); \
 } while (0)
 #else
+#ifdef __APPLE__
+    void *module = dlopen("@executable_path/../lib/libharfbuzz.0.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (!module) module = dlopen("libharfbuzz.0.dylib", RTLD_NOW | RTLD_LOCAL);
+#else
     void *module = dlopen("libharfbuzz.so.0", RTLD_NOW | RTLD_LOCAL);
+#endif
 #define OBS_HB_SYMBOL(field, name) do { \
     void *symbol = dlsym(module, name); \
     if (!symbol || sizeof(symbol) != sizeof(obs_hb.field)) return 0; \

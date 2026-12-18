@@ -1,0 +1,210 @@
+name: Desktop previews
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build
+        type: choice
+        required: true
+        default: Windows
+        options: [Windows, Linux, macOS, All]
+      draft_release:
+        description: Prepare a draft prerelease after successful builds (main only)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ fromJSON(inputs.platform == 'All' && '["ubuntu-24.04","macos-15-intel","windows-2025"]'
+          || inputs.platform == 'macOS' && '["macos-15-intel"]'
+          || inputs.platform == 'Linux' && '["ubuntu-24.04"]'
+          || '["windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          path: studio
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenAEC-Foundation/dynlex
+          # DynLex master, including the nested flex fix in 01bbce8d.
+          ref: 8df7b7292433046ad2126b4aabd5751ab9ce5204
+          path: dynlex
+          submodules: true
+      - name: Test build tools
+        working-directory: studio
+        run: python -B -m unittest discover -s tools/tests
+      - uses: actions/cache/restore@v4
+        id: llvm
+        with:
+          path: dynlex/.cache/llvm-toolchain
+          key: desktop-llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dynlex/metadata/LLVM_TOOLCHAIN', 'dynlex/scripts/llvm_toolchain.sh') }}
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        working-directory: dynlex
+        run: |
+          ./scripts/prepare_ubuntu_ci.sh
+          ./scripts/install.sh
+          sudo apt-get install -y libglfw3-dev libharfbuzz-dev libfreetype-dev libvulkan-dev libpng-dev libx11-dev zlib1g-dev
+      - name: Install DynLex dependencies on macOS
+        if: runner.os == 'macOS'
+        # This Intel-only preview needs no version alignment with an ARM package.
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+        working-directory: dynlex
+        run: ./scripts/install.sh
+      - name: Check macOS object tools
+        if: runner.os == 'macOS'
+        working-directory: dynlex
+        run: |
+          # Prefer the pinned Clang distribution. If it lacks these tools,
+          # include both in DynLex's existing native LLVM build.
+          if ! command -v llvm-nm || ! command -v llvm-objcopy; then
+            sed -i '' 's/;llvm-tblgen;llvm-dwarfdump"/;llvm-tblgen;llvm-dwarfdump;llvm-nm;llvm-objcopy"/' scripts/llvm_toolchain.sh
+            grep -q ';llvm-nm;llvm-objcopy"' scripts/llvm_toolchain.sh
+            echo "$PWD/.cache/llvm-toolchain/native/install/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install Studio libraries on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+        run: |
+          brew install vulkan-headers libpng
+          # Match the Windows vcpkg source without Homebrew's GObject tools.
+          curl --fail --location --retry 3 https://github.com/harfbuzz/harfbuzz/archive/14.2.0.tar.gz -o hb.tar.gz
+          echo 'c652d5d94971031654ab3989891a490a895d3e3f2b71171c62692b28e94b1b93  hb.tar.gz' | shasum -a 256 -c -
+          tar -xzf hb.tar.gz
+          cmake -S harfbuzz-14.2.0 -B hb -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix freetype)" -DBUILD_SHARED_LIBS=ON \
+            -DHB_HAVE_FREETYPE=ON -DHB_HAVE_INTROSPECTION=OFF -DHB_HAVE_GOBJECT=OFF \
+            -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF
+          cmake --build hb --target harfbuzz --parallel 2
+          install_name_tool -id @rpath/libharfbuzz.0.dylib hb/libharfbuzz.dylib
+          echo "OBS_MAC_HARFBUZZ=$PWD/hb/libharfbuzz.dylib" >> "$GITHUB_ENV"
+      - name: Windows dependencies
+        if: runner.os == 'Windows'
+        working-directory: dynlex
+        run: ./scripts/install.ps1
+      - name: Identify macOS compiler inputs
+        if: runner.os == 'macOS'
+        id: mac-key
+        working-directory: dynlex
+        run: |
+          sdk=$(xcrun --show-sdk-version)
+          xcode=$(xcodebuild -version | shasum -a 256 | cut -c1-16)
+          echo "key=desktop-dynlex-release-v1-${{ matrix.os }}-${{ runner.arch }}-$sdk-$xcode-$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Restore macOS DynLex compiler and runtime
+        if: runner.os == 'macOS'
+        id: mac-compiler
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.mac-key.outputs.key }}
+          path: |
+            dynlex/build/dynlex
+            dynlex/build/libdynlex_runtime.a
+      - name: Check cached macOS compiler
+        if: runner.os == 'macOS' && steps.mac-compiler.outputs.cache-hit == 'true'
+        id: probe
+        working-directory: dynlex
+        run: |
+          printf '%s\n' 'import lib/std.dl' 'print line "ok"' > cache-probe.dl
+          # A new LLVM build may still be needed to supply the object tools.
+          if command -v llvm-nm && command -v llvm-objcopy &&
+             test -x build/dynlex && test -s build/libdynlex_runtime.a &&
+             ar -t build/libdynlex_runtime.a > "$RUNNER_TEMP/runtime-members" &&
+             test -s "$RUNNER_TEMP/runtime-members" &&
+             ./build/dynlex cache-probe.dl --no-incremental --emit-object -O0 -o "$RUNNER_TEMP/probe.o" &&
+             test -s "$RUNNER_TEMP/probe.o"; then
+            echo 'usable=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Cached compiler or object tools unavailable. Rebuilding DynLex."
+          fi
+      - name: Compile DynLex
+        if: steps.probe.outputs.usable != 'true'
+        shell: bash
+        working-directory: dynlex
+        run: ./scripts/build.sh --release
+      - name: Save macOS DynLex compiler and runtime
+        if: runner.os == 'macOS' && steps.mac-compiler.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.mac-key.outputs.key }}
+          path: |
+            dynlex/build/dynlex
+            dynlex/build/libdynlex_runtime.a
+      - uses: actions/cache/save@v4
+        if: steps.llvm.outputs.cache-hit != 'true'
+        with:
+          path: dynlex/.cache/llvm-toolchain
+          key: ${{ steps.llvm.outputs.cache-primary-key }}
+      - name: Build and verify the desktop preview
+        working-directory: studio
+        shell: bash
+        run: |
+          compiler=../dynlex/build/dynlex
+          if [[ "$RUNNER_OS" == Windows ]]; then compiler+=.exe; fi
+          python -B tools/portable_build.py "$compiler"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: diagnostics-${{ matrix.os }}
+          path: studio/build/desktop-*/*.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Open-BIM-Studio-${{ matrix.os }}-${{ runner.arch }}
+          path: studio/build/desktop-*/Open-BIM-Studio.*
+          if-no-files-found: error
+
+  draft:
+    if: inputs.draft_release && github.ref == 'refs/heads/main'
+    needs: preview
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Open-BIM-Studio-*
+          merge-multiple: true
+          path: packages
+      - name: Prepare release files and checksums
+        shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          mkdir release
+          if [[ "$PLATFORM" == Windows || "$PLATFORM" == All ]]; then
+            cp packages/desktop-native-win32/Open-BIM-Studio.zip release/Open-BIM-Studio-Windows-x64.zip
+            python -c "from zipfile import ZipFile; ZipFile('release/Open-BIM-Studio-Windows-x64.zip').read('bin/open-bim-studio.exe')"
+          fi
+          if [[ "$PLATFORM" == Linux || "$PLATFORM" == All ]]; then
+            cp packages/desktop-native-linux/Open-BIM-Studio.tar.gz release/Open-BIM-Studio-Linux-x64.tar.gz
+            tar -tzf release/Open-BIM-Studio-Linux-x64.tar.gz ./bin/open-bim-studio
+          fi
+          if [[ "$PLATFORM" == macOS || "$PLATFORM" == All ]]; then
+            cp packages/desktop-native-darwin/Open-BIM-Studio.tar.gz release/Open-BIM-Studio-macOS-Intel.tar.gz
+            tar -tzf release/Open-BIM-Studio-macOS-Intel.tar.gz ./bin/open-bim-studio
+          fi
+          cd release
+          sha256sum Open-BIM-Studio-* > SHA256SUMS.txt
+      - name: Create unpublished draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="desktop-${GITHUB_SHA:0:8}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" \
+            --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Open BIM Studio preview (${GITHUB_SHA:0:8})" \
+            --notes "Unsigned preview. Extract the full archive and open the program in bin. Source and instructions: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"

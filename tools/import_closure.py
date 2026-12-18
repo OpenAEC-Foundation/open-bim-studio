@@ -109,9 +109,9 @@ class Tree:
 
     def name(self, path):
         try:
-            return str(path.relative_to(self.repo))
+            return path.relative_to(self.repo).as_posix()
         except ValueError:
-            return "<dynlex>/" + str(path.relative_to(self.compiler)) if self.compiler else str(path)
+            return "<dynlex>/" + path.relative_to(self.compiler).as_posix() if self.compiler else path.as_posix()
 
     def counts(self, path):
         text = self.read(path)
