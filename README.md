@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#license)
 
-### [Download the preview](#download) · [PowerShell](#windows-in-powershell)
+### [Download the preview](#download) · [PowerShell](#windows-in-powershell) · [GitHub Actions](#build-manually-on-github)
 
 ![The example building in the 3D view: two storeys of layered walls with windows on piles, the grid, and a small plan inset](docs/images/readme/hero.png)
 
@@ -36,6 +36,17 @@ Open PowerShell in the `open-bim-studio` folder. Close the app before rebuilding
 You can also double-click **`build\windows-app\open-bim-studio.exe`**. Keep the DLLs, shaders and fonts beside it. To use the app on another PC, extract the entire `build\desktop-native-win32\Open-BIM-Studio.zip` there and open `bin\open-bim-studio.exe`.
 
 **First build on a new PC** — Install Git for Windows, Python 3.12 and PowerShell 7. The command fetches DynLex if needed and starts build tool installation using WinGet. This may require administrator approval and take a long time. To try the app without building, use the [Windows download](#download).
+
+## Build manually on GitHub
+
+1. Sign in and open [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml). Starting a build requires write access.
+2. Click **Run workflow**, choose `main` and select **Windows**, **Linux**, **macOS** (Intel) or **All**. Click **Run workflow** again.
+3. Open the successful run. Under **Artifacts**, download the package for your system and extract it.
+4. On Windows, also extract the inner `Open-BIM-Studio.zip`. Open `bin\open-bim-studio.exe` and keep the other files alongside it.
+
+For an MSI and portable ZIP, choose [Windows app](https://github.com/majd652/open-bim-studio/actions/workflows/windows-app.yml) and click **Run workflow**. Pushes do not start builds. To download an existing build, use the links below.
+
+The first macOS build populates the DynLex cache. Subsequent builds with the same compiler and build environment can skip **Compile DynLex** after validation. The workflow still installs libraries and builds Studio.
 
 ## Download
 

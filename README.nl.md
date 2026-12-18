@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download de preview](#download) · [PowerShell](#windows-in-powershell)
+### [Download de preview](#download) · [PowerShell](#windows-in-powershell) · [GitHub Actions](#handmatig-bouwen-op-github)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -36,6 +36,17 @@ Open PowerShell in de map `open-bim-studio`. Sluit de app voordat je opnieuw bou
 Je kunt ook dubbelklikken op **`build\windows-app\open-bim-studio.exe`**. Laat de DLL’s, shaders en lettertypen ernaast staan. Wil je de app op een andere pc gebruiken? Pak daar de hele `build\desktop-native-win32\Open-BIM-Studio.zip` uit en open `bin\open-bim-studio.exe`.
 
 **Eerste build op een nieuwe pc** — Installeer Git voor Windows, Python 3.12 en PowerShell 7. De opdracht haalt zo nodig DynLex op en start de installatie van de bouwtools via WinGet. Dit kan om beheerdersrechten vragen en lang duren. Wil je alleen de app gebruiken? Kies de [Windows-download](#download).
+
+## Handmatig bouwen op GitHub
+
+1. Meld je aan en open [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml). Je hebt schrijfrechten nodig om een build te starten.
+2. Klik op **Run workflow**, kies `main` en selecteer **Windows**, **Linux**, **macOS** (Intel) of **All**. Klik opnieuw op **Run workflow**.
+3. Open de geslaagde run. Kies onder **Artifacts** het pakket voor jouw systeem. Pak de download uit.
+4. Pak op Windows ook de binnenste `Open-BIM-Studio.zip` uit. Open `bin\open-bim-studio.exe` en laat de andere bestanden ernaast staan.
+
+Voor een MSI en portable ZIP kies je [Windows app](https://github.com/majd652/open-bim-studio/actions/workflows/windows-app.yml) en klik je op **Run workflow**. Pushes starten geen builds. Wil je alleen de app downloaden? Gebruik de links hieronder.
+
+De eerste macOS-build vult de DynLex-cache. Bij een volgende build met dezelfde compiler en bouwomgeving kan **Compile DynLex** worden overgeslagen na een geslaagde controle. De installatie van bibliotheken en het bouwen van Studio blijven nodig.
 
 ## Download
 
