@@ -34,7 +34,23 @@ It opens a two-storey building on piles with grids, layered walls, windows and d
 
 ## Download
 
-Every preview is on the [releases page](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). The latest is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
+### Try a desktop build
+
+**Existing downloads.** The [unsigned community preview from majd652](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) includes Windows x64, Linux x64 and Intel macOS. These packages were built from fork commit `673d6e25` and predate the current source. Under **Assets**, choose the file named for your operating system and extract the entire archive. On Windows, open `bin\open-bim-studio.exe`. Keep the adjacent files and folders together. Test on a copy of your model.
+
+**Build this source on Windows.** Open PowerShell 7 at the repository root with Git for Windows, Python 3.12 and WinGet available. Close Studio before rebuilding. The first build fetches DynLex and build tools as needed and may request administrator approval.
+
+~~~powershell
+.\studio.ps1 build
+~~~
+
+To reopen, run `.\studio.ps1` or double-click `build\windows-app\open-bim-studio.exe`. Use `.\studio.ps1 build -NoStart` to build without launching.
+
+**Other platforms.** Under **Actions → Desktop previews → Run workflow**, select a branch and platform. This workflow uses DynLex `8df7b729` in a separate build directory. Sign in and open **Summary → Artifacts** for the run to download the package. The self-test checks startup. Verify graphics and interaction separately on the target machine.
+
+### Official releases
+
+Official previews are on the [releases page](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). The latest is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
 
 | Platform | Installer |
 |----------|-----------|

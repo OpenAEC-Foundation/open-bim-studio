@@ -34,7 +34,23 @@ Je ziet een gebouw van twee verdiepingen op palen, met stramien, gelaagde wanden
 
 ## Download
 
-Elke preview staat op de [releasepagina](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). De nieuwste is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
+### Desktopversies testen
+
+**Bestaande downloads.** De [ongetekende community-preview van majd652](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) bevat Windows x64, Linux x64 en macOS Intel. Deze pakketten zijn gebouwd uit de fork op commit `673d6e25` en lopen achter op deze broncode. Open op de releasepagina **Assets**, kies het bestand met je besturingssysteem in de naam en pak het volledig uit. Op Windows open je `bin\open-bim-studio.exe`. Bewaar de bestanden en mappen ernaast. Test met een kopie van je model.
+
+**Windows uit deze broncode bouwen.** Open PowerShell 7 in de hoofdmap met Git voor Windows, Python 3.12 en WinGet beschikbaar. Sluit de app voor je opnieuw bouwt. De eerste build haalt zo nodig DynLex en de bouwtools op en kan om beheerdersrechten vragen.
+
+~~~powershell
+.\studio.ps1 build
+~~~
+
+Gebruik daarna `.\studio.ps1` om opnieuw te starten of dubbelklik op `build\windows-app\open-bim-studio.exe`. Met `.\studio.ps1 build -NoStart` maak je alleen het pakket.
+
+**Andere platformen.** Kies bij **Actions → Desktop previews → Run workflow** de gewenste branch en het platform. De workflow gebruikt DynLex `8df7b729` in een aparte buildmap. Meld je aan en open **Summary → Artifacts** van de run om het pakket op te halen. Een geslaagde zelftest controleert de opstart. Test weergave en bediening apart op het doelsysteem.
+
+### Officiële releases
+
+Officiële previews staan op de [releasepagina](https://github.com/OpenAEC-Foundation/open-bim-studio/releases). De nieuwste is [2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0).
 
 | Platform | Installer |
 |----------|-----------|
