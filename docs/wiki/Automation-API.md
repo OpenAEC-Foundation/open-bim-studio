@@ -27,7 +27,7 @@ or switch it on in the app: **Collaborate > API / MCP**.
 | `buttons` | every ribbon button (also hidden discipline tabs and chooser rows): tab, group, label, key, code |
 | `ribbon [TAB/]LABEL` | clicks the button as the mouse would; the window runs it on its next frame (also window commands such as Tile, Export, panels). `Tab/Label` picks between equal labels, e.g. `View/Tile`, `Sketch/Delete`; `Tab/Group/Label` between equal labels on one tab, e.g. `Collaborate/Export: Open sheet/PDF`. An exact name wins over a label that only starts with it |
 | `button LABEL` | presses the button in the editor at once (tools only) |
-| `key CODE` | a key or command code, as typed |
+| `key CODE` | a key or command code, as typed; a command of the window's own (Tile 2090, Export PDF 2098, Export SVG 2115, All sheets 2271, IfcTypes 3901 and the others `bim command … belongs to the window` lists in `ui/editor/bim_editor.dl`) is run by the window on its next frame, as a click on its button, and the editor does not see it |
 | `pointer X Y`, `click X Y` | the pointer to plan point X, Y in metres; a click there |
 | `select ID` | selects an element |
 | `properties`, `property CODE TEXT` | the selection's property rows; type TEXT into a row |
