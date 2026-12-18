@@ -6,11 +6,11 @@
 
 **Native BIM-modellering, parametrische componenten en tekeningen uit het model, gebouwd op een eigen CAD-kernel in DynLex.**
 
-[![Release](https://img.shields.io/github/v/release/OpenAEC-Foundation/open-bim-studio?include_prereleases&label=preview&color=D97706)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases)
+[![Release](https://img.shields.io/github/v/release/majd652/open-bim-studio?include_prereleases&label=preview&color=D97706)](https://github.com/majd652/open-bim-studio/releases)
 [![Windows release](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/majd652/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download de preview](#download) · [PowerShell](#windows-in-powershell) · [GitHub Actions](#handmatig-bouwen-op-github)
+### [Download de app](#download) · [PowerShell](#windows-in-powershell) · [GitHub Actions](#handmatig-bouwen-op-github)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -21,6 +21,8 @@ Open BIM Studio is een applicatie van de [OpenAEC Foundation](https://github.com
 Open BIM Studio draait op Windows en Linux met Vulkan en GLFW. De applicatie en haar CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Ontwikkelpreview.** `main` is de gedeelde ontwikkelbasis, geen productierelease. Functies en bestandsformaten veranderen nog. Dat de compiler een build maakt, betekent niet dat de app, de installer of elke modelleerwerkwijze getest is.
+
+[Windows x64 (.zip)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Windows-x64.zip) · [Linux x64 (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Linux-x64.tar.gz) · [macOS Intel (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-macOS-Intel.tar.gz)
 
 ## Windows in PowerShell
 
@@ -48,38 +50,69 @@ Voor een MSI en portable ZIP kies je [Windows app](https://github.com/majd652/op
 
 De eerste macOS-build vult de DynLex-cache. Bij een volgende build met dezelfde compiler en bouwomgeving kan **Compile DynLex** worden overgeslagen na een geslaagde controle. De installatie van bibliotheken en het bouwen van Studio blijven nodig.
 
+### Een nieuwe Windows-versie uitbrengen
+
+1. Kies bij **Desktop previews → Run workflow** de branch `main` en **Windows**. Vink **Prepare a draft prerelease** aan voor je de build start. Laat het vinkje uit als je alleen wilt testen.
+2. Open na een geslaagde build het concept bij [Releases](https://github.com/majd652/open-bim-studio/releases). Pak de Windows-ZIP uit en test `bin\open-bim-studio.exe`.
+3. Controleer de versie en klik op **Publish release**. Kopieer onder **Assets** de link van de nieuwe ZIP en vervang de Windows-links in beide README’s. Controleer de link in een privévenster. Behoud de vorige links voor systemen die je niet opnieuw hebt gebouwd.
+
 ## Download
 
-Meld je aan bij GitHub en download het archief voor jouw systeem. Dit zijn tijdelijke GitHub Actions-previews van deze fork. Maak een back-up en test met een kopie van je project. Beide previews vereisen een videokaart en stuurprogramma met Vulkan-ondersteuning. Je hebt geen compiler of npm nodig.
+Kies je systeem. De download start zonder GitHub-account. Dit zijn ongetekende testversies. Gebruik een kopie van je project.
+
+[Windows x64 (.zip)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Windows-x64.zip) · [Linux x64 (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-Linux-x64.tar.gz) · [macOS Intel (.tar.gz)](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/Open-BIM-Studio-macOS-Intel.tar.gz)
+
+[SHA256SUMS.txt](https://github.com/majd652/open-bim-studio/releases/download/desktop-2026.51-673d6e25/SHA256SUMS.txt) · [Releases](https://github.com/majd652/open-bim-studio/releases)
 
 ### Windows 10/11 x64
 
-1. [Download Windows 2026.51.0](https://github.com/majd652/open-bim-studio/actions/runs/50083138302/artifacts/17135799001) en pak de ZIP uit.
-2. Pak de ZIP met `portable` in de naam ook uit.
-3. Dubbelklik in `Open BIM Studio` op `bin\open-bim-studio.exe`.
-
-De portable versie is gecontroleerd. De meegeleverde MSI is nog niet op een schone pc getest. Beide zijn ongetekende previews.
+1. Download de **Windows x64**-ZIP hierboven. Klik er in Verkenner met rechts op en kies **Alles uitpakken**.
+2. Open de uitgepakte map en daarna de map `bin`.
+3. Dubbelklik op **`open-bim-studio.exe`**. Houd de DLL’s en gegevensmappen bij elkaar. Je hebt een Vulkan-stuurprogramma nodig.
 
 ### Linux x86-64 · Ubuntu 24.04
 
-Pak de [Linux-download](https://github.com/majd652/open-bim-studio/actions/runs/50083138214/artifacts/17134781352) uit. Open een terminal naast `Open-BIM-Studio.tar.gz` in de uitgepakte map. Gebruik X11 of XWayland. Installeer op Ubuntu zo nodig de bibliotheken met de eerste twee opdrachten.
+Download het Linux-archief hierboven. Open een terminal in je downloadmap. Gebruik X11 of XWayland met Vulkan. De eerste twee opdrachten installeren zo nodig de bibliotheken op Ubuntu.
 
 ~~~sh
 sudo apt update
 sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
 mkdir Studio
-tar -xzf Open-BIM-Studio.tar.gz -C Studio
+tar -xzf Open-BIM-Studio-Linux-x64.tar.gz -C Studio
 cd Studio
 ./bin/open-bim-studio --example
 ~~~
 
 Start normaal met `./bin/open-bim-studio`. Controleer ontbrekende bibliotheken met `ldd -r ./bin/open-bim-studio`.
 
+### macOS Intel
+
+Experimentele Intel-versie zonder ondertekening of notarisatie. Download het macOS-archief en open Terminal in de downloadmap. De eerste opdracht installeert de vereiste bibliotheken via Homebrew.
+
+~~~sh
+brew install glfw freetype libpng vulkan-loader molten-vk
+mkdir Studio
+tar -xzf Open-BIM-Studio-macOS-Intel.tar.gz -C Studio
+cd Studio
+./bin/open-bim-studio --example
+~~~
+
 ### Eerste controle
 
 Wissel in het voorbeeld tussen plattegrond en 3D, teken een wand, sla een nieuw bestand op en open het opnieuw. Vervang `--example` door het pad naar een `.ifcxb`-bestand tussen aanhalingstekens om het direct te openen. Met `--self-test` controleer je de opstart zonder het grafische venster te testen.
 
-Is een download verlopen, kijk dan bij [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml) naar de laatste geslaagde taak voor jouw platform. Zie het [acceptatierapport](docs/notes/acceptatie-desktop-2026-12-17.md).
+Zie het [acceptatierapport](docs/notes/acceptatie-desktop-2026-12-17.md).
+
+### Downloaden vanaf een GitHub Actions-job
+
+Deze extra stappen gelden alleen voor downloads uit GitHub Actions. Voor de openbare downloads hierboven heb je geen account nodig.
+
+1. **Meld je aan bij GitHub.** Voor downloaden is leestoegang genoeg. Je hoeft geen nieuwe build te starten.
+2. Zie je de stappen van één taak, zoals in [deze Linux-job](https://github.com/majd652/open-bim-studio/actions/runs/50253629504/job/154994724315)? Klik links boven de lijst met jobs op **Summary**. Je kunt ook [het overzicht van deze run](https://github.com/majd652/open-bim-studio/actions/runs/50253629504) rechtstreeks openen.
+3. Scrol omlaag naar **Artifacts**. Klik op de pakketnaam of het downloadpictogram ernaast. Kies voor deze Linux-job **Open-BIM-Studio-ubuntu-24.04-X64**. Kies voor Windows **Open-BIM-Studio-windows-2025-X64**.
+4. Pak de gedownloade ZIP uit. Op Linux vind je daarin `Open-BIM-Studio.tar.gz`. Gebruik bij de Linux-stappen hierboven de bestandsnaam uit die ZIP. Op Windows pak je ook `Open-BIM-Studio.zip` uit en dubbelklik je op `bin\open-bim-studio.exe`.
+
+Zie je geen download? Controleer of je bent aangemeld en de taak is geslaagd. Is het pakket verlopen, open dan een recentere geslaagde run bij [Desktop previews](https://github.com/majd652/open-bim-studio/actions/workflows/desktop-previews.yml).
 
 ## Waarom gebruiken?
 
