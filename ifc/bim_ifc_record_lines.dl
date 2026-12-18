@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: MPL-2.0
+# The application's own records of what an IFC file has no standard place
+# for, as the IFC export writes them beside the elements that stand for
+# them (`ifc/bim_ifc.dl`), so that a reader of its own export makes the same
+# objects again (`ifc/bim_ifc_native_records.dl`): a column, beam or
+# precast piece whose profile, corbels or settings IFC cannot say
+# (OBS_Linear), a building system with its settings (a curtain wall, a
+# hollow-core floor with its cuts and trimmers: OBS_System), a
+# reinforcement's generator parameters (OBS_Reinforcement, on its bars), a
+# steel connection's style, members and parts (OBS_Connection, on its
+# assembly) and a precast joint (OBS_PrecastJoint, on its fastener or
+# accessory). Each is the object's lines of the native file
+# (`exchange/ifcx/bim_file.dl`), its ids the model's: the reader maps them
+# to the elements it made of the entities whose GlobalIds carry those ids.
+import units/ifcwrite/below/bim/bim_model.dl
+import units/ifcwrite/below/bim/bim_index.dl
+import units/ifcwrite/below/exchange/ifcx/bim_file.dl
+import lib/text.dl
+
+# The lines of `fileText` whose kind (first word) is one of `kindWords`
+# (separated by spaces), in their order.
+local function the bim record lines kept from {a string:fileText} for kinds {a string:kindWords}:
+    execute:
+        set keptLines to a cad topology list of a string
+        set wanted to kindWords split at " "
+        set allLines to fileText split at "\n"
+        loop lineCursor from 0 to the length of allLines:
+            set line to the item at lineCursor in allLines
+            set spaceAt to the index of " " in line
+            if spaceAt > 0:
+                set lineKind to the substring of line from 0 spanning spaceAt bytes
+                loop wantedCursor from 0 to the length of wanted:
+                    if (the item at wantedCursor in wanted) = lineKind:
+                        append line to (keptLines's values)
+        free wanted
+        free allLines
+        return keptLines
+
+# The settings of element `elementId` of `modelValue` copied to `scratch`.
+local function copy bim settings of {a 64 bit integer:elementId} from {bim model record:modelValue} to {a pointer to a bim model record:scratch}:
+    execute:
+        loop cursor from 0 to the length of (modelValue's settings's values):
+            set entry to the item at cursor in (modelValue's settings's values)
+            if entry's elementId = elementId:
+                restore bim setting entry's code of elementId to entry's value keeping true in scratch
+
+# Whether linear element `linearId` needs its record to come back as it is:
+# not a pipe, duct or cable carrier (their runs read back from their
+# geometry and ports), and one with corbels, joined by a connection, with
+# settings of its own or of its type (a precast piece, a profile IFC has no
+# parameters for, a catalogue section), or twisted or tapering.
+function bim linear {a 64 bit integer:linearId} needs its record in {bim model record:modelValue}:
+    execute:
+        set found to the bim linear index of linearId in modelValue
+        if found's valid = false:
+            return false
+        set linearValue to the item at found's position in (modelValue's linears's values)
+        set typeFound to the bim linear type index of linearValue's typeId in modelValue
+        if typeFound's valid = false:
+            return false
+        set typeRole to (the item at typeFound's position in (modelValue's linearTypes's values))'s role
+        if ((typeRole = bim pipe role) or (typeRole = bim duct role)) or (typeRole = bim cable tray role):
+            return false
+        if ((linearValue's twist != 0.0) or (linearValue's taper's x != 1.0)) or (linearValue's taper's y != 1.0):
+            return true
+        loop cursor from 0 to the length of (modelValue's corbels's values):
+            if (the item at cursor in (modelValue's corbels's values))'s hostId = linearId:
+                return true
+        # A member a connection joins: its body as written is cut by it.
+        loop cursor from 0 to the length of (modelValue's connections's values):
+            set node to the item at cursor in (modelValue's connections's values)
+            loop memberCursor from 0 to the length of (node's members's values):
+                if (the item at memberCursor in (node's members's values))'s elementId = linearId:
+                    return true
+        loop cursor from 0 to the length of (modelValue's settings's values):
+            set owner to (the item at cursor in (modelValue's settings's values))'s elementId
+            if (owner = linearId) or (owner = linearValue's typeId):
+                return true
+        return false
+
+# The record of linear element `linearId`: its type with its properties,
+# itself, its corbels and the settings of all three.
+function the bim record lines of linear {a 64 bit integer:linearId} in {bim model record:modelValue}:
+    execute:
+        set scratch to an empty bim model
+        set scratchAt to the address of scratch
+        set found to the bim linear index of linearId in modelValue
+        if found's valid:
+            set linearValue to the item at found's position in (modelValue's linears's values)
+            set typeFound to the bim linear type index of linearValue's typeId in modelValue
+            if typeFound's valid:
+                append (the item at typeFound's position in (modelValue's linearTypes's values)) to (scratch's linearTypes's values)
+                copy bim settings of linearValue's typeId from modelValue to scratchAt
+                # Its type's properties: the name it was given, its identity.
+                loop propertyCursor from 0 to the length of (modelValue's properties's values):
+                    set propertyEntry to the item at propertyCursor in (modelValue's properties's values)
+                    if propertyEntry's elementId = linearValue's typeId:
+                        append propertyEntry to (scratch's properties's values)
+            append linearValue to (scratch's linears's values)
+            copy bim settings of linearId from modelValue to scratchAt
+            loop cursor from 0 to the length of (modelValue's corbels's values):
+                set corbelValue to the item at cursor in (modelValue's corbels's values)
+                if corbelValue's hostId = linearId:
+                    append corbelValue to (scratch's corbels's values)
+                    copy bim settings of corbelValue's id from modelValue to scratchAt
+        return the bim record lines kept from (the bim file text of scratch) for kinds (the string form of "lineartype linear corbel settings property")
+
+# The record of building system `curtainId`: itself and its settings (its
+# type, grid, panels, cuts, trimmers), and the panel types they name.
+function the bim record lines of system {a 64 bit integer:curtainId} in {bim model record:modelValue}:
+    execute:
+        set scratch to an empty bim model
+        set found to the bim curtain index of curtainId in modelValue
+        if found's valid:
+            append (the item at found's position in (modelValue's curtains's values)) to (scratch's curtains's values)
+            copy bim settings of curtainId from modelValue to (the address of scratch)
+            # The panel types its settings name (`bim panel type setting`), in
+            # the order of their ids.
+            loop typeCursor from 0 to the length of (modelValue's wallTypes's values):
+                set panelType to the item at typeCursor in (modelValue's wallTypes's values)
+                set named to false
+                loop cursor from 0 to the length of (modelValue's settings's values):
+                    set entry to the item at cursor in (modelValue's settings's values)
+                    if ((entry's elementId = curtainId) and (entry's value = panelType's id)) and ((entry's code >= (bim panel type setting)) and (entry's code < (bim connection setting))):
+                        set named to true
+                if named:
+                    append panelType to (scratch's wallTypes's values)
+        return the bim record lines kept from (the bim file text of scratch) for kinds (the string form of "walltype planartype layer curtain settings")
+
+# The record of reinforcement `specId`: its generator parameters.
+function the bim record lines of reinforcement {a 64 bit integer:specId} in {bim model record:modelValue}:
+    execute:
+        set scratch to an empty bim model
+        loop cursor from 0 to the length of (modelValue's reinforcements's values):
+            set spec to the item at cursor in (modelValue's reinforcements's values)
+            if spec's id = specId:
+                append spec to (scratch's reinforcements's values)
+        return the bim record lines kept from (the bim reinforcement payload of scratch) for kinds (the string form of "reinforcement")
+
+# The record of steel connection `connectionId`: its style, members and
+# parts with their fastener settings.
+function the bim record lines of connection {a 64 bit integer:connectionId} in {bim model record:modelValue}:
+    execute:
+        set scratch to an empty bim model
+        loop cursor from 0 to the length of (modelValue's connections's values):
+            set spec to the item at cursor in (modelValue's connections's values)
+            if spec's id = connectionId:
+                append spec to (scratch's connections's values)
+        return the bim record lines kept from (the bim connection payload of scratch) for kinds (the string form of "connection connectionmember connectionpart connectionfastener")
+
+# The record of precast joint `jointId`: its kind, the member it carries,
+# its support and its place and size.
+function the bim record lines of precast joint {a 64 bit integer:jointId} in {bim model record:modelValue}:
+    execute:
+        set scratch to an empty bim model
+        loop cursor from 0 to the length of (modelValue's precastJoints's values):
+            set jointValue to the item at cursor in (modelValue's precastJoints's values)
+            if jointValue's id = jointId:
+                append jointValue to (scratch's precastJoints's values)
+                # The payload writes a joint whose member and support are
+                # there; their records stand in for them.
+                set carriedFound to the bim linear index of jointValue's beamId in modelValue
+                set supportFound to the bim linear index of jointValue's supportId in modelValue
+                set floorFound to the bim curtain index of jointValue's beamId in modelValue
+                # In the order of their ids, as the model keeps them.
+                set supportFirst to jointValue's supportId < jointValue's beamId
+                if supportFound's valid and supportFirst:
+                    append (the item at supportFound's position in (modelValue's linears's values)) to (scratch's linears's values)
+                if carriedFound's valid:
+                    append (the item at carriedFound's position in (modelValue's linears's values)) to (scratch's linears's values)
+                if floorFound's valid:
+                    append (the item at floorFound's position in (modelValue's curtains's values)) to (scratch's curtains's values)
+                if (supportFound's valid and (supportFirst = false)) and (jointValue's supportId != jointValue's beamId):
+                    append (the item at supportFound's position in (modelValue's linears's values)) to (scratch's linears's values)
+        return the bim record lines kept from (the bim precast joint payload of scratch) for kinds (the string form of "precastjoint")
