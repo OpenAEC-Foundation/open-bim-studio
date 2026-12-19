@@ -11,6 +11,7 @@
 import units/connections/below/bim/bim_model.dl
 import kernel/fast/polyhedron.dl
 import kernel/api/kernel.dl
+import units/connections/below/bim/bim_profile.dl
 
 class:
     patterns:
@@ -202,6 +203,178 @@ function the bim shown mesh of component {bim component record:definition} withi
         if bim component definition is its meshes alone:
             return the bim component mesh of the meshes of definition
         return the bim component mesh of (the bim brep of component definition within 1e-9) within tolerance
+
+# ---------------------------------------------------------------- kept shapes
+# The shown mesh of each component kept between calls: the 3D view meshes
+# every component that has a placement made again, and a folded component
+# is a chain of exact booleans (a radiator's cylinders, a basin's cut), far
+# slower than placing its triangles. A component's shape is kept with a key
+# of everything it is made from (`the bim component shape key of`): its
+# face sketches' kinds, heights and corners and its solid parts' kinds,
+# operations, origins, sizes, turns, profiles, points and faces, all as
+# their exact values, and the tolerance. A call whose key matches the kept
+# one takes the kept triangles (shared, never changed); another makes them
+# again and keeps those. With OBS_CHECK_INCREMENTAL=1 every kept shape is
+# made again as well and compared.
+#
+# The cache lives as long as the application (slot 1 of the platform
+# shim's `obs_platform_memo`); it holds one entry per component id, the
+# latest.
+
+class:
+    patterns:
+        [a|] bim component shape entry record
+    members:
+        componentId as a 64 bit integer
+        key as the type of (a cad topology list of a 64 bit floating-point number)
+        shape as a fast mesh record
+
+class:
+    patterns:
+        [a|] bim component shape cache record
+    members:
+        entries as the type of (a cad topology list of a bim component shape entry record)
+        # How many times a shape was made (not taken from the cache).
+        made as a 64 bit integer
+
+local function a new bim component shape cache:
+    execute:
+        return @intrinsic("construct", a bim component shape cache record, a cad topology list of a bim component shape entry record, 0 as a 64 bit integer)
+
+# The most components kept; past it the cache starts again.
+local function the bim component shape cache size:
+    replacement:
+        4096
+
+# The application's component shape cache, made on first use.
+local function the bim component shape cache:
+    execute:
+        set kept to @intrinsic("call", "obs_platform", "obs_platform_memo", a pointer, 1 as a 64 bit integer, 0 as a pointer)
+        if kept = (0 as a pointer):
+            set kept to @intrinsic("call", "libc", "malloc", a pointer, (the size of the type of (a new bim component shape cache)) as a word sized unsigned integer)
+            @intrinsic("initialize at", kept as a pointer to the type of (a new bim component shape cache), a new bim component shape cache)
+            set stored to @intrinsic("call", "obs_platform", "obs_platform_memo", a pointer, 1 as a 64 bit integer, kept)
+            if stored != kept:
+                return stored as a pointer to the type of (a new bim component shape cache)
+        return kept as a pointer to the type of (a new bim component shape cache)
+
+# How many component shapes were made rather than taken from the cache
+# since the application started.
+function the bim component shapes made:
+    execute:
+        set shapeCache to the bim component shape cache
+        return shapeCache's made
+
+local function append bim component key point {cad vector3:spot} to {a pointer to a list:keyValues}:
+    execute:
+        append spot's x to keyValues
+        append spot's y to keyValues
+        append spot's z to keyValues
+
+# Everything the shape of `definition` is made from, as exact numbers
+# (counts too, so that no two different lists of parts read alike), and
+# `tolerance`.
+function the bim component shape key of {bim component record:definition} within {a 64 bit floating-point number:tolerance}:
+    execute:
+        set keyValues to a cad topology list of a 64 bit floating-point number
+        append tolerance to (keyValues's values)
+        append ((the length of (definition's sketches's values)) as a 64 bit floating-point number) to (keyValues's values)
+        loop cursor from 0 to the length of (definition's sketches's values):
+            set element to the item at cursor in (definition's sketches's values)
+            append (element's kind as a 64 bit floating-point number) to (keyValues's values)
+            append element's height to (keyValues's values)
+            append ((the length of (element's points's values)) as a 64 bit floating-point number) to (keyValues's values)
+            loop pointCursor from 0 to the length of (element's points's values):
+                set corner to the item at pointCursor in (element's points's values)
+                append corner's x to (keyValues's values)
+                append corner's y to (keyValues's values)
+        append ((the length of (definition's solids's values)) as a 64 bit floating-point number) to (keyValues's values)
+        loop cursor from 0 to the length of (definition's solids's values):
+            set member to the item at cursor in (definition's solids's values)
+            append (member's kind as a 64 bit floating-point number) to (keyValues's values)
+            append (member's operation as a 64 bit floating-point number) to (keyValues's values)
+            append bim component key point member's origin to (keyValues's values)
+            append bim component key point member's size to (keyValues's values)
+            append member's angle to (keyValues's values)
+            append ((the length of (member's profile's values)) as a 64 bit floating-point number) to (keyValues's values)
+            loop pointCursor from 0 to the length of (member's profile's values):
+                set corner to the item at pointCursor in (member's profile's values)
+                append corner's x to (keyValues's values)
+                append corner's y to (keyValues's values)
+            append ((the length of (member's points's values)) as a 64 bit floating-point number) to (keyValues's values)
+            loop pointCursor from 0 to the length of (member's points's values):
+                append bim component key point (the item at pointCursor in (member's points's values)) to (keyValues's values)
+            append ((the length of (member's faces's values)) as a 64 bit floating-point number) to (keyValues's values)
+            loop pointCursor from 0 to the length of (member's faces's values):
+                append ((the item at pointCursor in (member's faces's values)) as a 64 bit floating-point number) to (keyValues's values)
+        return keyValues
+
+# Whether two keys hold the same numbers (a NaN never matches).
+local function bim component keys {a pointer to a list:firstValues} match {a pointer to a list:secondValues}:
+    execute:
+        if (the length of firstValues) != (the length of secondValues):
+            return false
+        loop cursor from 0 to the length of firstValues:
+            if (the item at cursor in firstValues) != (the item at cursor in secondValues):
+                return false
+        return true
+
+# Whether two meshes hold the same corners, normals and triangles.
+function bim fast meshes {fast mesh record:firstMesh} and {fast mesh record:secondMesh} are identical:
+    execute:
+        if (the length of (firstMesh's positions's values)) != (the length of (secondMesh's positions's values)):
+            return false
+        if (the length of (firstMesh's normals's values)) != (the length of (secondMesh's normals's values)):
+            return false
+        if (the length of (firstMesh's triangles's values)) != (the length of (secondMesh's triangles's values)):
+            return false
+        loop cursor from 0 to the length of (firstMesh's positions's values):
+            set firstSpot to the item at cursor in (firstMesh's positions's values)
+            set secondSpot to the item at cursor in (secondMesh's positions's values)
+            if ((firstSpot's x != secondSpot's x) or (firstSpot's y != secondSpot's y)) or (firstSpot's z != secondSpot's z):
+                return false
+        loop cursor from 0 to the length of (firstMesh's normals's values):
+            set firstSpot to the item at cursor in (firstMesh's normals's values)
+            set secondSpot to the item at cursor in (secondMesh's normals's values)
+            if ((firstSpot's x != secondSpot's x) or (firstSpot's y != secondSpot's y)) or (firstSpot's z != secondSpot's z):
+                return false
+        loop cursor from 0 to the length of (firstMesh's triangles's values):
+            if (the item at cursor in (firstMesh's triangles's values)) != (the item at cursor in (secondMesh's triangles's values)):
+                return false
+        return true
+
+# `the bim shown mesh of component`, taken from the cache when the
+# component's key is unchanged (see above). A component of meshes alone is
+# placed as it stands and is not kept.
+function the bim kept shown mesh of component {bim component record:definition} within {a 64 bit floating-point number:tolerance}:
+    execute:
+        if bim component definition is its meshes alone:
+            return the bim component mesh of the meshes of definition
+        set shapeCache to the bim component shape cache
+        set wantedKey to the bim component shape key of definition within tolerance
+        set entryCount to the length of (shapeCache's entries's values)
+        set slot to -1
+        loop cursor from 0 to entryCount:
+            if (the item at cursor in (shapeCache's entries's values))'s componentId = definition's id:
+                set slot to cursor
+        if slot >= 0:
+            set entry to the item at slot in (shapeCache's entries's values)
+            if bim component keys (entry's key's values) match (wantedKey's values):
+                if bim incremental checking is on:
+                    set remade to the bim shown mesh of component definition within tolerance
+                    if (bim fast meshes remade and entry's shape are identical) = false:
+                        note bim incremental mismatch ((the string form of "component shape ") + (the string form of definition's id))
+                return entry's shape
+        set builtShape to the bim shown mesh of component definition within tolerance
+        set shapeCache's made to shapeCache's made + (1 as a 64 bit integer)
+        set fresh to @intrinsic("construct", a bim component shape entry record, definition's id, wantedKey, builtShape)
+        if slot >= 0:
+            replace item at index slot in (shapeCache's entries's values) with fresh
+        else:
+            if entryCount >= the bim component shape cache size:
+                set shapeCache's entries to a cad topology list of a bim component shape entry record
+            append fresh to (shapeCache's entries's values)
+        return builtShape
 
 # `shape` (in component coordinates) placed by `placement` on a storey at
 # `elevation`.

@@ -10,6 +10,7 @@
 # view depth; an elevation draws them whole, above a ground line at peil,
 # with its levels marked beside it.
 import units/frame/below/ui/properties/bim_editor_properties.dl
+import units/frame/below/bim/bim_profile.dl
 import units/frame/below/views/drawings/bim_projection.dl
 import units/frame/below/architectural/openings/bim_opening_view.dl
 import units/frame/below/architectural/openings/bim_window_actions.dl
@@ -1072,6 +1073,60 @@ function a new bim section projection cache:
         set nowhere to a cad vector2 with x 0.0 and y 0.0
         return @intrinsic("construct", a bim section projection cache record, (-1) as a 64 bit integer, (-1) as a 64 bit integer, the bim refused id, nowhere, nowhere, -1, a cad topology list of a bim projected edge record, a cad topology list of a bim section cut face record, a cad topology list of a bim projected edge record, nowhere, a new bim canvas, the string form of "", 0 as a 64 bit integer)
 
+# The projections of the sections and elevations shown last (the latest
+# four), kept so that switching back to one shows it at once: a projection
+# is kept with everything `refresh bim section projection in` checks
+# before it projects again (the model's revision and evaluation, the view,
+# its line and the count of the scene's meshes), and taken again only
+# when all of these match. A projection of another revision is dropped.
+# The shelf lives as long as the application (slot 3 of the platform
+# shim's `obs_platform_memo`).
+class:
+    patterns:
+        [a|] bim section projection shelf record
+    members:
+        kept as the type of (a cad topology list of a bim section projection cache record)
+
+local function a new bim section projection shelf:
+    execute:
+        return @intrinsic("construct", a bim section projection shelf record, a cad topology list of a bim section projection cache record)
+
+local function the bim section projection shelf:
+    execute:
+        set held to @intrinsic("call", "obs_platform", "obs_platform_memo", a pointer, 3 as a 64 bit integer, 0 as a pointer)
+        if held = (0 as a pointer):
+            set held to @intrinsic("call", "libc", "malloc", a pointer, (the size of the type of (a new bim section projection shelf)) as a word sized unsigned integer)
+            @intrinsic("initialize at", held as a pointer to the type of (a new bim section projection shelf), a new bim section projection shelf)
+            set stored to @intrinsic("call", "obs_platform", "obs_platform_memo", a pointer, 3 as a 64 bit integer, held)
+            if stored != held:
+                return stored as a pointer to the type of (a new bim section projection shelf)
+        return held as a pointer to the type of (a new bim section projection shelf)
+
+local function bim section projections {bim section projection cache record:first} and {bim section projection cache record:second} match:
+    execute:
+        if ((first's revision != second's revision) or (first's generation != second's generation)) or ((first's viewId != second's viewId) or (first's meshCount != second's meshCount)):
+            return false
+        return ((first's lineStart's x = second's lineStart's x) and (first's lineStart's y = second's lineStart's y)) and ((first's lineFinish's x = second's lineFinish's x) and (first's lineFinish's y = second's lineFinish's y))
+
+# Whether two lists of projected edges hold the same edges in order.
+function bim projected edges {a pointer to a list:firstEdges} and {a pointer to a list:secondEdges} are identical:
+    execute:
+        if (the length of firstEdges) != (the length of secondEdges):
+            return false
+        loop cursor from 0 to the length of firstEdges:
+            set firstEdge to the item at cursor in firstEdges
+            set secondEdge to the item at cursor in secondEdges
+            if (firstEdge's elementId != secondEdge's elementId) or ((firstEdge's depth != secondEdge's depth) or (firstEdge's outline != secondEdge's outline)):
+                return false
+            if ((firstEdge's start's x != secondEdge's start's x) or (firstEdge's start's y != secondEdge's start's y)) or ((firstEdge's finish's x != secondEdge's finish's x) or (firstEdge's finish's y != secondEdge's finish's y)):
+                return false
+        return true
+
+# How many projections the shelf keeps.
+local function the bim section projection shelf size:
+    replacement:
+        4
+
 # The elevation the section panel shows (`show bim editor section view`
 # takes an elevation too): its view's id, else the refused id.
 function the bim elevation in the section panel of {bim editor record:editor}:
@@ -1096,6 +1151,72 @@ function refresh bim section projection in {a pointer to a bim section projectio
         set sameView to (cache's viewId = editor's sectionViewId) and (cache's meshCount = (the length of sceneMeshes))
         if (sameModel and sameLine) and sameView:
             return nothing
+        # The projection shown so far goes on the shelf; one shown before
+        # for what is shown now comes off it.
+        set projectionShelf to the bim section projection shelf
+        set pruning to true
+        loop while pruning:
+            set dropped to -1
+            loop shelfCursor from 0 to the length of (projectionShelf's kept's values):
+                set shelfEntry to the item at shelfCursor in (projectionShelf's kept's values)
+                if (shelfEntry's revision != revision) or (shelfEntry's generation != generation):
+                    set dropped to shelfCursor
+                else if bim section projections shelfEntry and (@intrinsic("dereference", cache)) match:
+                    set dropped to shelfCursor
+            if dropped < 0:
+                set pruning to false
+            else:
+                remove item dropped from (projectionShelf's kept's values)
+        if ((cache's revision = revision) and (cache's generation = generation)) and (cache's viewId != the bim refused id):
+            append (@intrinsic("dereference", cache)) to (projectionShelf's kept's values)
+            if (the length of (projectionShelf's kept's values)) > (the bim section projection shelf size):
+                remove item 0 from (projectionShelf's kept's values)
+        set wanted to @intrinsic("dereference", cache)
+        set wanted's revision to revision
+        set wanted's generation to generation
+        set wanted's viewId to editor's sectionViewId
+        set wanted's lineStart to editor's sectionFirst
+        set wanted's lineFinish to editor's sectionSecond
+        set wanted's meshCount to the length of sceneMeshes
+        set restoredSlot to -1
+        loop shelfCursor from 0 to the length of (projectionShelf's kept's values):
+            if bim section projections (the item at shelfCursor in (projectionShelf's kept's values)) and wanted match:
+                set restoredSlot to shelfCursor
+        if restoredSlot >= 0:
+            set shelfEntry to the item at restoredSlot in (projectionShelf's kept's values)
+            remove item restoredSlot from (projectionShelf's kept's values)
+            if (bim incremental checking is on) = false:
+                set cache's revision to shelfEntry's revision
+                set cache's generation to shelfEntry's generation
+                set cache's viewId to shelfEntry's viewId
+                set cache's lineStart to shelfEntry's lineStart
+                set cache's lineFinish to shelfEntry's lineFinish
+                set cache's meshCount to shelfEntry's meshCount
+                set cache's edges to shelfEntry's edges
+                set cache's faces to shelfEntry's faces
+                set cache's glass to shelfEntry's glass
+                set cache's levels to shelfEntry's levels
+                set cache's drawn to shelfEntry's drawn
+                set cache's drawnKey to shelfEntry's drawnKey
+                set cache's projectedIn to shelfEntry's projectedIn
+                return nothing
+            # OBS_CHECK_INCREMENTAL=1: projected again and compared.
+            project bim section projection in cache of editor among sceneMeshes
+            if (bim projected edges (cache's edges's values) and (shelfEntry's edges's values) are identical) = false:
+                note bim incremental mismatch ((the string form of "section projection of view ") + (the string form of cache's viewId))
+            if (bim projected edges (cache's glass's values) and (shelfEntry's glass's values) are identical) = false:
+                note bim incremental mismatch ((the string form of "elevation glass of view ") + (the string form of cache's viewId))
+            if (the length of (cache's faces's values)) != (the length of (shelfEntry's faces's values)):
+                note bim incremental mismatch ((the string form of "section faces of view ") + (the string form of cache's viewId))
+            return nothing
+        project bim section projection in cache of editor among sceneMeshes
+
+# Projects the section or elevation `editor` shows into `cache` (whose key
+# is set already).
+local function project bim section projection in {a pointer to a bim section projection cache record:cache} of {bim editor record:editor} among {a pointer to a list:sceneMeshes}:
+    execute:
+        set revision to editor's documentValue's revision
+        set generation to editor's evaluation's generation
         set cache's revision to revision
         set cache's generation to generation
         set cache's viewId to editor's sectionViewId

@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: MPL-2.0
+# Stage timings of an edit, for finding where a commit spends its time:
+# with OBS_PROFILE_COMMIT=1 the code that commits, evaluates and meshes an
+# edit notes how long each stage took (`note bim profile stage … since`),
+# and the frame that did the work prints the sum per stage on one
+# `OBS_COMMIT` line (`the bim profile report`). Without it nothing is
+# noted and no clock is read beyond one check per stage.
+#
+# The notes live as long as the application (slot 2 of the platform shim's
+# `obs_platform_memo`), so that every unit adds to the same report.
+#
+# OBS_CHECK_INCREMENTAL=1 asks the incremental paths (kept meshes, kept
+# component shapes, kept schedule tables) to make their result again from
+# nothing as well and to compare: `bim incremental checking is on`, and
+# `note bim incremental mismatch` counts and prints what differed.
+import lib/std.dl
+import kernel/core/topology_list.dl
+import lib/string.dl
+
+class:
+    patterns:
+        [a|] bim stage timing record
+    members:
+        name as a string
+        micros as a 64 bit integer
+        count as an integer
+
+class:
+    patterns:
+        [a|] bim stage timings record
+    members:
+        enabled as boolean
+        checking as boolean
+        stages as the type of (a cad topology list of a bim stage timing record)
+        # Differences the incremental check found since the start.
+        mismatches as an integer
+
+local function bim profile flag {a pointer to a byte:reading}:
+    execute:
+        if reading = (0 as a pointer to a byte):
+            return false
+        return (@intrinsic("call", "libc", "atoi", integer, reading)) = 1
+
+local function a new bim profile:
+    execute:
+        set profileOn to bim profile flag (@intrinsic("call", "libc", "getenv", a pointer to a byte, "OBS_PROFILE_COMMIT"))
+        set checkOn to bim profile flag (@intrinsic("call", "libc", "getenv", a pointer to a byte, "OBS_CHECK_INCREMENTAL"))
+        return @intrinsic("construct", a bim stage timings record, profileOn, checkOn, a cad topology list of a bim stage timing record, 0)
+
+# The application's profile, made on first use.
+local function the bim profile:
+    execute:
+        set kept to @intrinsic("call", "obs_platform", "obs_platform_memo", a pointer, 2 as a 64 bit integer, 0 as a pointer)
+        if kept = (0 as a pointer):
+            set kept to @intrinsic("call", "libc", "malloc", a pointer, (the size of the type of (a new bim profile)) as a word sized unsigned integer)
+            @intrinsic("initialize at", kept as a pointer to the type of (a new bim profile), a new bim profile)
+            set stored to @intrinsic("call", "obs_platform", "obs_platform_memo", a pointer, 2 as a 64 bit integer, kept)
+            if stored != kept:
+                return stored as a pointer to the type of (a new bim profile)
+        return kept as a pointer to the type of (a new bim profile)
+
+# Whether stage timings are noted (OBS_PROFILE_COMMIT=1).
+function bim commit profiling is on:
+    execute:
+        set notes to the bim profile
+        return notes's enabled
+
+# Whether the incremental paths check themselves (OBS_CHECK_INCREMENTAL=1).
+function bim incremental checking is on:
+    execute:
+        set notes to the bim profile
+        return notes's checking
+
+# A entry's starting time while profiling, 0 otherwise.
+function the bim profile clock:
+    execute:
+        set notes to the bim profile
+        if notes's enabled = false:
+            return 0 as a 64 bit integer
+        return @intrinsic("call", "obs_platform", "obs_platform_monotonic_microseconds", a 64 bit integer)
+
+# Adds the time since `startedAt` (from `the bim profile clock`) to stage
+# `stageName`.
+function note bim profile stage {a string:stageName} since {a 64 bit integer:startedAt}:
+    execute:
+        set notes to the bim profile
+        if notes's enabled = false:
+            return nothing
+        set spent to (@intrinsic("call", "obs_platform", "obs_platform_monotonic_microseconds", a 64 bit integer)) - startedAt
+        loop cursor from 0 to the length of (notes's stages's values):
+            set entry to the item at cursor in (notes's stages's values)
+            if entry's name = stageName:
+                set entry's micros to entry's micros + spent
+                set entry's count to entry's count + 1
+                replace item at index cursor in (notes's stages's values) with entry
+                return nothing
+        append (@intrinsic("construct", a bim stage timing record, (the string form of "") + stageName, spent, 1)) to (notes's stages's values)
+
+# The stages noted since the last report as `name_us=micros` pairs in the
+# order first noted (a stage noted more than once also gives `name_n`), or
+# "" when none was; the notes start again.
+function the bim profile report:
+    execute:
+        set notes to the bim profile
+        set written to the string form of ""
+        loop cursor from 0 to the length of (notes's stages's values):
+            set entry to the item at cursor in (notes's stages's values)
+            set written to (((written + (the string form of " ")) + entry's name) + (the string form of "_us=")) + (the string form of entry's micros)
+            if entry's count > 1:
+                set written to (((written + (the string form of " ")) + entry's name) + (the string form of "_n=")) + (the string form of entry's count)
+        set notes's stages to a cad topology list of a bim stage timing record
+        return written
+
+# Counts a difference the incremental check found and says what it was.
+function note bim incremental mismatch {a string:what}:
+    execute:
+        set notes to the bim profile
+        set notes's mismatches to notes's mismatches + 1
+        print ((the string form of "OBS_INCREMENTAL_MISMATCH ") + what) as a line
+
+# How many differences the incremental check found since the start.
+function the bim incremental mismatches:
+    execute:
+        set notes to the bim profile
+        return notes's mismatches
