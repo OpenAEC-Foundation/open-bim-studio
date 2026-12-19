@@ -19,6 +19,7 @@ import units/scene/below/views/common/bim_view.dl
 import units/scene/below/elements/object/bim_component.dl
 import units/scene/below/architectural/stairs/bim_stair.dl
 import units/scene/below/architectural/stairs/bim_system_cuts.dl
+import units/scene/below/pattern/common/bim_system_identity.dl
 import units/scene/below/mep/common/bim_network.dl
 import structural/rebar/bim_reinforcement.dl
 import units/scene/below/elements/connection/bim_connections.dl
@@ -1335,8 +1336,9 @@ function the bim sketch meshes of {bim model record:modelValue} within {a 64 bit
         return built
 
 # Connection solids have fixed modelling tolerance. Across edits, retain only
-# nodes whose ids did not occur in the continued dependency journal. Undo/load
-# replaces the journal, so no geometry survives a history/model boundary.
+# nodes whose ids did not occur in the continued dependency journal. Undo and
+# redo go on with the journal, naming what they changed; a load replaces it,
+# so no geometry survives a model boundary.
 function the bim connection cache of {bim model record:modelValue} following {cad topology list:journal} since {integer:seen} among {a pointer to a list:previous}:
     execute:
         set kept to a cad topology list of a bim scene mesh record
@@ -1357,9 +1359,10 @@ function the bim connection cache of {bim model record:modelValue} following {ca
 # The ids the edits journalled since `seen` name, sorted, when `journal`
 # continued and those edits leave the building services network as it was:
 # every id is a wall, a plate, an opening, a room, a dimension, a view or a
-# sheet as the model has them now (none of which the network's segments,
-# units and ports are made from: a unit hosted by a plate that moves has its
-# rise changed, which names the unit, and a connection names its members).
+# sheet as the model has them now or had when an undo took them away (none
+# of which the network's segments, units and ports are made from: a unit
+# hosted by a plate that moves has its rise changed, which names the unit,
+# and a connection names its members).
 # Empty otherwise, and when nothing was journalled: then every element is
 # made again (`the bim sketch meshes of … refreshing`).
 function the bim edits beside the network of {bim model record:modelValue} following {cad topology list:journal} since {integer:seen}:
@@ -1375,7 +1378,16 @@ function the bim edits beside the network of {bim model record:modelValue} follo
                 set harmless to (the bim opening index of changedId in modelValue)'s valid or (the bim space object index of changedId in modelValue)'s valid
             if harmless = false:
                 set harmless to (the bim dimension index of changedId in modelValue)'s valid or ((the bim view index of changedId in modelValue)'s valid or (the bim sheet index of changedId in modelValue)'s valid)
+            # One of those kinds that an undo took away.
             if harmless = false:
+                set removedKind to the bim removed kind of changedId at changeCursor in modelValue
+                set harmless to ((removedKind = (bim removed wall kind)) or (removedKind = (bim removed slab kind))) or ((removedKind = (bim removed opening kind)) or (removedKind = (bim removed room kind)))
+                if harmless = false:
+                    set harmless to ((removedKind = (bim removed dimension kind)) or (removedKind = (bim removed view kind))) or (removedKind = (bim removed sheet kind))
+            if harmless = false:
+                # OBS_PROFILE_COMMIT=1 names the id that stopped the path.
+                if bim commit profiling is on:
+                    note bim profile stage ((the string form of "beside_stop_") + (the string form of changedId)) since (the bim profile clock)
                 clear editedIds
                 return editedIds
             append changedId to editedIds
@@ -1397,6 +1409,8 @@ function the bim linear edits of {bim model record:modelValue} following {cad to
         loop changeCursor from seen to journalLength:
             set changedId to the item at changeCursor in (modelValue's journal's values)
             if ((the bim linear index of changedId in modelValue)'s valid or (the bim connection index of changedId in modelValue)'s valid) = false:
+                if bim commit profiling is on:
+                    note bim profile stage ((the string form of "linear_stop_") + (the string form of changedId)) since (the bim profile clock)
                 clear editedIds
                 return editedIds
             append changedId to editedIds
@@ -1419,49 +1433,145 @@ local function bim id {a 64 bit integer:wanted} is among {a pointer to a list:id
                 return true
         return false
 
+# Whether building system `systemId` of `modelValue` is made from none of
+# the edited elements `editedIds` (with the hosts of the edited openings,
+# `editedHosts`): neither it, nor the opening it stands in or that
+# opening's wall, nor so the system it is a layer of, up to four deep.
+local function bim system {a 64 bit integer:systemId} stands clear of {a pointer to a list:editedIds} and {a pointer to a list:editedHosts} in {bim model record:modelValue}:
+    execute:
+        set followed to systemId
+        loop depthCursor from 0 to 4:
+            if bim id followed is among editedHosts:
+                return false
+            set openingReading to the bim setting (bim host opening setting) of followed in modelValue
+            if openingReading's found:
+                if bim id (openingReading's value) is among editedIds:
+                    return false
+                set standingFound to the bim opening index of (openingReading's value) in modelValue
+                if standingFound's valid:
+                    if bim id ((the item at standingFound's position in (modelValue's openings's values))'s hostId) is among editedIds:
+                        return false
+            set layerReading to the bim setting (bim layer host setting) of followed in modelValue
+            if layerReading's found = false:
+                return true
+            set followed to layerReading's value
+        return false
+
 # The meshes among `previous` that the edits `editedIds` (`the bim edits
 # beside the network of`: walls, plates, openings, rooms, dimensions,
 # views and sheets) leave as they were, appended to `kept`, in their order:
 # placed components, face sketches and free meshes, made from their own
 # records, components and levels alone; stairs, ramps and railings when no
-# plate was edited (a stair lands on one); and the reinforcement of an
-# element not edited, through none of its openings, when no prestressing
-# strands follow a floor's planks.
+# plate was edited (a stair lands on one); when no plate and no connection
+# was edited, the pieces of the building systems made from none of the
+# edited elements (`bim system … stands clear of`), a hollow-core floor
+# not at the height of an edited linear element (its planks are cut round
+# the columns through them); and the bars and strands of a host kept: a
+# building system kept, or any other element not edited, through none of
+# its openings. The edits of linear elements alone (`the bim linear edits
+# of`) pass the same way.
 function append bim meshes beside edits {a pointer to a list:editedIds} among {a pointer to a list:previous} in {bim model record:modelValue} to {a pointer to a list:kept}:
     execute:
         if (the length of editedIds) = 0:
             return nothing
         set platesEdited to false
+        set connectionsEdited to false
+        set editedLinears to an empty list of a 64 bit integer
         set editedHosts to an empty list of a 64 bit integer
         loop cursor from 0 to the length of editedIds:
             set editedId to the item at cursor in editedIds
             if (the bim slab index of editedId in modelValue)'s valid:
                 set platesEdited to true
+            if (the bim connection index of editedId in modelValue)'s valid:
+                set connectionsEdited to true
+            if (the bim linear index of editedId in modelValue)'s valid:
+                append editedId to editedLinears
             set openingFound to the bim opening index of editedId in modelValue
             if openingFound's valid:
                 append (the item at openingFound's position in (modelValue's openings's values))'s hostId to editedHosts
             else:
                 append editedId to editedHosts
-        # Strands in a beam follow that beam (their host); those of a
-        # floor follow its planks, which other elements may change.
-        set strandsFollow to false
-        loop cursor from 0 to the length of (modelValue's reinforcements's values):
-            set strandSpec to the item at cursor in (modelValue's reinforcements's values)
-            if strandSpec's kind = 6:
-                if (the bim linear index of strandSpec's hostId in modelValue)'s valid = false:
-                    set strandsFollow to true
+        # The heights the edited linear elements reach, as they were (their
+        # meshes) and are now (on their storeys, with room to spare), as
+        # pairs.
+        set linearReach to an empty list of a cad vector2
+        loop cursor from 0 to the length of editedLinears:
+            set linearId to the item at cursor in editedLinears
+            append bim height span of meshes of linearId among previous to linearReach
+            set linearFound to the bim linear index of linearId in modelValue
+            set linearValue to the item at linearFound's position in (modelValue's linears's values)
+            set linearLevel to the bim level index of linearValue's levelId in modelValue
+            if linearLevel's valid:
+                set storeyHeight to (the item at linearLevel's position in (modelValue's levels's values))'s elevation
+                set lowReach to (storeyHeight + (the minimum of linearValue's start's z and linearValue's finish's z)) - 0.3
+                set highReach to (storeyHeight + (the maximum of linearValue's start's z and linearValue's finish's z)) + 0.3
+                append (a cad vector2 with x lowReach and y highReach) to linearReach
+            else:
+                append (a cad vector2 with x -1e300 and y 1e300) to linearReach
+        # The building systems kept: made from none of the edited elements,
+        # none of them a plate or a connection; a hollow-core floor not at
+        # the height of an edited linear element either (its planks are cut
+        # around the columns standing through them).
+        set keptSystems to an empty list of a 64 bit integer
+        if (platesEdited or connectionsEdited) = false:
+            loop cursor from 0 to the length of (modelValue's curtains's values):
+                set systemValue to the item at cursor in (modelValue's curtains's values)
+                if bim system systemValue's id stands clear of editedIds and editedHosts in modelValue:
+                    set clearOfLinears to true
+                    if ((the length of linearReach) > 0) and (bim system systemValue's id is a hollow core floor in modelValue):
+                        set floorSpan to an empty list of a cad vector2
+                        append bim height span of meshes of systemValue's id among previous to floorSpan
+                        set floorLow to (the item at 0 in floorSpan)'s x
+                        set floorHigh to (the item at 0 in floorSpan)'s y
+                        if floorLow > floorHigh:
+                            set clearOfLinears to false
+                        loop reachCursor from 0 to the length of linearReach:
+                            set reach to the item at reachCursor in linearReach
+                            if (reach's x <= floorHigh) and (reach's y >= floorLow):
+                                set clearOfLinears to false
+                        free floorSpan
+                    if clearOfLinears:
+                        append systemValue's id to keptSystems
         loop cursor from 0 to the length of previous:
             set entry to the item at cursor in previous
             set keeping to (entry's part = (bim placement part)) or ((entry's part = (bim face sketch part)) or (entry's part = (bim free mesh part)))
+            if (entry's part >= (bim curtain piece part base)) and (entry's part < (bim fitting part base)):
+                set keeping to bim id entry's elementId is among keptSystems
             if (platesEdited = false) and (((entry's part = (bim stair part)) or (entry's part = (bim ramp part))) or (entry's part = (bim railing part))):
                 set keeping to true
-            if (strandsFollow = false) and (entry's part = (bim reinforcement part)):
+            # Bars and strands follow their host: a building system's (a
+            # hollow-core floor's planks) when it is kept, any other's when
+            # it was not edited.
+            if entry's part = (bim reinforcement part):
                 set specFound to the bim reinforcement index of entry's elementId in modelValue
                 if specFound's valid:
-                    set keeping to (bim id ((the item at specFound's position in (modelValue's reinforcements's values))'s hostId) is among editedHosts) = false
+                    set barHost to (the item at specFound's position in (modelValue's reinforcements's values))'s hostId
+                    if (the bim curtain index of barHost in modelValue)'s valid:
+                        set keeping to bim id barHost is among keptSystems
+                    else:
+                        set keeping to (bim id barHost is among editedHosts) = false
             if keeping:
                 append entry to kept
         free editedHosts
+        free editedLinears
+        free linearReach
+        free keptSystems
+
+# The lowest and highest height of the corners of the meshes of element
+# `elementId` among `meshList`, as a pair appended to `spans` (lowest more
+# than highest when it has none).
+local function append bim height span of meshes of {a 64 bit integer:elementId} among {a pointer to a list:meshList} to {a pointer to a list:spans}:
+    execute:
+        set lowest to 1e300
+        set highest to -1e300
+        loop meshCursor from 0 to the length of meshList:
+            set entry to the item at meshCursor in meshList
+            if entry's elementId = elementId:
+                loop cornerCursor from 0 to the length of (entry's shape's positions's values):
+                    set corner to the item at cornerCursor in (entry's shape's positions's values)
+                    set lowest to the minimum of lowest and corner's z
+                    set highest to the maximum of highest and corner's z
+        append (a cad vector2 with x lowest and y highest) to spans
 
 function the bim sketch meshes of {bim model record:modelValue} within {a 64 bit floating-point number:tolerance} reusing {a pointer to a list:previous} with reinforcement detail {boolean:rebarDetail}:
     execute:

@@ -64,8 +64,9 @@ library, with no reference to a workstation-local preset path.
 
 Host, profile and level changes dirty the connection nodes and participating
 members in the model journal. The viewport retains unchanged connection solids
-across edits. Loading a model or changing history replaces the journal and
-invalidates that cache. Other scene objects still follow their existing rebuild
+across edits. Loading a model replaces the journal and invalidates that cache;
+undo, redo and a rolled back transaction go on with it, naming again what they
+changed (`switch bim document`, bim/bim_model.dl). Other scene objects still follow their existing rebuild
 path; this does not claim model-wide incremental meshing or a 100k-member
 latency target. Hollow member cavities are subtracted before bolt drilling, so
 drilling an SHS/RHS/CHS does not fill its interior.

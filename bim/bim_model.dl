@@ -6010,8 +6010,13 @@ function make bim mesh of mass {a 64 bit integer:sketchId} in {a pointer to a bi
 # ---------------------------------------------------------------- transactions
 # The document keeps the current model and unlimited undo and redo stacks of
 # snapshots. A transaction snapshots the model before its edits; a refused
-# transaction is rolled back. A snapshot that becomes the current model again
-# gets a new journal.
+# transaction is rolled back. A snapshot shares the model's journal and
+# notes how long it was then (`journalMark`); when it becomes the current
+# model again (undo, redo, a transaction rolled back) the journal goes on,
+# naming once more every id journalled since that mark: what differs between
+# the two models. The caches that follow the journal then work out again
+# only what those ids name, as after an edit. A snapshot of another journal
+# or a mark past its end gets a new journal (every cache starts over).
 
 class:
     patterns:
@@ -6044,6 +6049,7 @@ function trim bim undo stack {a pointer to a list:stack}:
 function begin bim transaction in {a pointer to a bim document record:documentValue}:
     execute:
         set stageClock to the bim profile clock
+        set documentValue's current's journalMark to the length of (documentValue's current's journal's values)
         append (the bim snapshot of documentValue's current) to (documentValue's undoStack's values)
         note bim profile stage (the string form of "snapshot") since stageClock
 
@@ -6124,24 +6130,167 @@ function carry bim runs to moved ports in {a pointer to a bim document record:do
                                         else if (the cad distance from run's finish to portThen) <= 0.001:
                                             ignore move bim linear run's id to run's start and portNow turned run's angle in modelTarget
 
+# The kinds of element a journalled id that a model no longer has named
+# when an undo, a redo or a rollback took it away (`the bim removed kind
+# of`); none for an id no switch removed (an element deleted by an edit).
+function bim removed no kind:
+    replacement:
+        0
+function bim removed wall kind:
+    replacement:
+        1
+function bim removed opening kind:
+    replacement:
+        2
+function bim removed slab kind:
+    replacement:
+        3
+function bim removed linear kind:
+    replacement:
+        4
+function bim removed instance kind:
+    replacement:
+        5
+function bim removed sketch kind:
+    replacement:
+        6
+function bim removed room kind:
+    replacement:
+        7
+function bim removed dimension kind:
+    replacement:
+        8
+function bim removed tag kind:
+    replacement:
+        9
+function bim removed grid kind:
+    replacement:
+        10
+function bim removed sheet kind:
+    replacement:
+        11
+function bim removed view kind:
+    replacement:
+        12
+
+# The kind of element `elementId` is in `modelValue` (`bim removed wall
+# kind` and the others), none when it is of another kind or none at all.
+local function the bim removable kind of {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        if (the bim wall index of elementId in modelValue)'s valid:
+            return bim removed wall kind
+        if (the bim opening index of elementId in modelValue)'s valid:
+            return bim removed opening kind
+        if (the bim slab index of elementId in modelValue)'s valid:
+            return bim removed slab kind
+        if (the bim linear index of elementId in modelValue)'s valid:
+            return bim removed linear kind
+        if (the bim instance index of elementId in modelValue)'s valid:
+            return bim removed instance kind
+        if (the bim sketch index of elementId in modelValue)'s valid:
+            return bim removed sketch kind
+        if (the bim space object index of elementId in modelValue)'s valid:
+            return bim removed room kind
+        if (the bim dimension index of elementId in modelValue)'s valid:
+            return bim removed dimension kind
+        if (the bim tag index of elementId in modelValue)'s valid:
+            return bim removed tag kind
+        if (the bim grid index of elementId in modelValue)'s valid:
+            return bim removed grid kind
+        if (the bim sheet index of elementId in modelValue)'s valid:
+            return bim removed sheet kind
+        if (the bim view index of elementId in modelValue)'s valid:
+            return bim removed view kind
+        return bim removed no kind
+
+# The kind element `changedId`, journalled at `position` in `modelValue`'s
+# journal, had when a switch of models took it away (`switch bim
+# document`): `modelValue`'s removals hold, for such an entry, its position,
+# its id, that kind and its host (an opening's wall or system, else the
+# refused id). None for any other entry.
+function the bim removed kind of {a 64 bit integer:changedId} at {integer:position} in {bim model record:modelValue}:
+    execute:
+        set entryAt to the bim removal entry of changedId at position in modelValue
+        if entryAt < 0:
+            return bim removed no kind
+        return (the item at (entryAt + 2) in (modelValue's removals's values)) as an integer
+
+# The host the same element had (`the bim removed kind of`), the refused id
+# when it had none or none was noted.
+function the bim removed host of {a 64 bit integer:changedId} at {integer:position} in {bim model record:modelValue}:
+    execute:
+        set entryAt to the bim removal entry of changedId at position in modelValue
+        if entryAt < 0:
+            return the bim refused id
+        return the item at (entryAt + 3) in (modelValue's removals's values)
+
+# Where the entry of `changedId` at journal position `position` begins in
+# `modelValue`'s removals (four numbers each, by ascending position), -1
+# when there is none.
+local function the bim removal entry of {a 64 bit integer:changedId} at {integer:position} in {bim model record:modelValue}:
+    execute:
+        set entryCursor to ((the length of (modelValue's removals's values)) / 4) - 1
+        loop while entryCursor >= 0:
+            set entryPosition to (the item at (entryCursor * 4) in (modelValue's removals's values)) as an integer
+            if entryPosition < position:
+                return -1
+            if (entryPosition = position) and ((the item at ((entryCursor * 4) + 1) in (modelValue's removals's values)) = changedId):
+                return entryCursor * 4
+            set entryCursor to entryCursor - 1
+        return -1
+
+# Makes `stacked`, a snapshot taken off the undo or redo stack, the current
+# model of `documentValue`, its journal going on from the current one's
+# (`journalMark`). An id it names again that the current model has and
+# `stacked` has not (an element the undone edit made) is noted with its
+# kind in the removals (`the bim removed kind of`), so that what drew it
+# need not start over.
+local function switch bim document {a pointer to a bim document record:documentValue} to {bim model record:stacked}:
+    execute:
+        set leaving to documentValue's current
+        set followed to leaving's journal
+        set followedLength to the length of (followed's values)
+        set arriving to stacked
+        if (arriving's journal's references = followed's references) and (arriving's journalMark <= followedLength):
+            loop changeCursor from arriving's journalMark to followedLength:
+                set changedId to the item at changeCursor in (followed's values)
+                set gone to the bim removable kind of changedId in leaving
+                if gone != (bim removed no kind):
+                    if (the bim removable kind of changedId in arriving) = (bim removed no kind):
+                        set goneHost to the bim refused id
+                        set goneOpening to the bim opening index of changedId in leaving
+                        if goneOpening's valid:
+                            set goneHost to (the item at goneOpening's position in (leaving's openings's values))'s hostId
+                        append ((the length of (followed's values)) as a 64 bit integer) to (arriving's removals's values)
+                        append changedId to (arriving's removals's values)
+                        append (gone as a 64 bit integer) to (arriving's removals's values)
+                        append goneHost to (arriving's removals's values)
+                append changedId to (followed's values)
+        else:
+            set arriving's journal to a cad topology list of a 64 bit integer
+            set arriving's removals to a cad topology list of a 64 bit integer
+        set arriving's journalMark to the length of (arriving's journal's values)
+        set documentValue's current to arriving
+
 function roll back bim transaction in {a pointer to a bim document record:documentValue}:
     execute:
         if (the length of (documentValue's undoStack's values)) = 0:
             return nothing
         set last to (the length of (documentValue's undoStack's values)) - 1
-        set documentValue's current to the item at last in (documentValue's undoStack's values)
+        set stacked to the item at last in (documentValue's undoStack's values)
         remove item last from (documentValue's undoStack's values)
-        set documentValue's current's journal to a cad topology list of a 64 bit integer
+        switch bim document documentValue to stacked
 
 function undo bim transaction in {a pointer to a bim document record:documentValue}:
     execute:
         if (the length of (documentValue's undoStack's values)) = 0:
             return false
         set last to (the length of (documentValue's undoStack's values)) - 1
+        set documentValue's current's journalMark to the length of (documentValue's current's journal's values)
         append (the bim snapshot of documentValue's current) to (documentValue's redoStack's values)
-        set documentValue's current to the item at last in (documentValue's undoStack's values)
+        set stacked to the item at last in (documentValue's undoStack's values)
         remove item last from (documentValue's undoStack's values)
-        set documentValue's current's journal to a cad topology list of a 64 bit integer
+        switch bim document documentValue to stacked
         set documentValue's revision to documentValue's revision + (1 as a 64 bit integer)
         return true
 
@@ -6150,11 +6299,12 @@ function redo bim transaction in {a pointer to a bim document record:documentVal
         if (the length of (documentValue's redoStack's values)) = 0:
             return false
         set last to (the length of (documentValue's redoStack's values)) - 1
+        set documentValue's current's journalMark to the length of (documentValue's current's journal's values)
         append (the bim snapshot of documentValue's current) to (documentValue's undoStack's values)
         trim bim undo stack (documentValue's undoStack's values)
-        set documentValue's current to the item at last in (documentValue's redoStack's values)
+        set stacked to the item at last in (documentValue's redoStack's values)
         remove item last from (documentValue's redoStack's values)
-        set documentValue's current's journal to a cad topology list of a 64 bit integer
+        switch bim document documentValue to stacked
         set documentValue's revision to documentValue's revision + (1 as a 64 bit integer)
         return true
 
