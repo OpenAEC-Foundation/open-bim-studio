@@ -12,8 +12,11 @@
 # The result is exactly the footprint prism minus each opening's box when every
 # opening lies inside both side faces, clear of the ends, the top and the other
 # openings (beside them, or over or under them), and every window clear of the
-# base. Anything else is refused with
-# a reason, so that the caller can build it with general booleans instead.
+# base. Doors that overlap or touch (a door placed twice, a lift door with a
+# door in it) are one notch: the outline of the union of their boxes, a
+# staircase over the base (`the fast door notch of`). Anything else is
+# refused with a reason, so that the caller can build it with general
+# booleans instead.
 import kernel/fast/polyhedron.dl
 
 function fast wall built:
@@ -84,6 +87,81 @@ local function the fast side normal from {cad vector2:first} to {cad vector2:sec
         set magnitude to the square root of ((dx * dx) + (dy * dy))
         return a cad vector3 with x ((turn * dy) / magnitude), y ((0.0 - (turn * dx)) / magnitude) and z 0.0
 
+# The outline of the notch the doors `members` (places in `openings`, each
+# standing on the base) cut together, as points along the wall (x, metres
+# from the centreline's start) and up from the base (y): from the foot of
+# its left side up, over the highest door above each stretch, down to the
+# foot of its right side. Empty when a step would be thinner than
+# `tolerance` or a stretch is covered by none of them.
+local function the fast door notch of {a pointer to a list:members} among {a pointer to a list:openings} within {a 64 bit floating-point number:tolerance}:
+    execute:
+        set stairs to an empty list of a cad vector2
+        set edges to an empty list of a 64 bit floating-point number
+        loop memberCursor from 0 to the length of members:
+            set notchDoor to the item at (the item at memberCursor in members) in openings
+            append (notchDoor's along - (notchDoor's width * 0.5)) to edges
+            append (notchDoor's along + (notchDoor's width * 0.5)) to edges
+        # The sides' places in order, each once.
+        loop outer from 1 to the length of edges:
+            set moving to the item at outer in edges
+            set slot to outer
+            set shifting to true
+            loop while shifting:
+                if slot = 0:
+                    set shifting to false
+                else if moving < (the item at (slot - 1) in edges):
+                    replace item at index slot in edges with (the item at (slot - 1) in edges)
+                    set slot to slot - 1
+                else:
+                    set shifting to false
+            replace item at index slot in edges with moving
+        set places to an empty list of a 64 bit floating-point number
+        loop edgeCursor from 0 to the length of edges:
+            set edgeValue to the item at edgeCursor in edges
+            if (the length of places) = 0:
+                append edgeValue to places
+            else if edgeValue != (the last item of places):
+                if (edgeValue - (the last item of places)) <= tolerance:
+                    free edges
+                    free places
+                    return stairs
+                append edgeValue to places
+        free edges
+        # The height over each stretch between two places.
+        set heights to an empty list of a 64 bit floating-point number
+        loop placeCursor from 0 to ((the length of places) - 1):
+            set fromPlace to the item at placeCursor in places
+            set toPlace to the item at (placeCursor + 1) in places
+            set highest to 0.0
+            loop memberCursor from 0 to the length of members:
+                set notchDoor to the item at (the item at memberCursor in members) in openings
+                if ((notchDoor's along - (notchDoor's width * 0.5)) <= fromPlace) and ((notchDoor's along + (notchDoor's width * 0.5)) >= toPlace):
+                    set highest to the maximum of highest and notchDoor's height
+            if highest <= tolerance:
+                free places
+                free heights
+                return stairs
+            append highest to heights
+        # Up, along each tread, and down.
+        append (a cad vector2 with x (the item at 0 in places) and y 0.0) to stairs
+        append (a cad vector2 with x (the item at 0 in places) and y (the item at 0 in heights)) to stairs
+        loop placeCursor from 1 to the length of heights:
+            set before to the item at (placeCursor - 1) in heights
+            set after to the item at placeCursor in heights
+            if after != before:
+                if (the absolute value of (after - before)) <= tolerance:
+                    free places
+                    free heights
+                    clear stairs
+                    return stairs
+                append (a cad vector2 with x (the item at placeCursor in places) and y before) to stairs
+                append (a cad vector2 with x (the item at placeCursor in places) and y after) to stairs
+        append (a cad vector2 with x (the last item of places) and y (the last item of heights)) to stairs
+        append (a cad vector2 with x (the last item of places) and y 0.0) to stairs
+        free places
+        free heights
+        return stairs
+
 # `corners` lists the footprint as start exterior, finish exterior, finish
 # interior, start interior. `origin` and `direction` (unit) give the centreline,
 # along which openings are placed. `openings` is ordered by `along`.
@@ -138,9 +216,54 @@ function the fast wall on {a pointer to a list:corners} from {a 64 bit floating-
                 set other to the item at earlier in openings
                 set besideEachOther to (left > ((other's along + (other's width * 0.5)) + tolerance)) or (right < ((other's along - (other's width * 0.5)) - tolerance))
                 set aboveEachOther to (opening's sill > ((other's sill + other's height) + tolerance)) or ((opening's sill + opening's height) < (other's sill - tolerance))
-                if (besideEachOther or aboveEachOther) = false:
+                set bothDoors to (opening's sill = 0.0) and (other's sill = 0.0)
+                if ((besideEachOther or aboveEachOther) or bothDoors) = false:
                     return a refused fast wall for fast wall openings overlap
             set previousRight to right
+        # The doors that overlap or touch, gathered: each door's notch
+        # number, the same for the doors of one notch.
+        set openingCount to the length of openings
+        set notchOf to an empty list of an integer
+        loop cursor from 0 to openingCount:
+            append (0 - 1) to notchOf
+        set notchCount to 0
+        loop cursor from 0 to openingCount:
+            if ((the item at cursor in openings)'s sill = 0.0) and ((the item at cursor in notchOf) < 0):
+                replace item at index cursor in notchOf with notchCount
+                set growing to true
+                loop while growing:
+                    set growing to false
+                    loop otherSlot from 0 to openingCount:
+                        if ((the item at otherSlot in openings)'s sill = 0.0) and ((the item at otherSlot in notchOf) < 0):
+                            set otherDoor to the item at otherSlot in openings
+                            loop memberSlot from 0 to openingCount:
+                                if (the item at memberSlot in notchOf) = notchCount:
+                                    set memberDoor to the item at memberSlot in openings
+                                    set apart to ((otherDoor's along - (otherDoor's width * 0.5)) > ((memberDoor's along + (memberDoor's width * 0.5)) + tolerance)) or ((otherDoor's along + (otherDoor's width * 0.5)) < ((memberDoor's along - (memberDoor's width * 0.5)) - tolerance))
+                                    if (apart = false) and ((the item at otherSlot in notchOf) < 0):
+                                        replace item at index otherSlot in notchOf with notchCount
+                                        set growing to true
+                set notchCount to notchCount + 1
+        # The staircase of each notch of more than one door: refused when a
+        # step would be thinner than the tolerance.
+        set notchSteps to an empty list of the type of (an empty list of a cad vector2)
+        loop notchCursor from 0 to notchCount:
+            set members to an empty list of an integer
+            loop cursor from 0 to openingCount:
+                if (the item at cursor in notchOf) = notchCursor:
+                    append cursor to members
+            set steps to an empty list of a cad vector2
+            if (the length of members) > 1:
+                set steps to the fast door notch of members among openings within tolerance
+                if (the length of steps) = 0:
+                    free members
+                    loop stepCursor from 0 to the length of notchSteps:
+                        free (the item at stepCursor in notchSteps)
+                    free notchSteps
+                    free notchOf
+                    return a refused fast wall for fast wall openings overlap
+            append steps to notchSteps
+            free members
         set shape to an empty fast polyhedron
         set target to the address of shape
         set top to elevation + wallHeight
@@ -164,51 +287,110 @@ function the fast wall on {a pointer to a list:corners} from {a 64 bit floating-
         set alongDirection to a cad vector3 with x direction's x, y direction's y and z 0.0
         set pieceExterior to the item at 0 in bottomIndices
         set pieceInterior to the item at 3 in bottomIndices
+        set notchesMade to an empty list of an integer
         loop cursor from 0 to the length of openings:
             set opening to the item at cursor in openings
-            set left to opening's along - (opening's width * 0.5)
-            set right to opening's along + (opening's width * 0.5)
-            set low to elevation + opening's sill
-            set high to low + opening's height
-            # Corners on the exterior and interior sides: left bottom, right
-            # bottom, right top, left top.
-            set e0 to add fast position (the fast flat point (the fast side point at left past startExterior from origin toward direction) at low) to target
-            set e1 to add fast position (the fast flat point (the fast side point at right past startExterior from origin toward direction) at low) to target
-            set e2 to add fast position (the fast flat point (the fast side point at right past startExterior from origin toward direction) at high) to target
-            set e3 to add fast position (the fast flat point (the fast side point at left past startExterior from origin toward direction) at high) to target
-            set i0 to add fast position (the fast flat point (the fast side point at left past startInterior from origin toward direction) at low) to target
-            set i1 to add fast position (the fast flat point (the fast side point at right past startInterior from origin toward direction) at low) to target
-            set i2 to add fast position (the fast flat point (the fast side point at right past startInterior from origin toward direction) at high) to target
-            set i3 to add fast position (the fast flat point (the fast side point at left past startInterior from origin toward direction) at high) to target
-            if opening's sill = 0.0:
-                append e0 to exteriorOutline
-                append e3 to exteriorOutline
-                append e2 to exteriorOutline
-                append e1 to exteriorOutline
-                append i0 to interiorOutline
-                append i3 to interiorOutline
-                append i2 to interiorOutline
-                append i1 to interiorOutline
-                set piece to the fast quad pieceExterior, e0, i0 and pieceInterior
-                add fast face piece with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z -1.0) to target
-                free piece
-                set pieceExterior to e1
-                set pieceInterior to i1
+            set notchNumber to the item at cursor in notchOf
+            set notchShared to false
+            if notchNumber >= 0:
+                set notchShared to (the length of (the item at notchNumber in notchSteps)) > 0
+            if notchShared:
+                # A notch of several doors, made once, at its first door.
+                set notchMade to false
+                loop madeCursor from 0 to the length of notchesMade:
+                    if (the item at madeCursor in notchesMade) = notchNumber:
+                        set notchMade to true
+                if notchMade = false:
+                    append notchNumber to notchesMade
+                    set stairs to the item at notchNumber in notchSteps
+                    set exteriorStairs to an empty list of an integer
+                    set interiorStairs to an empty list of an integer
+                    loop stepCursor from 0 to the length of stairs:
+                        set stepPoint to the item at stepCursor in stairs
+                        set stepExterior to add fast position (the fast flat point (the fast side point at stepPoint's x past startExterior from origin toward direction) at (elevation + stepPoint's y)) to target
+                        set stepInterior to add fast position (the fast flat point (the fast side point at stepPoint's x past startInterior from origin toward direction) at (elevation + stepPoint's y)) to target
+                        append stepExterior to exteriorStairs
+                        append stepInterior to interiorStairs
+                        append stepExterior to exteriorOutline
+                        append stepInterior to interiorOutline
+                    set piece to the fast quad pieceExterior, (the item at 0 in exteriorStairs), (the item at 0 in interiorStairs) and pieceInterior
+                    add fast face piece with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z -1.0) to target
+                    free piece
+                    set pieceExterior to the last item of exteriorStairs
+                    set pieceInterior to the last item of interiorStairs
+                    # The reveals: a jamb facing along the wall where the
+                    # notch rises, against it where it falls, a head
+                    # facing down over each tread.
+                    loop stepCursor from 0 to ((the length of stairs) - 1):
+                        set fromPoint to the item at stepCursor in stairs
+                        set toPoint to the item at (stepCursor + 1) in stairs
+                        set fromExterior to the item at stepCursor in exteriorStairs
+                        set toExterior to the item at (stepCursor + 1) in exteriorStairs
+                        set fromInterior to the item at stepCursor in interiorStairs
+                        set toInterior to the item at (stepCursor + 1) in interiorStairs
+                        if toPoint's y > fromPoint's y:
+                            set revealRing to the fast quad fromExterior, toExterior, toInterior and fromInterior
+                            add fast face revealRing with holes noHoles facing alongDirection to target
+                            free revealRing
+                        else if toPoint's y < fromPoint's y:
+                            set revealRing to the fast quad toExterior, fromExterior, fromInterior and toInterior
+                            add fast face revealRing with holes noHoles facing (alongDirection scaled by -1.0) to target
+                            free revealRing
+                        else:
+                            set revealRing to the fast quad fromExterior, toExterior, toInterior and fromInterior
+                            add fast face revealRing with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z -1.0) to target
+                            free revealRing
+                    free exteriorStairs
+                    free interiorStairs
             else:
-                append (the fast quad e0, e1, e2 and e3) to exteriorHoles
-                append (the fast quad i0, i1, i2 and i3) to interiorHoles
-                set sillRing to the fast quad e0, e1, i1 and i0
-                add fast face sillRing with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z 1.0) to target
-                free sillRing
-            set headRing to the fast quad e3, e2, i2 and i3
-            add fast face headRing with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z -1.0) to target
-            free headRing
-            set leftRing to the fast quad e0, e3, i3 and i0
-            add fast face leftRing with holes noHoles facing alongDirection to target
-            free leftRing
-            set rightRing to the fast quad e1, e2, i2 and i1
-            add fast face rightRing with holes noHoles facing (alongDirection scaled by -1.0) to target
-            free rightRing
+                set left to opening's along - (opening's width * 0.5)
+                set right to opening's along + (opening's width * 0.5)
+                set low to elevation + opening's sill
+                set high to low + opening's height
+                # Corners on the exterior and interior sides: left bottom, right
+                # bottom, right top, left top.
+                set e0 to add fast position (the fast flat point (the fast side point at left past startExterior from origin toward direction) at low) to target
+                set e1 to add fast position (the fast flat point (the fast side point at right past startExterior from origin toward direction) at low) to target
+                set e2 to add fast position (the fast flat point (the fast side point at right past startExterior from origin toward direction) at high) to target
+                set e3 to add fast position (the fast flat point (the fast side point at left past startExterior from origin toward direction) at high) to target
+                set i0 to add fast position (the fast flat point (the fast side point at left past startInterior from origin toward direction) at low) to target
+                set i1 to add fast position (the fast flat point (the fast side point at right past startInterior from origin toward direction) at low) to target
+                set i2 to add fast position (the fast flat point (the fast side point at right past startInterior from origin toward direction) at high) to target
+                set i3 to add fast position (the fast flat point (the fast side point at left past startInterior from origin toward direction) at high) to target
+                if opening's sill = 0.0:
+                    append e0 to exteriorOutline
+                    append e3 to exteriorOutline
+                    append e2 to exteriorOutline
+                    append e1 to exteriorOutline
+                    append i0 to interiorOutline
+                    append i3 to interiorOutline
+                    append i2 to interiorOutline
+                    append i1 to interiorOutline
+                    set piece to the fast quad pieceExterior, e0, i0 and pieceInterior
+                    add fast face piece with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z -1.0) to target
+                    free piece
+                    set pieceExterior to e1
+                    set pieceInterior to i1
+                else:
+                    append (the fast quad e0, e1, e2 and e3) to exteriorHoles
+                    append (the fast quad i0, i1, i2 and i3) to interiorHoles
+                    set sillRing to the fast quad e0, e1, i1 and i0
+                    add fast face sillRing with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z 1.0) to target
+                    free sillRing
+                set headRing to the fast quad e3, e2, i2 and i3
+                add fast face headRing with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z -1.0) to target
+                free headRing
+                set leftRing to the fast quad e0, e3, i3 and i0
+                add fast face leftRing with holes noHoles facing alongDirection to target
+                free leftRing
+                set rightRing to the fast quad e1, e2, i2 and i1
+                add fast face rightRing with holes noHoles facing (alongDirection scaled by -1.0) to target
+                free rightRing
+        free notchesMade
+        loop stepCursor from 0 to the length of notchSteps:
+            free (the item at stepCursor in notchSteps)
+        free notchSteps
+        free notchOf
         set lastPiece to the fast quad pieceExterior, (the item at 1 in bottomIndices), (the item at 2 in bottomIndices) and pieceInterior
         add fast face lastPiece with holes noHoles facing (a cad vector3 with x 0.0, y 0.0 and z -1.0) to target
         free lastPiece

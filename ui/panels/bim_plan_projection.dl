@@ -21,6 +21,7 @@
 # storey's walls are drawn, and elements of other storeys when they reach
 # into the depth looked through.
 import ui/panels/bim_plan_elements.dl
+import units/plandraw/below/bim/bim_profile.dl
 import ui/panels/bim_plan_strokes.dl
 import units/plandraw/below/views/drawings/bim_projection.dl
 import units/plandraw/below/viewer/bim_scene.dl
@@ -78,10 +79,27 @@ class:
         exact as a boolean
         partials as an integer
         redrawn as an integer
+        # The model's journal followed and how much of it was seen, with
+        # the revision then (`the bim plan edits of`), and the revision and
+        # evaluation generation of the last edit the edges draw from, part
+        # of the key: an edit of rooms or annotations alone leaves it.
+        journal as the type of (a cad topology list of a 64 bit integer)
+        seen as an integer
+        revision as a 64 bit integer
+        stamp as a string
+        # The scene's meshes the last build sorted, with the lowest and
+        # highest height of their corners: a mesh of the same corners (the
+        # same list, held here) is not measured again.
+        spanShapes as the type of (a cad topology list of a fast mesh record)
+        spanHeights as the type of (a cad topology list of a cad vector2)
+        # Whether each took part and was drawn (`spanTakes`: 0 no part, 1
+        # part, 2 drawn), and the plan's context then (`spanContext`).
+        spanTakes as the type of (a cad topology list of an integer)
+        spanContext as a string
 
 function an empty bim plan projection:
     execute:
-        return @intrinsic("construct", a bim plan projection record, (the string form of "unprojected"), a cad topology list of a bim projected edge record, a cad topology list of a bim projected edge record, 0, a cad topology list of a bim plan element mesh record, 0, an empty bim kept projection, an empty bim kept projection, false, 0, 0)
+        return @intrinsic("construct", a bim plan projection record, (the string form of "unprojected"), a cad topology list of a bim projected edge record, a cad topology list of a bim projected edge record, 0, a cad topology list of a bim plan element mesh record, 0, an empty bim kept projection, an empty bim kept projection, false, 0, 0, a cad topology list of a 64 bit integer, 0, (0 - 1) as a 64 bit integer, the string form of "", a cad topology list of a fast mesh record, a cad topology list of a cad vector2, a cad topology list of an integer, the string form of "")
 
 # How far short of the floor (below) or of the next level (above) the
 # depth looked through stops, in metres: what lies on the floor itself is
@@ -263,9 +281,9 @@ function the bim plan depth of {bim editor record:planEditor}:
 
 # The key of what the plan of `planEditor` sees among the scene's meshes
 # `sceneMeshes` (`bim plan projection record`).
-local function the bim plan projection key of {bim editor record:planEditor} among {a pointer to a list:sceneMeshes}:
+local function the bim plan projection context of {bim editor record:planEditor}:
     execute:
-        set keyText to ((the string form of planEditor's documentValue's revision) + (the string form of " ")) + (the string form of planEditor's evaluation's generation)
+        set keyText to the string form of ""
         set keyText to ((keyText + (the string form of " level ")) + (the string form of planEditor's levelId)) + ((the string form of " view ") + (the string form of planEditor's planViewId))
         set keyText to ((keyText + (the string form of " cut ")) + (the bim exact text of (the bim plan cut height of planEditor))) + ((the string form of " depth ") + (the bim exact text of (the bim plan depth of planEditor)))
         set keyText to (keyText + (the string form of " rules ")) + (the bim rule text of planEditor's planRules)
@@ -273,6 +291,11 @@ local function the bim plan projection key of {bim editor record:planEditor} amo
         if bim editor sketches a crop planEditor:
             set keyText to keyText + (the string form of " crop sketched")
         set keyText to (keyText + (the string form of " hidden ")) + (the bim hidden key in view planEditor's planViewId among (planEditor's hiddenElements's values))
+        return keyText
+
+local function the bim plan projection key of {bim editor record:planEditor} among {a pointer to a list:sceneMeshes} stamped {a string:editStamp} in {a string:contextText}:
+    execute:
+        set keyText to editStamp + contextText
         # The scene's meshes carry no build serial of their own (it is 0),
         # so a fingerprint stands for them: each mesh's element, corner
         # count and first and last corner, weighted by its place. A mesh
@@ -290,6 +313,27 @@ local function the bim plan projection key of {bim editor record:planEditor} amo
                 set fingerprint to fingerprint + (placeWeight * cornerSum)
         return (keyText + (the string form of " meshes ")) + ((the string form of (the length of sceneMeshes)) + ((the string form of " ") + (the bim exact text of fingerprint)))
 
+local function bim plan id {a 64 bit integer:wanted} is among {a pointer to a list:ids}:
+    execute:
+        loop cursor from 0 to the length of ids:
+            if (the item at cursor in ids) = wanted:
+                return true
+        return false
+
+# Whether the projected edges `newer` are `older` again, in order.
+local function bim projected edges {a pointer to a list:newer} repeat {a pointer to a list:older}:
+    execute:
+        if (the length of newer) != (the length of older):
+            return false
+        loop cursor from 0 to the length of newer:
+            set one to the item at cursor in newer
+            set two to the item at cursor in older
+            if ((one's elementId != two's elementId) or (one's depth != two's depth)) or (one's outline != two's outline):
+                return false
+            if ((one's start's x != two's start's x) or (one's start's y != two's start's y)) or ((one's finish's x != two's finish's x) or (one's finish's y != two's finish's y)):
+                return false
+        return true
+
 # Brings `projection` up to the plan of `planEditor` cut as `cutView`,
 # among the scene's meshes `sceneMeshes` (the 3D view's): worked out again
 # only when its key changes. Once edges are kept, a change updates them
@@ -305,10 +349,38 @@ local function the bim plan projection key of {bim editor record:planEditor} amo
 # which starts empty, is always worked out whole.
 function refresh bim plan projection in {a pointer to a bim plan projection record:projectionHolder} of {bim editor record:planEditor} among {a pointer to a list:sceneMeshes} cut as {bim view record:cutView}:
     execute:
-        set wantedKey to the bim plan projection key of planEditor among sceneMeshes
+        set stageClock to the bim profile clock
+        # The edits since the edges were last brought up to date: those of
+        # rooms and annotations alone, which no edge is drawn from, keep
+        # the stamp of the edit before them.
+        set modelNow to planEditor's documentValue's current
+        set editsSince to the bim plan edits of modelNow following projectionHolder's journal since projectionHolder's seen from revision projectionHolder's revision to planEditor's documentValue's revision
+        # The ids edited since, when the journal continues.
+        set editedNow to an empty list of a 64 bit integer
+        set seenBefore to projectionHolder's seen
+        if (bim plan mask editsSince holds (bim plan other edit)) = false:
+            loop changeCursor from seenBefore to the length of (modelNow's journal's values):
+                append (the item at changeCursor in (modelNow's journal's values)) to editedNow
+        set projectionHolder's journal to modelNow's journal
+        set projectionHolder's seen to the length of (modelNow's journal's values)
+        set projectionHolder's revision to planEditor's documentValue's revision
+        if (bim plan edits editsSince lie within ((bim plan annotation edits) + (bim plan room edit))) = false:
+            set projectionHolder's stamp to ((the string form of planEditor's documentValue's revision) + (the string form of " ")) + (the string form of planEditor's evaluation's generation)
+        set wantedContext to the bim plan projection context of planEditor
+        set wantedKey to the bim plan projection key of planEditor among sceneMeshes stamped (projectionHolder's stamp) in wantedContext
+        note bim profile stage (the string form of "proj_key") since stageClock
+        set stageClock to the bim profile clock
         set continuousEdit to bim editor planEditor edits continuously
         if wantedKey = projectionHolder's key:
+            # OBS_CHECK_INCREMENTAL=1: edges kept across an edit of rooms or
+            # annotations against those worked out again.
+            if ((bim incremental checking is on) and (editsSince != 0)) and projectionHolder's exact:
+                set freshProjection to an empty bim plan projection
+                refresh bim plan projection in (the address of freshProjection) of planEditor among sceneMeshes cut as cutView
+                if ((bim projected edges (freshProjection's below's values) repeat (projectionHolder's below's values)) = false) or ((bim projected edges (freshProjection's above's values) repeat (projectionHolder's above's values)) = false):
+                    note bim incremental mismatch (the string form of "plan projection")
             if continuousEdit or projectionHolder's exact:
+                free editedNow
                 return nothing
         set projectionHolder's key to wantedKey
         # A change made at once (an element added, a property set) updates
@@ -373,6 +445,8 @@ function refresh bim plan projection in {a pointer to a bim plan projection reco
                     set drawsEdges to bim plan outlines geometry's id drawn ((bim plan editor planEditor symbolises element geometry's id) = false) keeping joints jointsDrawn in modelValue
                     sort bim plan mesh elementMesh's shape of geometry's id spanning elementMesh's heights drawn drawsEdges between (cutLevel - downDepth), cutLevel and (cutLevel + upDepth) into (belowMeshes's values) and (aboveMeshes's values)
         set projectionHolder's meshes to freshMeshes
+        note bim profile stage (the string form of "proj_elements") since stageClock
+        set stageClock to the bim profile clock
         # The scene's meshes, less those that hold lines (reinforcement,
         # masonry joints).
         # Bolts and anchors are left out at 1:50 and smaller (under a
@@ -394,42 +468,94 @@ function refresh bim plan projection in {a pointer to a bim plan projection reco
                 set cropLowY to (the minimum of planViewValue's cropLow's y and planViewValue's cropHigh's y) - 0.5
                 set cropHighX to (the maximum of planViewValue's cropLow's x and planViewValue's cropHigh's x) + 0.5
                 set cropHighY to (the maximum of planViewValue's cropLow's y and planViewValue's cropHigh's y) + 0.5
+        # What was worked out of each scene mesh the last time (whether it
+        # takes part, whether its edges are drawn, its lowest and highest
+        # corner) is taken again for a mesh of the same corners (the same
+        # list, held here), unless its element was edited since or an edit
+        # of another kind (a type, a level, a view) or another context
+        # (storey, view, rules) may change it. The meshes keep their order,
+        # so the search looks a few places ahead of the last one found.
+        set keptShapes to projectionHolder's spanShapes's values
+        set keptHeights to projectionHolder's spanHeights's values
+        set keptTakes to projectionHolder's spanTakes's values
+        set freshShapes to a cad topology list of a fast mesh record
+        set freshHeights to a cad topology list of a cad vector2
+        set freshTakes to a cad topology list of an integer
+        set decisionsKept to (wantedContext = projectionHolder's spanContext) and ((bim plan mask editsSince holds (bim plan other edit)) = false)
+        set spanCursor to 0
         loop meshCursor from 0 to the length of sceneMeshes:
             set entry to the item at meshCursor in sceneMeshes
             if (bim scene mesh entry draws lines) = false:
-                set takesPart to bim plan editor planEditor projects element entry's elementId in category entry's category
-                if (takesPart and coarseScale) and (entry's part >= 16):
-                    if (the bim connection index of entry's elementId in modelValue)'s valid:
-                        set takesPart to false
-                if takesPart and cropLimits:
-                    set meshLowX to 1e300
-                    set meshLowY to 1e300
-                    set meshHighX to -1e300
-                    set meshHighY to -1e300
-                    loop cornerCursor from 0 to the length of (entry's shape's positions's values):
-                        set meshCorner to the item at cornerCursor in (entry's shape's positions's values)
-                        set meshLowX to the minimum of meshLowX and meshCorner's x
-                        set meshLowY to the minimum of meshLowY and meshCorner's y
-                        set meshHighX to the maximum of meshHighX and meshCorner's x
-                        set meshHighY to the maximum of meshHighY and meshCorner's y
-                    if ((meshLowX > cropHighX) or (meshHighX < cropLowX)) or ((meshLowY > cropHighY) or (meshHighY < cropLowY)):
-                        set takesPart to false
-                # An instance of a component that is its meshes alone (an
-                # imported terminal or appliance, of thousands of triangles)
-                # takes no part, as an imported element takes none: on its
-                # own storey its plan lines draw it, and hiding what lies
-                # under each, or looking through to those of another storey,
-                # would cost the plan its frame.
-                if takesPart and (entry's part = bim placement part):
-                    set placementFound to the bim instance index of entry's elementId in modelValue
-                    if placementFound's valid:
-                        set definitionFound to the bim component index of (the item at placementFound's position in (modelValue's instances's values))'s componentId in modelValue
-                        if definitionFound's valid:
-                            if bim component (the item at definitionFound's position in (modelValue's components's values)) is its meshes alone:
-                                set takesPart to false
-                if takesPart:
-                    set drawsEdges to bim plan outlines entry's elementId drawn ((bim plan editor planEditor symbolises element entry's elementId) = false) keeping joints jointsDrawn in modelValue
-                    sort bim plan mesh entry's shape of entry's elementId spanning (the bim height span of entry's shape) drawn drawsEdges between (cutLevel - downDepth), cutLevel and (cutLevel + upDepth) into (belowMeshes's values) and (aboveMeshes's values)
+                set spanFound to -1
+                set probe to spanCursor
+                loop while (spanFound < 0) and ((probe < (the length of keptShapes)) and (probe < (spanCursor + 8))):
+                    if (the item at probe in keptShapes)'s positions's references = entry's shape's positions's references:
+                        set spanFound to probe
+                    set probe to probe + 1
+                if spanFound >= 0:
+                    set spanCursor to spanFound + 1
+                # 0: takes no part; 1: takes part, edges not drawn; 2:
+                # takes part, edges drawn.
+                set takeCode to -1
+                if (spanFound >= 0) and decisionsKept:
+                    if (bim plan id entry's elementId is among editedNow) = false:
+                        set takeCode to the item at spanFound in keptTakes
+                if takeCode < 0:
+                    set takesPart to bim plan editor planEditor projects element entry's elementId in category entry's category
+                    if (takesPart and coarseScale) and (entry's part >= 16):
+                        if (the bim connection index of entry's elementId in modelValue)'s valid:
+                            set takesPart to false
+                    if takesPart and cropLimits:
+                        set meshLowX to 1e300
+                        set meshLowY to 1e300
+                        set meshHighX to -1e300
+                        set meshHighY to -1e300
+                        loop cornerCursor from 0 to the length of (entry's shape's positions's values):
+                            set meshCorner to the item at cornerCursor in (entry's shape's positions's values)
+                            set meshLowX to the minimum of meshLowX and meshCorner's x
+                            set meshLowY to the minimum of meshLowY and meshCorner's y
+                            set meshHighX to the maximum of meshHighX and meshCorner's x
+                            set meshHighY to the maximum of meshHighY and meshCorner's y
+                        if ((meshLowX > cropHighX) or (meshHighX < cropLowX)) or ((meshLowY > cropHighY) or (meshHighY < cropLowY)):
+                            set takesPart to false
+                    # An instance of a component that is its meshes alone (an
+                    # imported terminal or appliance, of thousands of triangles)
+                    # takes no part, as an imported element takes none: on its
+                    # own storey its plan lines draw it, and hiding what lies
+                    # under each, or looking through to those of another storey,
+                    # would cost the plan its frame.
+                    if takesPart and (entry's part = bim placement part):
+                        set placementFound to the bim instance index of entry's elementId in modelValue
+                        if placementFound's valid:
+                            set definitionFound to the bim component index of (the item at placementFound's position in (modelValue's instances's values))'s componentId in modelValue
+                            if definitionFound's valid:
+                                if bim component (the item at definitionFound's position in (modelValue's components's values)) is its meshes alone:
+                                    set takesPart to false
+                    set takeCode to 0
+                    if takesPart:
+                        set takeCode to 1
+                        if bim plan outlines entry's elementId drawn ((bim plan editor planEditor symbolises element entry's elementId) = false) keeping joints jointsDrawn in modelValue:
+                            set takeCode to 2
+                set meshHeights to a cad vector2 with x 0.0 and y 0.0
+                if takeCode > 0:
+                    # (`and` does not short-circuit: the place is checked first.)
+                    set heightsKept to false
+                    if spanFound >= 0:
+                        set heightsKept to (the item at spanFound in keptTakes) > 0
+                    if heightsKept:
+                        set meshHeights to the item at spanFound in keptHeights
+                    else:
+                        set meshHeights to the bim height span of entry's shape
+                    sort bim plan mesh entry's shape of entry's elementId spanning meshHeights drawn (takeCode = 2) between (cutLevel - downDepth), cutLevel and (cutLevel + upDepth) into (belowMeshes's values) and (aboveMeshes's values)
+                append entry's shape to (freshShapes's values)
+                append meshHeights to (freshHeights's values)
+                append takeCode to (freshTakes's values)
+        set projectionHolder's spanShapes to freshShapes
+        set projectionHolder's spanHeights to freshHeights
+        set projectionHolder's spanTakes to freshTakes
+        set projectionHolder's spanContext to wantedContext
+        free editedNow
+        note bim profile stage (the string form of "proj_scene") since stageClock
         # A column's corbels (`bim_corbels.dl`): the plan draws the column
         # by its cut symbol, which leaves out what of its body lies above or
         # below the cut, so its corbels are seen as a body of their own,
@@ -450,7 +576,11 @@ function refresh bim plan projection in {a pointer to a bim plan projection reco
                     append bim corbels of hostColumn typed (the bim type of linear hostColumn in modelValue) in modelValue to (the address of corbelShapes)
                     if (the length of (corbelShapes's triangles's values)) > 0:
                         sort bim plan mesh corbelShapes of corbelValue's hostId spanning (the bim height span of corbelShapes) drawn true between (cutLevel - downDepth), cutLevel and (cutLevel + upDepth) into (belowMeshes's values) and (aboveMeshes's values)
+        note bim profile stage (the string form of "proj_meshes") since stageClock
+        set stageClock to the bim profile clock
         set hidingView to the bim plan hiding view of planEditor cut as cutView
+        note bim profile stage (the string form of "proj_hiding") since stageClock
+        set stageClock to the bim profile clock
         # Below: the plan's own plane, looking down; drawing coordinates
         # are plan coordinates.
         set projectionHolder's redrawn to 0
@@ -465,6 +595,8 @@ function refresh bim plan projection in {a pointer to a bim plan projection reco
         else:
             set projectionHolder's keptBelow to an empty bim kept projection
             set projectionHolder's below to a cad topology list of a bim projected edge record
+        note bim profile stage (the string form of "proj_below") since stageClock
+        set stageClock to the bim profile clock
         # Above: the same plane looking up, its y axis turned over so that
         # it looks the other way; the edges are turned back after. Without
         # a level above or a storey height, everything above the cut.
@@ -488,6 +620,15 @@ function refresh bim plan projection in {a pointer to a bim plan projection reco
                 append (@intrinsic("construct", a bim projected edge record, upEdge's elementId, turnedStart, turnedFinish, upEdge's depth, false)) to (projectionHolder's above's values)
         else:
             set projectionHolder's keptAbove to an empty bim kept projection
+        note bim profile stage (the string form of "proj_above") since stageClock
+        # OBS_CHECK_INCREMENTAL=1: the edges brought up to date by an
+        # update (kept boxes, heights and edges) against those worked out
+        # whole.
+        if ((bim incremental checking is on) and updatesKept) and (continuousEdit = false):
+            set wholeProjection to an empty bim plan projection
+            refresh bim plan projection in (the address of wholeProjection) of planEditor among sceneMeshes cut as cutView
+            if ((bim projected edges (wholeProjection's below's values) repeat (projectionHolder's below's values)) = false) or ((bim projected edges (wholeProjection's above's values) repeat (projectionHolder's above's values)) = false):
+                note bim incremental mismatch (the string form of "plan projection update")
 
 # How dashed edges are chained (`append bim plan edges`): the room an end
 # of an edge takes in the key that sorts the ends by where they lie (2 to
