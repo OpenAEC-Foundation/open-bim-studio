@@ -190,7 +190,7 @@ Invoke-RestMethod http://127.0.0.1:8765/tools/screenshot -Method Post -ContentTy
 - `POST /api`: `{"verb":"state","arguments":[]}` forwards a native command
   and returns its JSON response. Supported verbs: `ping`, `state`,
   `elements`, `buttons`, `button`, `key`, `pointer`, `click`, `press`,
-  `release`, `select`, `properties`, `property`, `wall`, `slab`, `system`,
+  `release`, `drag`, `select`, `properties`, `property`, `wall`, `slab`, `system`,
   `systemtypes`, `grid`, `gridrepeat`, `cursor`, `types`, `typeadd`,
   `typeduplicate`, `typeset`, `typeapply`, `typedelete`, `options`, `undo`,
   `redo`, `fit`, `tab`, `run`.
@@ -303,3 +303,10 @@ first; refusal preserves geometry, selection, input and undo/redo state.
 Read operations, `tool_options`, cursor placement and native
 `key`/`pointer`/`click`/`press`/`release` gesture controls remain available;
 `key` with Escape (256) cancels the original provisional transaction.
+
+The pointer verbs (`pointer X Y`, `click X Y`, `press`, `release` and
+`drag X1 Y1 X2 Y2 [STEPS]`, which presses, moves in STEPS steps and releases
+in one request) hit-test and hover at their own plan coordinates: until the
+real pointer moves, or a real button goes down, the window leaves the
+editor's pointer where the last of them put it, wherever the real pointer
+rests over the plan.

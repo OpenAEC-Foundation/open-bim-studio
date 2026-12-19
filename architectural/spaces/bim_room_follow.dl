@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: MPL-2.0
+# Saved rooms follow their walls, as rooms do in Revit. A room object
+# (`bim space object record`) keeps a placement point, where it was placed,
+# and its outline is the region the walls enclose round that point (`the bim
+# spaces of`), found again after every change of them (`keep bim rooms on
+# level … within their walls`): the room keeps its identity, name, number,
+# height and properties, and no second label for the region appears beside
+# it. A room whose point lies in no region, or in one only parapets enclose
+# or that runs into its neighbour through a gap, is "Not enclosed"; of two
+# rooms whose points lie in one region the one made first keeps it and the
+# other is a "Redundant room". Either keeps the outline it had and is drawn
+# with its state at its point.
+#
+# A room follows once it has a placement point: a room made from a region
+# gets the spot clicked; a room without one (read from a file) gets a point
+# inside its outline the first time an edit changes the region its outline
+# was. A room whose outline is no region of the walls (an imported space
+# drawn otherwise) keeps it.
+import architectural/spaces/bim_spaces.dl
+import units/scene/below/architectural/spaces/records.dl
+
+# A room object's placement point, in micrometres.
+function bim space placement x setting:
+    replacement:
+        2740002
+function bim space placement y setting:
+    replacement:
+        2740003
+
+# The states of a room object (`fill bim room regions on level`).
+function bim room placed state:
+    replacement:
+        0
+function bim room not enclosed state:
+    replacement:
+        1
+function bim room redundant state:
+    replacement:
+        2
+
+# What the properties and the plan's label call room state `stateCode`.
+function the bim name of room state {integer:stateCode}:
+    execute:
+        if stateCode = bim room not enclosed state:
+            return the string form of "Not enclosed"
+        if stateCode = bim room redundant state:
+            return the string form of "Redundant room"
+        return the string form of "Placed"
+
+# Whether room object `roomValue` keeps a placement point of its own.
+function bim space object {bim space object record:roomValue} has a placement in {bim model record:modelValue}:
+    execute:
+        return (the bim setting (bim space placement x setting) of roomValue's id in modelValue)'s found
+
+# The middle of room outline `outlineRing`: its centre of area when that lies
+# inside it (a rectangle's centre, as far from each wall as can be, so that
+# a wall moved a little keeps the room round its point), else a point
+# inside it (an L-shaped room's centre may lie outside).
+local function the bim middle of room outline {a pointer to a list:outlineRing}:
+    execute:
+        set cornerCount to the length of outlineRing
+        if cornerCount < 3:
+            return a cad vector2 with x 0.0 and y 0.0
+        set doubledArea to 0.0
+        set sumX to 0.0
+        set sumY to 0.0
+        loop cornerCursor from 0 to cornerCount:
+            set here to the item at cornerCursor in outlineRing
+            set following to the item at (the remainder of (cornerCursor + 1) divided by cornerCount) in outlineRing
+            set cross to (here's x * following's y) - (following's x * here's y)
+            set doubledArea to doubledArea + cross
+            set sumX to sumX + ((here's x + following's x) * cross)
+            set sumY to sumY + ((here's y + following's y) * cross)
+        if (the absolute value of doubledArea) > 1e-12:
+            set centre to a cad vector2 with x (sumX / (3.0 * doubledArea)) and y (sumY / (3.0 * doubledArea))
+            if bim ring outlineRing encloses centre:
+                return centre
+        return a bim point inside outlineRing
+
+# Room object `roomValue`'s placement point: the point it keeps, else the
+# middle of its outline (`the bim middle of room outline`).
+function the bim placement of space object {bim space object record:roomValue} in {bim model record:modelValue}:
+    execute:
+        set readX to the bim setting (bim space placement x setting) of roomValue's id in modelValue
+        set readY to the bim setting (bim space placement y setting) of roomValue's id in modelValue
+        if readX's found and readY's found:
+            return a cad vector2 with x ((readX's value as a 64 bit floating-point number) * 0.000001) and y ((readY's value as a 64 bit floating-point number) * 0.000001)
+        return the bim middle of room outline (roomValue's outline's values)
+
+# Room object `spaceId` placed at `spot`, as one edit's part.
+function keep bim space object {a 64 bit integer:spaceId} placed at {cad vector2:spot} in {a pointer to a bim model record:target}:
+    execute:
+        set bim setting (bim space placement x setting) of spaceId to ((the rounded value of (spot's x * 1000000.0)) as a 64 bit integer) keeping true in target
+        set bim setting (bim space placement y setting) of spaceId to ((the rounded value of (spot's y * 1000000.0)) as a 64 bit integer) keeping true in target
+
+# The place among `regionList` (`bim space record`s) of the region room
+# object `roomValue` stands in: the smallest on its storey whose outline
+# encloses its placement point (a room standing as an island in another
+# lies inside that one's outer ring too); -1 when none does.
+function the bim region of space object {bim space object record:roomValue} among {a pointer to a list:regionList} in {bim model record:modelValue}:
+    execute:
+        set spot to the bim placement of space object roomValue in modelValue
+        set chosenPlace to -1
+        set chosenArea to 0.0
+        loop regionCursor from 0 to the length of regionList:
+            set regionValue to the item at regionCursor in regionList
+            if regionValue's levelId = roomValue's levelId:
+                if bim ring (regionValue's outline's values) encloses spot:
+                    set ringArea to the absolute value of (the cad signed area of (regionValue's outline's values))
+                    if (chosenPlace < 0) or (ringArea < chosenArea):
+                        set chosenPlace to regionCursor
+                        set chosenArea to ringArea
+        return chosenPlace
+
+# For each room object of `modelValue`, in the model's order, the place of
+# its region among `regionList`, the regions of storey `levelId` (`the bim
+# region of space object`), into `places`, and its state into `states`. A
+# room with a placement point is not enclosed when it stands in no region,
+# in one only parapets enclose (`bim region … is enclosed in`) or in one
+# whose outline touches itself (it runs into a neighbour through a gap), and
+# redundant when a room before it stands in the same region; a room without
+# one is placed. A room on another storey gets -1 and the placed state.
+function fill bim room regions on level {a 64 bit integer:levelId} among {a pointer to a list:regionList} in {bim model record:modelValue} into {a pointer to a list:places} and {a pointer to a list:states}:
+    execute:
+        loop roomCursor from 0 to the length of (modelValue's spaceObjects's values):
+            set roomValue to the item at roomCursor in (modelValue's spaceObjects's values)
+            set placeFound to -1
+            set stateFound to bim room placed state
+            if roomValue's levelId = levelId:
+                set placeFound to the bim region of space object roomValue among regionList in modelValue
+                # A room that follows no walls (a space standing alone, or
+                # one read from a file that has not followed yet) is placed
+                # where its outline says.
+                set following to bim space object roomValue has a placement in modelValue
+                if following = false:
+                    set stateFound to bim room placed state
+                else if placeFound < 0:
+                    set stateFound to bim room not enclosed state
+                else:
+                    set regionValue to the item at placeFound in regionList
+                    if ((bim region regionValue is enclosed in modelValue) = false) or ((bim outline (regionValue's outline's values) is simple) = false):
+                        set stateFound to bim room not enclosed state
+                    else:
+                        loop earlierCursor from 0 to roomCursor:
+                            if ((the item at earlierCursor in places) = placeFound) and ((the item at earlierCursor in states) = bim room placed state):
+                                set stateFound to bim room redundant state
+            append placeFound to places
+            append stateFound to states
+
+# The state of room object `spaceId` among the regions `regionList` of its
+# storey (`fill bim room regions on level`); placed when it is no room.
+function the bim state of room {a 64 bit integer:spaceId} among {a pointer to a list:regionList} in {bim model record:modelValue}:
+    execute:
+        set roomFound to the bim space object index of spaceId in modelValue
+        if roomFound's valid = false:
+            return bim room placed state
+        set roomLevel to (the item at roomFound's position in (modelValue's spaceObjects's values))'s levelId
+        set roomPlaces to an empty list of an integer
+        set roomStates to an empty list of an integer
+        fill bim room regions on level roomLevel among regionList in modelValue into roomPlaces and roomStates
+        set stateFound to the item at roomFound's position in roomStates
+        free roomPlaces
+        free roomStates
+        return stateFound
+
+# Whether `ring` is the outline of one of `regionList`'s regions on storey
+# `levelId`.
+local function bim outline {a pointer to a list:ring} is a region on level {a 64 bit integer:levelId} among {a pointer to a list:regionList}:
+    execute:
+        loop regionCursor from 0 to the length of regionList:
+            set regionValue to the item at regionCursor in regionList
+            if regionValue's levelId = levelId:
+                if bim space contours ring and (regionValue's outline's values) match within 0.000001:
+                    return true
+        return false
+
+# The room objects of storey `levelId` follow the walls round them: each
+# placed room (`fill bim room regions on level`) whose outline is no longer
+# its region's among `regionList`, the regions found now, takes that
+# region's outline, and its floor area and volume kept with it settle to it
+# (the walls standing free in it off, the volume under a roof over it, by
+# `index`), as a room made from the region gets them. A room without a
+# placement point follows when its outline was one of `formerList`, the
+# regions found before the edit, and keeps a point inside that outline from
+# then on. Not enclosed and redundant rooms keep their outlines. Part of the
+# edit that changed the walls; how many rooms changed.
+function keep bim rooms on level {a 64 bit integer:levelId} among {a pointer to a list:regionList} after {a pointer to a list:formerList} within their walls using {bim join index record:index} in {a pointer to a bim model record:target}:
+    execute:
+        set roomPlaces to an empty list of an integer
+        set roomStates to an empty list of an integer
+        fill bim room regions on level levelId among regionList in (@intrinsic("dereference", target)) into roomPlaces and roomStates
+        set changedCount to 0
+        loop roomCursor from 0 to the length of roomPlaces:
+            set placeFound to the item at roomCursor in roomPlaces
+            if (placeFound >= 0) and ((the item at roomCursor in roomStates) = bim room placed state):
+                set roomValue to the item at roomCursor in (target's spaceObjects's values)
+                set regionValue to the item at placeFound in regionList
+                set alreadyThere to bim space contours (roomValue's outline's values) and (regionValue's outline's values) match within 0.000001
+                set following to bim space object roomValue has a placement in (@intrinsic("dereference", target))
+                if (alreadyThere = false) and (following = false):
+                    set following to bim outline (roomValue's outline's values) is a region on level levelId among formerList
+                if (alreadyThere = false) and following:
+                    set roomId to roomValue's id
+                    set roomHeight to roomValue's height
+                    set spot to the bim placement of space object roomValue in (@intrinsic("dereference", target))
+                    keep bim space object roomId placed at spot in target
+                    set copied to a cad topology list of a cad vector2
+                    loop cornerCursor from 0 to the length of (regionValue's outline's values):
+                        append (the item at cornerCursor in (regionValue's outline's values)) to (copied's values)
+                    replace item at index roomCursor in (target's spaceObjects's values) with (@intrinsic("construct", a bim space object record, roomId, roomValue's levelId, roomValue's name, roomValue's number, copied, roomHeight))
+                    set outlineArea to the absolute value of (the cad signed area of (copied's values))
+                    set netArea to the minimum of outlineArea and regionValue's area
+                    set bim setting (bim space floor area setting) of roomId to ((the rounded value of (netArea * 1000000.0)) as a 64 bit integer) keeping ((outlineArea - netArea) > 0.000001) in target
+                    set roofShare to the bim roof share of room (copied's values) on level levelId high roomHeight in (@intrinsic("dereference", target)) using index
+                    set bim setting (bim space volume setting) of roomId to ((the rounded value of (((netArea * roomHeight) * roofShare) * 1000000.0)) as a 64 bit integer) keeping (roofShare < 0.9999) in target
+                    note bim change of roomId in target
+                    set changedCount to changedCount + 1
+        free roomPlaces
+        free roomStates
+        return changedCount

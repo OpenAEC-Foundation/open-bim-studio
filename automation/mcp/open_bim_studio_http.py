@@ -13,7 +13,7 @@ from pathlib import Path
 import open_bim_studio_mcp as mcp
 
 
-VERBS = {"ping", "state", "elements", "buttons", "button", "ribbon", "key", "pointer", "click", "press", "release",
+VERBS = {"ping", "state", "elements", "buttons", "button", "ribbon", "key", "pointer", "click", "press", "release", "drag",
          "select", "properties", "property", "wall", "slab", "system", "systemtypes", "undo", "redo", "fit", "tab",
          "grid", "gridrepeat", "cursor", "types", "typeadd", "typeduplicate", "typeset", "typeapply", "typedelete", "options", "run", "zoom", "orbit", "linear", "profile", "lineartype",
          "tag", "tags", "message", "begin", "commit", "rollback"}
