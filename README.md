@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#license)
 
-### [Download for Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Other downloads](#download)
+### [Download for Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Linux x64](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) · [macOS Intel](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz)
 
 ![The example building in the 3D view: two storeys of layered walls with windows on piles, the grid, and a small plan inset](docs/images/readme/hero.png)
 
@@ -18,17 +18,13 @@
 
 Open BIM Studio is an [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) application for creating and editing building models. You model walls, floors, roofs, columns, beams, piles, reinforcement and steel connections, inspect them in 2D and 3D, and develop plans, elevations, schedules and sheets from the same model.
 
-Open BIM Studio runs on Windows x64 and Linux with a Vulkan/GLFW interface. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio runs on Windows x64, Linux x64 and Intel Macs with a Vulkan/GLFW interface. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Development preview.** `main` is the shared development baseline, not a production release. Features and file formats are still evolving. A successful compiler build does not establish that the app, the installer or every modelling workflow has been tested.
 
 ## Try it
 
-Install the [Linux preview](#download) and start it with the example building:
-
-```sh
-~/.local/bin/open-bim-studio --example
-```
+Choose your [download](#download). On Linux or an Intel Mac, use the commands below to open the example building.
 
 It opens a two-storey building on piles with grids, layered walls, windows and doors. Draw a wall from the **Home** tab, drag a grip with **Select**, switch to the **3D** tab, or open an elevation or a quantity schedule from **Views** on the left.
 
@@ -51,21 +47,41 @@ This preview is unsigned. Windows may show a SmartScreen warning. [Check the SHA
 
 To reopen, run `.\studio.ps1` or double-click `build\windows-app\open-bim-studio.exe`. Use `.\studio.ps1 build -NoStart` to build without launching.
 
-**Other platforms.** Under **Actions → Desktop previews → Run workflow**, select a branch and platform. This workflow uses DynLex `8df7b729` in a separate build directory. Sign in and open **Summary → Artifacts** for the run to download the package. The self-test checks startup. Verify graphics and interaction separately on the target machine.
+### Linux x64 · Ubuntu 24.04
+
+[Download Linux x64](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) · Requires X11 or XWayland and a Vulkan driver. Run these commands in the download folder.
+
+~~~sh
+sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
+mkdir -p Studio-2026.51.0
+tar -xzf Open-BIM-Studio-2026.51.0-linux-x64.tar.gz -C Studio-2026.51.0
+cd Studio-2026.51.0
+./bin/open-bim-studio --example
+~~~
+
+### macOS Intel · x86_64
+
+[Download macOS Intel](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) · For Intel Macs with Metal support. Run these commands in the download folder with Homebrew installed.
+
+~~~sh
+brew install glfw freetype libpng vulkan-loader molten-vk
+mkdir -p Studio-2026.51.0
+tar -xzf Open-BIM-Studio-2026.51.0-macos-intel.tar.gz -C Studio-2026.51.0
+cd Studio-2026.51.0
+./bin/open-bim-studio --example
+~~~
+
+Both archives are unsigned. Keep the extracted folder together. To reopen the app, run `./bin/open-bim-studio` from that folder.
 
 ### Official releases
 
-[All previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [Windows 2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [Linux 2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0)
+[All previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [SHA-256 Linux & macOS](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS-Linux-macOS.txt)
 
-| Platform | Installer |
+| Platform | Download |
 |----------|-----------|
-| **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
+| **Linux** (x64) | [Linux x64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) |
 | **Windows** (x64) | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) |
-| **macOS** (Intel) | [Older unsigned community preview](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) |
-
-To install or update, run `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. It replaces `~/.local/share/open-bim-studio` and its launcher; your project files are stored apart from it. Back up projects before trying a preview.
-
-The 2026.47.0 installer is not signed; it is listed in `SHA256SUMS`, and `VERIFICATION.txt` explains the check. Previews up to 0.1.1 are signed with the OpenAEC OpenPGP key. Linux needs glibc 2.38 or newer, an X11 session (or XWayland) and Vulkan support.
+| **macOS** (Intel) | [macOS Intel (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) |
 
 ## Why use it?
 
