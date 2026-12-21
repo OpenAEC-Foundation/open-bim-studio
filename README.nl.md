@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download voor Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Linux x64](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) · [macOS Intel](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz)
+### [Download 2026.51.0 · Windows / Linux / macOS](#download)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -30,14 +30,44 @@ Je ziet een gebouw van twee verdiepingen op palen, met stramien, gelaagde wanden
 
 ## Download
 
-### Windows x64 · 2026.51.0
+| Systeem | Download |
+| --- | --- |
+| Windows x64 | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) |
+| Linux x64 (Intel / AMD) | [Linux x64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) |
+| Linux ARM64 | [Linux ARM64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-arm64.tar.gz) |
+| macOS Intel | [macOS Intel (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) |
 
-1. [Download Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) en open het bestand. Voor de installatie heb je beheerdersrechten nodig.
-2. Open **Open BIM Studio** via het startmenu.
+Niet-ondertekende preview. Test met een kopie van je model.
 
-Deze preview is niet digitaal ondertekend. Windows kan een SmartScreen-waarschuwing tonen. [Controleer de SHA-256-hashes](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) en test met een kopie van je model.
+**Windows** — Voer Setup.exe uit en open Open BIM Studio via het startmenu.
 
-**Zonder installatie** · [Download de portable ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip), pak de hele map uit en open `bin\open-bim-studio.exe`. Houd de mappen bij elkaar. De [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) is ook beschikbaar.
+**Linux** — Gebruik Ubuntu 24.04 met X11 of XWayland en Vulkan. Pak het archief uit en voer deze opdrachten uit in de uitgepakte map.
+
+~~~sh
+sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
+./bin/open-bim-studio --example
+~~~
+
+**macOS Intel** — Gebruik een Intel-Mac met Metal en Homebrew. Pak het archief uit en voer deze opdrachten uit in de uitgepakte map.
+
+~~~sh
+brew install glfw freetype libpng vulkan-loader molten-vk
+./Open-BIM-Studio.command --example
+~~~
+
+<details>
+<summary>Andere Windows-downloads en SHA-256-controlesommen</summary>
+
+[Windows ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [Windows MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi)
+
+Pak de portable ZIP volledig uit en open `bin\open-bim-studio.exe`.
+
+SHA-256 · [Windows](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) · [Linux & macOS](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS-Linux-macOS.txt)
+
+</details>
+
+<details>
+<summary>Zelf bouwen op Windows</summary>
 
 **Windows uit deze broncode bouwen.** Open PowerShell 7 in de hoofdmap met Git voor Windows, Python 3.12 en WinGet beschikbaar. Sluit de app voor je opnieuw bouwt. De eerste build haalt zo nodig DynLex en de bouwtools op en kan om beheerdersrechten vragen.
 
@@ -47,41 +77,7 @@ Deze preview is niet digitaal ondertekend. Windows kan een SmartScreen-waarschuw
 
 Gebruik daarna `.\studio.ps1` om opnieuw te starten of dubbelklik op `build\windows-app\open-bim-studio.exe`. Met `.\studio.ps1 build -NoStart` maak je alleen het pakket.
 
-### Linux x64 · Ubuntu 24.04
-
-[Download Linux x64](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) · Vereist X11 of XWayland en een Vulkan-stuurprogramma. Voer deze opdrachten uit in de downloadmap.
-
-~~~sh
-sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
-mkdir -p Studio-2026.51.0
-tar -xzf Open-BIM-Studio-2026.51.0-linux-x64.tar.gz -C Studio-2026.51.0
-cd Studio-2026.51.0
-./bin/open-bim-studio --example
-~~~
-
-### macOS Intel · x86_64
-
-[Download macOS Intel](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) · Voor Intel-Macs met Metal-ondersteuning. Voer deze opdrachten uit in de downloadmap met Homebrew geïnstalleerd.
-
-~~~sh
-brew install glfw freetype libpng vulkan-loader molten-vk
-mkdir -p Studio-2026.51.0
-tar -xzf Open-BIM-Studio-2026.51.0-macos-intel.tar.gz -C Studio-2026.51.0
-cd Studio-2026.51.0
-./bin/open-bim-studio --example
-~~~
-
-Beide archieven zijn niet ondertekend. Houd de uitgepakte map bij elkaar. Start de app later vanuit die map met `./bin/open-bim-studio`.
-
-### Officiële releases
-
-[Alle previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [SHA-256 Linux & macOS](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS-Linux-macOS.txt)
-
-| Platform | Download |
-|----------|-----------|
-| **Linux** (x64) | [Linux x64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) |
-| **Windows** (x64) | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) |
-| **macOS** (Intel) | [macOS Intel (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) |
+</details>
 
 ## Waarom gebruiken?
 
