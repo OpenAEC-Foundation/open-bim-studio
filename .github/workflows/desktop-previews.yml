@@ -7,7 +7,11 @@ on:
         type: choice
         required: true
         default: Windows
-        options: [Windows, Linux, macOS, All]
+        options: [Windows, Linux, Linux-ARM64, macOS, All]
+      version:
+        description: Optional release version (YYYY.W.N), blank for a development build
+        type: string
+        required: false
       draft_release:
         description: Prepare a draft prerelease after successful builds (main only)
         type: boolean
@@ -20,13 +24,20 @@ jobs:
       fail-fast: false
       matrix:
         os: >-
-          ${{ fromJSON(inputs.platform == 'All' && '["ubuntu-24.04","macos-15-intel","windows-2025"]'
+          ${{ fromJSON(inputs.platform == 'All' && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15-intel","windows-2025"]'
           || inputs.platform == 'macOS' && '["macos-15-intel"]'
+          || inputs.platform == 'Linux-ARM64' && '["ubuntu-24.04-arm"]'
           || inputs.platform == 'Linux' && '["ubuntu-24.04"]'
           || '["windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
+    env:
+      BIM_VERSION: ${{ inputs.version }}
     steps:
+      - name: Validate release version
+        if: inputs.version != ''
+        shell: bash
+        run: '[[ "$BIM_VERSION" =~ ^[0-9]{4}[.][0-9]{1,2}[.][0-9]+$ ]]'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -153,6 +164,25 @@ jobs:
           compiler=../dynlex/build/dynlex
           if [[ "$RUNNER_OS" == Windows ]]; then compiler+=.exe; fi
           python -B tools/portable_build.py "$compiler"
+      - name: Test the Linux archive in a clean Ubuntu container
+        if: runner.os == 'Linux'
+        working-directory: studio
+        run: |
+          mkdir "$RUNNER_TEMP/Studio"
+          tar -xzf build/desktop-native-linux/Open-BIM-Studio.tar.gz -C "$RUNNER_TEMP/Studio"
+          case "$(uname -m)" in
+            aarch64) file "$RUNNER_TEMP/Studio/bin/open-bim-studio" | grep -i aarch64 ;;
+            x86_64) file "$RUNNER_TEMP/Studio/bin/open-bim-studio" | grep x86-64 ;;
+            *) exit 1 ;;
+          esac
+          docker run --rm -i -v "$RUNNER_TEMP/Studio:/opt/studio:ro" \
+            -v "$PWD/scripts/check-desktop-package.sh:/opt/check.sh:ro" ubuntu:24.04 bash -eu <<'TEST'
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6 \
+            xvfb xauth mesa-vulkan-drivers python3
+          bash /opt/check.sh /opt/studio
+          TEST
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -161,13 +191,56 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: Open-BIM-Studio-${{ matrix.os }}-${{ runner.arch }}
+          name: ${{ runner.os == 'macOS' && 'macos-raw' || format('Open-BIM-Studio-{0}-{1}', matrix.os, runner.arch) }}
           path: studio/build/desktop-*/Open-BIM-Studio.*
           if-no-files-found: error
 
-  draft:
-    if: inputs.draft_release && github.ref == 'refs/heads/main'
+  package-mac:
+    if: inputs.platform == 'macOS' || inputs.platform == 'All'
     needs: preview
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-raw
+          path: raw
+      - name: Prepare Metal shaders and launcher
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y spirv-tools
+          bash scripts/package-macos-intel.sh raw/desktop-native-darwin/Open-BIM-Studio.tar.gz Open-BIM-Studio.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Open-BIM-Studio-macos-15-intel-X64
+          path: Open-BIM-Studio.tar.gz
+          if-no-files-found: error
+
+  check-mac:
+    needs: package-mac
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Open-BIM-Studio-macos-15-intel-X64
+      - name: Test Metal rendering and export
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+        run: |
+          brew install glfw freetype libpng vulkan-loader molten-vk
+          mkdir Studio
+          tar -xzf Open-BIM-Studio.tar.gz -C Studio
+          file Studio/bin/open-bim-studio | grep x86_64
+          bash scripts/check-desktop-package.sh Studio
+
+  draft:
+    if: >-
+      ${{ !cancelled() && inputs.draft_release && github.ref == 'refs/heads/main'
+      && needs.preview.result == 'success'
+      && ((inputs.platform != 'macOS' && inputs.platform != 'All') || needs.check-mac.result == 'success') }}
+    needs: [preview, check-mac]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -176,7 +249,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: Open-BIM-Studio-*
-          merge-multiple: true
+          merge-multiple: false
           path: packages
       - name: Prepare release files and checksums
         shell: bash
@@ -185,15 +258,19 @@ jobs:
         run: |
           mkdir release
           if [[ "$PLATFORM" == Windows || "$PLATFORM" == All ]]; then
-            cp packages/desktop-native-win32/Open-BIM-Studio.zip release/Open-BIM-Studio-Windows-x64.zip
+            cp packages/Open-BIM-Studio-windows-2025-X64/desktop-native-win32/Open-BIM-Studio.zip release/Open-BIM-Studio-Windows-x64.zip
             python -c "from zipfile import ZipFile; ZipFile('release/Open-BIM-Studio-Windows-x64.zip').read('bin/open-bim-studio.exe')"
           fi
           if [[ "$PLATFORM" == Linux || "$PLATFORM" == All ]]; then
-            cp packages/desktop-native-linux/Open-BIM-Studio.tar.gz release/Open-BIM-Studio-Linux-x64.tar.gz
+            cp packages/Open-BIM-Studio-ubuntu-24.04-X64/desktop-native-linux/Open-BIM-Studio.tar.gz release/Open-BIM-Studio-Linux-x64.tar.gz
             tar -tzf release/Open-BIM-Studio-Linux-x64.tar.gz ./bin/open-bim-studio
           fi
+          if [[ "$PLATFORM" == Linux-ARM64 || "$PLATFORM" == All ]]; then
+            cp packages/Open-BIM-Studio-ubuntu-24.04-arm-ARM64/desktop-native-linux/Open-BIM-Studio.tar.gz release/Open-BIM-Studio-Linux-ARM64.tar.gz
+            tar -tzf release/Open-BIM-Studio-Linux-ARM64.tar.gz ./bin/open-bim-studio
+          fi
           if [[ "$PLATFORM" == macOS || "$PLATFORM" == All ]]; then
-            cp packages/desktop-native-darwin/Open-BIM-Studio.tar.gz release/Open-BIM-Studio-macOS-Intel.tar.gz
+            cp packages/Open-BIM-Studio-macos-15-intel-X64/Open-BIM-Studio.tar.gz release/Open-BIM-Studio-macOS-Intel.tar.gz
             tar -tzf release/Open-BIM-Studio-macOS-Intel.tar.gz ./bin/open-bim-studio
           fi
           cd release
@@ -207,4 +284,4 @@ jobs:
           gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" \
             --draft --prerelease --target "$GITHUB_SHA" \
             --title "Open BIM Studio preview (${GITHUB_SHA:0:8})" \
-            --notes "Unsigned preview. Extract the full archive and open the program in bin. Source and instructions: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+            --notes "Unsigned preview. Extract the full archive and use Open-BIM-Studio.command on macOS or the program in bin on Linux and Windows. Source and instructions: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"

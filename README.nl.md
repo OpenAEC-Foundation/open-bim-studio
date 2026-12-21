@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download voor Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Andere downloads](#download)
+### [Download 2026.51.0 · Windows / Linux / macOS](#download)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -18,30 +18,56 @@
 
 Open BIM Studio is een applicatie van de [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) om bouwmodellen te maken en te bewerken. Je modelleert wanden, vloeren, daken, kolommen, balken, palen, wapening en staalverbindingen, bekijkt ze in 2D en 3D, en maakt plattegronden, gevels, staten en bladen uit hetzelfde model.
 
-Open BIM Studio draait op Windows x64 en Linux met een Vulkan/GLFW-interface. De applicatie en de CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio draait op Windows x64, Linux x64 en Intel-Macs met een Vulkan/GLFW-interface. De applicatie en de CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Ontwikkelpreview.** `main` is de gedeelde ontwikkelbasis, geen productierelease. Functies en bestandsformaten veranderen nog. Dat de compiler een build maakt, betekent niet dat de app, de installer of elke modelleerwerkwijze getest is.
 
 ## Probeer het
 
-Installeer de [Linux-preview](#download) en start hem met het voorbeeldgebouw:
-
-```sh
-~/.local/bin/open-bim-studio --example
-```
+Kies je [download](#download). Met de opdrachten hieronder open je het voorbeeldgebouw op Linux of een Intel-Mac.
 
 Je ziet een gebouw van twee verdiepingen op palen, met stramien, gelaagde wanden, ramen en deuren. Teken een wand vanuit het tabblad **Home**, versleep een grip met **Select**, ga naar het tabblad **3D**, of open links via **Views** een gevel of een hoeveelhedenstaat.
 
 ## Download
 
-### Windows x64 · 2026.51.0
+| Systeem | Download |
+| --- | --- |
+| Windows x64 | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) |
+| Linux x64 (Intel / AMD) | [Linux x64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) |
+| Linux ARM64 | [Linux ARM64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-arm64.tar.gz) |
+| macOS Intel | [macOS Intel (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) |
 
-1. [Download Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) en open het bestand. Voor de installatie heb je beheerdersrechten nodig.
-2. Open **Open BIM Studio** via het startmenu.
+Niet-ondertekende preview. Test met een kopie van je model.
 
-Deze preview is niet digitaal ondertekend. Windows kan een SmartScreen-waarschuwing tonen. [Controleer de SHA-256-hashes](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) en test met een kopie van je model.
+**Windows** — Voer Setup.exe uit en open Open BIM Studio via het startmenu.
 
-**Zonder installatie** · [Download de portable ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip), pak de hele map uit en open `bin\open-bim-studio.exe`. Houd de mappen bij elkaar. De [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) is ook beschikbaar.
+**Linux** — Gebruik Ubuntu 24.04 met X11 of XWayland en Vulkan. Pak het archief uit en voer deze opdrachten uit in de uitgepakte map.
+
+~~~sh
+sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
+./bin/open-bim-studio --example
+~~~
+
+**macOS Intel** — Gebruik een Intel-Mac met Metal en Homebrew. Pak het archief uit en voer deze opdrachten uit in de uitgepakte map.
+
+~~~sh
+brew install glfw freetype libpng vulkan-loader molten-vk
+./Open-BIM-Studio.command --example
+~~~
+
+<details>
+<summary>Andere Windows-downloads en SHA-256-controlesommen</summary>
+
+[Windows ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [Windows MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi)
+
+Pak de portable ZIP volledig uit en open `bin\open-bim-studio.exe`.
+
+SHA-256 · [Windows](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) · [Linux & macOS](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS-Linux-macOS.txt)
+
+</details>
+
+<details>
+<summary>Zelf bouwen op Windows</summary>
 
 **Windows uit deze broncode bouwen.** Open PowerShell 7 in de hoofdmap met Git voor Windows, Python 3.12 en WinGet beschikbaar. Sluit de app voor je opnieuw bouwt. De eerste build haalt zo nodig DynLex en de bouwtools op en kan om beheerdersrechten vragen.
 
@@ -51,21 +77,7 @@ Deze preview is niet digitaal ondertekend. Windows kan een SmartScreen-waarschuw
 
 Gebruik daarna `.\studio.ps1` om opnieuw te starten of dubbelklik op `build\windows-app\open-bim-studio.exe`. Met `.\studio.ps1 build -NoStart` maak je alleen het pakket.
 
-**Andere platformen.** Kies bij **Actions → Desktop previews → Run workflow** de gewenste branch en het platform. De workflow gebruikt DynLex `8df7b729` in een aparte buildmap. Meld je aan en open **Summary → Artifacts** van de run om het pakket op te halen. Een geslaagde zelftest controleert de opstart. Test weergave en bediening apart op het doelsysteem.
-
-### Officiële releases
-
-[Alle previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [Windows 2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [Linux 2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0)
-
-| Platform | Installer |
-|----------|-----------|
-| **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
-| **Windows** (x64) | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) |
-| **macOS** (Intel) | [Oudere ongetekende communitypreview](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) |
-
-Installeren of bijwerken doe je met `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. De installer vervangt `~/.local/share/open-bim-studio` en de starter; je projectbestanden staan daar los van. Maak een back-up van je projecten voordat je een preview probeert.
-
-De installer van 2026.47.0 is niet ondertekend; hij staat in `SHA256SUMS`, en `VERIFICATION.txt` legt de controle uit. De previews tot en met 0.1.1 zijn ondertekend met de OpenPGP-sleutel van OpenAEC. Linux heeft glibc 2.38 of nieuwer nodig, een X11-sessie (of XWayland) en Vulkan.
+</details>
 
 ## Waarom gebruiken?
 
