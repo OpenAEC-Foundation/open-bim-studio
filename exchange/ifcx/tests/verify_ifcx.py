@@ -17,8 +17,9 @@ def main(path):
     document = json.load(open(path))
     header = document["header"]
     assert header["ifcxVersion"] == "ifcx_alpha", header
-    assert header["openaecSchema"] == "2026.52.0", header
-    uri = f"https://github.com/OpenAEC-Foundation/ifcx-schema/releases/download/v{header['openaecSchema']}/openaec.ifcx"
+    # The schema version stands in the imports alone.
+    assert "openaecSchema" not in header, header
+    uri = "https://github.com/OpenAEC-Foundation/ifcx-schema/releases/download/v2026.52.1/openaec.ifcx"
     assert [entry["uri"] for entry in document["imports"]].count(uri) == 1
     assert "openaec::open-bim-studio::project" in document["schemas"]
     for key in ("id", "dataVersion", "author", "timestamp"):

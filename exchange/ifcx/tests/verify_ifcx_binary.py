@@ -128,9 +128,8 @@ def main():
         sys.exit(f"{len(binary) - reader.at} bytes after the document")
     text = json.load(open(sys.argv[2]))
     for document in (decoded, text):
-        version = document.pop("header")["openaecSchema"]
-        assert version == "2026.52.0", version
-        uri = f"https://github.com/OpenAEC-Foundation/ifcx-schema/releases/download/v{version}/openaec.ifcx"
+        assert "openaecSchema" not in document.pop("header")
+        uri = "https://github.com/OpenAEC-Foundation/ifcx-schema/releases/download/v2026.52.1/openaec.ifcx"
         assert [entry["uri"] for entry in document["imports"]].count(uri) == 1
     if not same(decoded, text, "document"):
         sys.exit("the binary file differs from the JSON")
