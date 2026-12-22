@@ -526,6 +526,10 @@ local function the bim ifcx global id for kind {integer:kindCode} of {a 64 bit i
     execute:
         return ((the string form of "\"openaec::ifc4::element\": {\"globalId\": ") + (the bim json string of (the bim ifc global id for kind kindCode of elementId in modelValue))) + (the string form of "}")
 
+local function the bim ifcx numbers of {cad vector3:spot}:
+    execute:
+        return ((the bim json number of spot's x) + (the string form of ",")) + (((the bim json number of spot's y) + (the string form of ",")) + (the bim json number of spot's z))
+
 # How a door or window opens, as IFC 4.3 names it (IfcDoorTypeOperationEnum,
 # IfcWindowPanelOperationEnum), "" when the model does not say.
 #
@@ -549,6 +553,19 @@ local function the bim ifcx operation of {bim opening record:openingValue} typed
             return the string form of "SINGLE_SWING_LEFT"
         return the string form of "SINGLE_SWING_RIGHT"
 
+# A placement: its axes `alongAxis`, `throughAxis` and `upAxis`, and its origin
+# `corner`.
+local function the bim ifcx placement along {cad vector3:alongAxis} through {cad vector3:throughAxis} up {cad vector3:upAxis} at {cad vector3:corner}:
+    execute:
+        set rows to an empty list of a string
+        append ((the bim ifcx numbers of alongAxis) + (the string form of ",0")) to rows
+        append ((the bim ifcx numbers of throughAxis) + (the string form of ",0")) to rows
+        append ((the bim ifcx numbers of upAxis) + (the string form of ",0")) to rows
+        append ((the bim ifcx numbers of corner) + (the string form of ",1")) to rows
+        set rowText to rows joined with "],["
+        free rows
+        return ((the string form of "\"usd::xformop\": {\"transform\": [[") + rowText) + (the string form of "]]}")
+
 # Adds the doors and windows of wall or building system `ownerId`, and the
 # openings they fill, to the children `childPairs` of its node.
 local function add bim ifcx fillings of {a 64 bit integer:ownerId} in {bim model record:modelValue} into {a pointer to a list:childPairs} for {a pointer to a bim ifcx writer record:writer}:
@@ -565,11 +582,19 @@ local function add bim ifcx fillings of {a 64 bit integer:ownerId} in {bim model
 # system `ownerId` at `ownerPath`, `throughDepth` thick: the door or window,
 # inheriting its type, and the opening it fills (`openaec::opening`) with the
 # rough size and, where the wall has an outside there, the way to it.
+#
+# Both are placed in the model's axes, as the owner's bodies are. The opening
+# is a box from its origin, a lower corner on the owner's face: its width
+# along the owner's line, its depth through the owner to the left of that
+# line, its height up. A door or window has its origin on the line, at the end
+# from which its y axis points the way it opens (IFC reads the left and right
+# of OperationType along that axis); a window's points indoors.
 local function write bim ifcx fillings of {a 64 bit integer:ownerId} at {a string:ownerPath} through {a 64 bit floating-point number:throughDepth} in {bim model record:modelValue} to {a pointer to a bim ifcx writer record:writer}:
     execute:
         set noPairs to an empty list of a string
         set attributes to an empty list of a string
         set wallFound to the bim wall index of ownerId in modelValue
+        set systemFound to the bim curtain index of ownerId in modelValue
         loop openingCursor from 0 to the length of (modelValue's openings's values):
             set openingValue to the item at openingCursor in (modelValue's openings's values)
             set typeFound to the bim opening type index of openingValue's typeId in modelValue
@@ -589,35 +614,47 @@ local function write bim ifcx fillings of {a 64 bit integer:ownerId} at {a strin
                 set operationName to the bim ifcx operation of openingValue typed openingType in modelValue
                 if (the length of operationName) > 0:
                     append (the bim ifcx property (the string form of "OperationType") as (the bim json string of operationName)) to attributes
+                set middle to a cad vector3 with x 0.0, y 0.0 and z 0.0
+                set alongAxis to a cad vector3 with x 1.0, y 0.0 and z 0.0
+                set upAxis to a cad vector3 with x 0.0, y 0.0 and z 1.0
+                set levelId to the bim refused id
+                # Whether the way in lies to the right of the owner's line.
+                set turned to false
                 if wallFound's valid:
                     append (the bim ifcx global id for kind 8 of openingValue's id in modelValue) to attributes
                     set wallValue to the item at wallFound's position in (modelValue's walls's values)
+                    set levelId to wallValue's levelId
                     set spanValue to the bim span of wallValue at openingValue's offset reaching (roughWidth * 0.5)
-                    # Outward, or to the exterior side of an inner wall.
-                    set outwardX to spanValue's normal's x
-                    set outwardY to spanValue's normal's y
+                    set middle to a cad vector3 with x ((spanValue's left's x + spanValue's right's x) * 0.5), y ((spanValue's left's y + spanValue's right's y) * 0.5) and z openingType's sill
+                    set alongAxis to a cad vector3 with x spanValue's direction's x, y spanValue's direction's y and z 0.0
                     set outdoorSide to the bim outdoor side at spanValue beside wallValue in modelValue
+                    set outward to a cad vector3 with x spanValue's normal's x, y spanValue's normal's y and z 0.0
                     if outdoorSide = -1:
-                        set outwardX to 0.0 - outwardX
-                        set outwardY to 0.0 - outwardY
+                        set turned to true
+                        set outward to a cad vector3 with x (0.0 - spanValue's normal's x), y (0.0 - spanValue's normal's y) and z 0.0
                     if outdoorSide != 0:
-                        set outsideText to (the string form of ", \"exteriorDirection\": [") + (((the bim json number of outwardX) + (the string form of ",")) + ((the bim json number of outwardY) + (the string form of ",0]")))
-                    set levelFound to the bim level index of wallValue's levelId in modelValue
-                    if (openingType's isDoor) and (levelFound's valid):
-                        # The swing in OperationType is read along the y axis
-                        # of the door's placement: to the side it opens to.
-                        set swingX to 0.0 - outwardX
-                        set swingY to 0.0 - outwardY
-                        if bim door (openingValue's id) opens outward in modelValue:
-                            set swingX to outwardX
-                            set swingY to outwardY
-                        set corner to spanValue's left
-                        if ((swingY * spanValue's direction's x) - (swingX * spanValue's direction's y)) < 0.0:
-                            set corner to spanValue's right
-                        set footHeight to ((the item at levelFound's position in (modelValue's levels's values))'s elevation) + (openingType's sill)
-                        set matrix to (the string form of "\"usd::xformop\": {\"transform\": [[") + ((the bim json number of swingY) + ((the string form of ",") + ((the bim json number of (0.0 - swingX)) + (the string form of ",0,0],["))))
-                        set matrix to matrix + ((the bim json number of swingX) + ((the string form of ",") + ((the bim json number of swingY) + (the string form of ",0,0],[0,0,1,0],["))))
-                        append (matrix + ((the bim json number of corner's x) + ((the string form of ",") + ((the bim json number of corner's y) + ((the string form of ",") + ((the bim json number of footHeight) + (the string form of ",1]]}"))))))) to attributes
+                        set outsideText to ((the string form of ", \"exteriorDirection\": [") + (the bim ifcx numbers of outward)) + (the string form of "]")
+                else if systemFound's valid:
+                    set standing to the bim placed system (the item at systemFound's position in (modelValue's curtains's values)) in modelValue
+                    set levelId to standing's curtain's levelId
+                    set footPoint to the bim face point of standing's curtain at (openingValue's offset) up (openingType's sill) in modelValue
+                    set abovePoint to the bim face point of standing's curtain at (openingValue's offset) up ((openingType's sill) + 1.0) in modelValue
+                    set middle to a cad vector3 with x footPoint's x, y footPoint's y and z (footPoint's z + standing's lift)
+                    set upAxis to the cad difference of abovePoint and footPoint
+                    set lineHeading to the bim system heading at (openingValue's offset) of standing's curtain
+                    set alongAxis to a cad vector3 with x (the cosine of lineHeading), y (the sine of lineHeading) and z 0.0
+                set levelFound to the bim level index of levelId in modelValue
+                if levelFound's valid:
+                    set middle to a cad vector3 with x middle's x, y middle's y and z (middle's z + ((the item at levelFound's position in (modelValue's levels's values))'s elevation))
+                set throughAxis to the cad cross of upAxis and alongAxis
+                set startPoint to the cad difference of middle and (alongAxis scaled by (roughWidth * 0.5))
+                if bim door (openingValue's id) opens outward in modelValue:
+                    set turned to turned = false
+                if turned:
+                    set nowhere to a cad vector3 with x 0.0, y 0.0 and z 0.0
+                    append (the bim ifcx placement along (the cad difference of nowhere and alongAxis) through (the cad difference of nowhere and throughAxis) up upAxis at (the cad sum of middle and (alongAxis scaled by (roughWidth * 0.5)))) to attributes
+                else:
+                    append (the bim ifcx placement along alongAxis through throughAxis up upAxis at startPoint) to attributes
                 append (the bim openbim opening of openingValue) to attributes
                 write bim ifcx node fillingPath with children noPairs inheriting inheritPairs and attributes to writer
                 clear attributes
@@ -629,6 +666,7 @@ local function write bim ifcx fillings of {a 64 bit integer:ownerId} at {a strin
                 append (the bim ifcx property (the string form of "Depth") as (the bim json number of throughDepth)) to attributes
                 if wallFound's valid:
                     append (the bim ifcx global id for kind 7 of openingValue's id in modelValue) to attributes
+                append (the bim ifcx placement along alongAxis through throughAxis up upAxis at (the cad difference of startPoint and (throughAxis scaled by (throughDepth * 0.5)))) to attributes
                 set voidFields to ((the string form of "\"openaec::opening\": {\"host\": ") + (the bim json string of ownerPath)) + (((the string form of ", \"fills\": [") + (the bim json string of fillingPath)) + (the string form of "]"))
                 append ((voidFields + outsideText) + (the string form of "}")) to attributes
                 write bim ifcx node (the bim ifcx uuid of kind bim ifcx void kind for openingValue's id serial 0 in writer) with children noPairs inheriting noPairs and attributes to writer
