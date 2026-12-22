@@ -46,22 +46,23 @@ imported, matched, typed and generated), `docs/subject_and_chaining.md`,
 
 ## 2. Functions and patterns
 
-A function is a sentence pattern with a body:
+Use `to get` for new functions that return a value. Write the body directly
+under the pattern, as in [the IFCX schema pin](../../exchange/ifcx/bim_openaec_schema.dl).
 
 ```dynlex
-function the bim wall thickness of {bim wall record:wallValue} in {bim model record:modelValue}:
-    execute:
-        set found to the bim wall type index of wallValue's typeId in modelValue
-        if found's valid = false:
-            return 0.0
-        return (the item at found's position in (modelValue's wallTypes's values))'s thickness
+to get the bim wall thickness of {bim wall record:wallValue} in {bim model record:modelValue}:
+    set found to the bim wall type index of wallValue's typeId in modelValue
+    if found's valid = false:
+        return 0.0
+    return (the item at found's position in (modelValue's wallTypes's values))'s thickness
 ```
 
-- `execute:` holds statements; `return value` leaves with a value, `return
-  nothing` without one. `replacement:` holds one expression that replaces the
-  call. A zero-argument `replacement` of a constant is the language's enum:
-  `function bim wall tool:` with `replacement: 1`. Name such values; never
-  repeat the number at call sites.
+- Use `to` for actions, for example `to report the schema: print line (the bim openaec schema version)`.
+- Keep explicit declarations such as `local function` and `exposed function`
+  with `execute:` when file visibility or the C interface requires them.
+  Existing `function` declarations also compile.
+- A `replacement:` holds an expression that replaces the call. A constant
+  can also be written as `bim wall tool means: 1`.
 - Parameters are `{type:name}` or `{name}`. The type is a constraint:
   `integer` accepts every integer width, `a 64 bit integer` exactly one,
   `a 64 bit floating-point number`, `a number`, `boolean`, `a string`,
