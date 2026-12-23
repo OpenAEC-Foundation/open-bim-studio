@@ -11,6 +11,48 @@ HTTP client -- 127.0.0.1 --> open_bim_studio_http.py -----------^
                               Windows capture/input --> bound app window
 ```
 
+## Versioned commands for a running editor
+
+Open an example model and enable the native API as described below. Keep its
+folder private. In another terminal, pass that same folder to the CLI.
+This first set of commands uses the Python 3 standard library.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+$env:OPEN_BIM_STUDIO_API_FOLDER = 'C:\path\api'
+python $cli commands --search wall
+'{"commands":[{"command":"document.inspect"}]}' | python $cli run --app
+'{"commands":[{"command":"document.elements"}]}' | python $cli send
+python $cli serve --app
+```
+
+On Linux and macOS use `python3 automation/mcp/bim-cli`. Pass
+`--api-folder /path/to/api` after the subcommand or set
+`OPEN_BIM_STUDIO_API_FOLDER`. Listing commands works offline.
+For now, every operation on a model goes through the running editor.
+The `needs_app` flag identifies screen operations in the command contract.
+Headless model sessions and file access are still pending in #182.
+
+Use `bim-cli mcp` to expose just `bim_command_list` and `bim_command_run`
+over stdio. The existing MCP adapter still provides its original tools.
+The new command list deliberately excludes program launch, raw keyboard
+input, unrestricted file paths and free-form sentences.
+
+The command server binds to 127.0.0.1 on an available port unless
+`--port` selects one. Read its first stdout line as JSON. It contains the
+base URL ending in `/v1` and a temporary key. If you set `OPENAEC_API_KEY`,
+the server uses your key and omits it from stdout. Keep keys out of logs.
+Send `Authorization: Bearer <key>` on every request.
+
+- `GET /v1/commands?search=wall` lists matching commands and parameter schemas.
+- `POST /v1/run` accepts the same JSON as `run` with `Content-Type: application/json`.
+- Invalid batch parameters return 400 before any command runs. Missing or
+  invalid credentials return 401. On a runtime refusal, 422 includes the
+  error and completed results. Earlier changes remain undoable in the editor.
+
+The command server does not serve the older HTTP routes. The separate legacy
+HTTP adapter described below retains its previous behaviour.
+
 ## Start the editor and attach
 
 Start the editor with `--api FOLDER`, using an absolute folder path whose

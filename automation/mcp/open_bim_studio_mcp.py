@@ -740,6 +740,105 @@ def tab_tool(arguments: dict) -> dict:
     return text_result({**current_modeller().request("tab", index), "tab": RIBBON_TABS[index]})
 
 
+# Explicit opt-in. File access, program launch, raw input and free-form
+# sentences stay out of this interface until folder policy is available.
+MODEL_COMMANDS = {
+    "document.inspect": "state", "document.elements": "elements",
+    "selection.inspect": "properties", "type.list": "list_types",
+    "system.types": "system_types",
+}
+EDIT_COMMANDS = {
+    "document.undo": "undo", "document.redo": "redo",
+    "wall.create": "create_wall", "floor.create": "create_floor",
+    "linear.create": "create_linear", "system.create": "create_building_system",
+    "grid.create": "create_grid", "grid.repeat": "repeat_grid",
+    "sheet.place_view": "place_view", "selection.property": "set_property", "type.create": "create_type",
+    "type.duplicate": "duplicate_type", "type.field": "set_type_field",
+    "type.apply": "apply_type", "type.delete": "delete_type",
+    "linear.type": "use_linear_type", "linear.profile": "use_profile",
+}
+SCREEN_COMMANDS = {
+    "selection.set": "select", "view.fit": "fit_view", "view.open": "open_view",
+    "view.zoom": "zoom_plan", "ribbon.tab": "ribbon_tab", "ribbon.buttons": "buttons",
+    "tool.options": "tool_options", "view.cursor": "set_cursor",
+}
+COMMAND_TO_TOOL = {**MODEL_COMMANDS, **EDIT_COMMANDS, **SCREEN_COMMANDS}
+
+
+def command_catalog(search=""):
+    result = []
+    for name, tool in COMMAND_TO_TOOL.items():
+        description, schema, _ = TOOLS[tool]
+        if search.casefold() in (name + " " + description).casefold():
+            result.append({"id": name, "description": description,
+                           "params": {**schema, "additionalProperties": False},
+                           "needs_app": name in SCREEN_COMMANDS, "changes": name in EDIT_COMMANDS})
+    return {"commands": result}
+
+
+def validate_commands(commands):
+    if not isinstance(commands, list) or not commands:
+        raise ValueError("commands must be a non-empty array")
+    for item in commands:
+        if not isinstance(item, dict) or set(item) - {"command", "params"}:
+            raise ValueError("each entry accepts command and optional params")
+        name, params = item.get("command"), item.get("params", {})
+        if not isinstance(name, str) or name not in COMMAND_TO_TOOL:
+            raise ValueError(f"unknown command {name!r}, see bim_command_list")
+        schema = TOOLS[COMMAND_TO_TOOL[name]][1]
+        try:
+            validate_arguments(schema, params)
+            for key, value in params.items():
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise ValueError(f"{key} must be finite")
+                if isinstance(value, str) and any(c in value for c in "\r\n\0"):
+                    raise ValueError(f"{key} must be a single line")
+                if schema["properties"][key]["type"] == "array":
+                    if not isinstance(value, list) or not all(type(v) is int for v in value):
+                        raise ValueError(f"{key} must be an array of integers")
+        except (ToolError, ValueError) as error:
+            allowed = ", ".join(schema["properties"]) or "none"
+            raise ValueError(f"{name}: {error}. Accepted parameters: {allowed}") from error
+
+
+def run_commands(editor, commands):
+    """Check all input before the first effect. Stop at a native refusal."""
+    validate_commands(commands)
+    results = []
+    with editor.request_lock:
+        token = ACTIVE_MODELLER.set(editor)
+        try:
+            for item in commands:
+                name = item["command"]
+                handler = TOOLS[COMMAND_TO_TOOL[name]][2]
+                try:
+                    reply = handler(item.get("params", {}))
+                    results.append(json.loads(reply["content"][0]["text"]))
+                except (ToolError, OSError, ValueError, TypeError, OverflowError) as error:
+                    return {"results": results, "error": f"{name}: {error}"}
+        finally:
+            ACTIVE_MODELLER.reset(token)
+    return {"results": results}
+
+
+@tool("bim_command_list", "List registered commands and their parameters, optionally filtered by name or description.",
+      {"search": {"type": "string"}})
+def command_list_tool(arguments):
+    return text_result(command_catalog(arguments.get("search", "")))
+
+
+@tool("bim_command_run", "Run commands in the connected editor, stopping at the first refusal.",
+      {"commands": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "properties": {"command": {"type": "string"}, "params": {"type": "object"}},
+          "required": ["command"], "additionalProperties": False}}}, ["commands"])
+def command_run_tool(arguments):
+    result = run_commands(current_modeller(), arguments["commands"])
+    reply = text_result(result)
+    if "error" in result:
+        reply["isError"] = True
+    return reply
+
+
 # -- the protocol ----------------------------------------------------------
 def handle(message: dict, modeller: Modeller | None = None) -> dict | None:
     active = modeller or MODELLER
@@ -814,6 +913,26 @@ def validate_arguments(schema: dict, arguments: dict) -> None:
             raise ToolError(f"invalid {name}; choose from {field['enum']}")
 
 
+def command_message(message):
+    """Expose just the two command tools to clients of bim-cli mcp."""
+    if not isinstance(message, dict) or message.get("id") is None:
+        return handle(message)
+    method = message.get("method")
+    allowed = ("bim_command_list", "bim_command_run")
+    params = message.get("params")
+    if method == "tools/call" and isinstance(params, dict) and params.get("name") not in allowed:
+        return {"jsonrpc": "2.0", "id": message["id"],
+                "error": {"code": -32602, "message": "use bim_command_list or bim_command_run"}}
+    answer = handle(message)
+    if answer and "result" in answer:
+        if method == "tools/list":
+            tools = answer["result"]["tools"]
+            answer["result"]["tools"] = [t for t in tools if t["name"] in allowed]
+        elif method == "initialize":
+            answer["result"]["instructions"] = "Find commands with bim_command_list and use bim_command_run."
+    return answer
+
+
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description="Open BIM Studio stdio MCP server")
     parser.add_argument("--api-folder", default=os.environ.get("OPEN_BIM_STUDIO_API_FOLDER"),
@@ -822,7 +941,7 @@ def parse_arguments(argv=None):
     return parser.parse_args(argv)
 
 
-def main(argv=None) -> None:
+def main(argv=None, *, commands_only=False) -> None:
     config = parse_arguments(argv)
     if config.api_folder:
         MODELLER.folder = Path(config.api_folder).expanduser().resolve()
@@ -842,7 +961,7 @@ def main(argv=None) -> None:
                 answer = {"jsonrpc": "2.0", "id": None,
                           "error": {"code": -32700, "message": "invalid JSON"}}
             else:
-                answer = handle(message)
+                answer = command_message(message) if commands_only else handle(message)
             if answer is not None:
                 sys.stdout.write(json.dumps(answer) + "\n")
                 sys.stdout.flush()
