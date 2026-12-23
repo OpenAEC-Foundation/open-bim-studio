@@ -31,6 +31,17 @@ Installers copy all `messages/*.json`; translators can edit these files without
 recompiling the application. Application-owned chrome uses `the bim message KEY
 defaulting to ENGLISH in CATALOGUE`; never pass model names through chrome lookup.
 
+The Dutch and English catalogues share the same keys. The built-in ribbon
+uses existing `app.*` keys where available. Other tool, group and tab
+captions use `ribbon.` plus the original English caption with each character
+outside ASCII letters, digits, dot and hyphen replaced by an underscore.
+For example, `Cable tray` uses `ribbon.Cable_tray`. Add both translations
+when adding a button. Run the catalogue check with
+`python -m unittest discover -s tools/tests -p test_ribbon_localisation.py`.
+The type manager translates role filters and headings at display time.
+User-entered names, profile series, IFC identifiers and saved values stay
+unchanged.
+
 ## Lao rendering
 
 Noto Sans Lao is bundled under SIL OFL 1.1 (font and provenance in
