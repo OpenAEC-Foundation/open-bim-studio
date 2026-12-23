@@ -165,6 +165,11 @@ Keep private project drawings, customer models, credentials and local toolchain 
 
 ## Quick start (developers)
 
+Install stable Rust with Cargo for the native IFCX save library. The build
+uses the pinned dependencies in `exchange/ifcx/save/Cargo.lock`. Keep the
+library beside the executable when copying a build. Downloaded packages
+include the library when built from this revision.
+
 ```sh
 git clone https://github.com/OpenAEC-Foundation/open-bim-studio.git
 cd open-bim-studio

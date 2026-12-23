@@ -186,6 +186,11 @@ Open BIM Studio hoort bij de familie van apps van de [OpenAEC Foundation](https:
 
 ### Bouwen en starten
 
+Installeer voor het bouwen de stabiele versie van Rust met Cargo. De build
+plaatst de IFCX-opslagbibliotheek naast het programma. Kopieer bij een
+handmatige installatie de hele map. Gebruikers van een gebouwd pakket
+hoeven Rust niet te installeren.
+
 Open een project door `--example` te vervangen door het pad: `bash ./build.sh run-dev /absolute/path/to/project.ifcxb`. Het ontwikkelprogramma is `$BIM_BUILD_DIR/open-bim-studio-dev`; `bash ./build.sh app` en `bash ./build.sh run --example` bouwen en starten de geoptimaliseerde applicatie.
 
 In plaats van `DYNLEX_ROOT` kun je het pad naar de compilercheckout op één regel in `.dynlex-root.local` zetten (genegeerd door Git; `DYNLEX_ROOT` gaat voor). Noteer zowel de broncommit als de hash van de compiler als je een build meldt.
