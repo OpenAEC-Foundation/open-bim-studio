@@ -77,6 +77,37 @@ Send `Authorization: Bearer <key>` on every request.
 The command server does not serve the older HTTP routes. The separate legacy
 HTTP adapter described below retains its previous behaviour.
 
+## Read a schedule from the active model
+
+Use `schedule.query` in the CLI, MCP or versioned API. Enter one line of
+SQL, up to 1024 UTF-8 bytes. Studio reads a single table from the connected
+editor and returns the number of data rows in `rows` and UTF-8 CSV text
+including the header in `csv`. The command does not write a file or add an
+undo step.
+
+| Table | Columns |
+|---|---|
+| `walls` | `id`, `type`, `level`, `length`, `height` |
+| `levels` | `id`, `name`, `elevation` |
+| `groups` | `id`, `name`, `member_count` |
+| `group_members` | `group_id`, `name`, `member_id` |
+
+Lengths are in metres along the wall centreline. IDs are decimal strings.
+Use quotes when filtering by ID. The following PowerShell example uses
+the API folder configured above.
+
+```powershell
+$sql = 'SELECT type, COUNT(*) AS n, SUM(length) AS metres FROM walls GROUP BY type'
+$batch = @{ commands = @(@{ command = 'schedule.query'; params = @{ sql = $sql } }) }
+$reply = $batch | ConvertTo-Json -Depth 4 -Compress | python $cli send | ConvertFrom-Json
+$reply.results[0].csv
+```
+
+For a group, try `SELECT member_id FROM group_members WHERE name = 'West wing'`.
+This interface supports the native SELECT subset, including filtering,
+grouping, sorting and aggregates. Joins, assemblies and placing a query
+on a drawing sheet are still pending.
+
 ## Managed desktop sessions
 
 Set `OPENAEC_BEHEERD=1` in the session that starts Studio to open an empty
