@@ -77,6 +77,28 @@ Send `Authorization: Bearer <key>` on every request.
 The command server does not serve the older HTTP routes. The separate legacy
 HTTP adapter described below retains its previous behaviour.
 
+## Managed desktop sessions
+
+Set `OPENAEC_BEHEERD=1` in the session that starts Studio to open an empty
+editor without the start screen or a recent model. For example, on a
+Linux desktop with a running display server, start from the extracted
+Studio directory.
+
+```sh
+OPENAEC_BEHEERD=1 OPENAEC_TAAL=nl ./bin/open-bim-studio
+```
+
+With a managed session, `--api FOLDER` also starts with an empty document.
+An explicit file argument or `--example` still takes priority. The supported
+language codes are `nl`, `en` and `lo`, including regional forms such as
+`nl-NL`. An unknown or missing code keeps the saved language. Ordinary
+sessions ignore `OPENAEC_TAAL`.
+
+This setting only controls startup. It does not enable automation, grant
+folder access or provide a headless session. SuperCloud integration and
+opening and saving documents in its Docs workspace still need verification
+in the target environment.
+
 ## Start the editor and attach
 
 Start the editor with `--api FOLDER`, using an absolute folder path whose
