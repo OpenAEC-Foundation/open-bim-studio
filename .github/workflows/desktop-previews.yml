@@ -1,4 +1,5 @@
 name: Desktop previews
+run-name: ${{ inputs.macos_test_run && 'Verify existing macOS package' || format('Desktop previews ({0})', inputs.platform) }}
 on:
   workflow_dispatch:
     inputs:
@@ -8,6 +9,10 @@ on:
         required: true
         default: Windows
         options: [Windows, Linux, Linux-ARM64, macOS, All]
+      macos_test_run:
+        description: Optional macOS-only test of an existing raw package from this branch (run ID, no build or release)
+        type: string
+        required: false
       version:
         description: Optional release version (YYYY.W.N), blank for a development build
         type: string
@@ -20,6 +25,7 @@ permissions:
   contents: read
 jobs:
   preview:
+    if: inputs.macos_test_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -208,13 +214,41 @@ jobs:
           if-no-files-found: error
 
   package-mac:
-    if: inputs.platform == 'macOS' || inputs.platform == 'All'
+    # A Windows or Linux failure must not prevent verifying an available Mac package.
+    if: ${{ !cancelled() && (inputs.platform == 'macOS' || inputs.platform == 'All' || inputs.macos_test_run != '') }}
     needs: preview
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ inputs.macos_test_run && '0' || '1' }}
+          persist-credentials: false
+      - name: Validate source of the existing Mac package
+        if: inputs.macos_test_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.macos_test_run }}
+          PLATFORM: ${{ inputs.platform }}
+          RELEASE: ${{ inputs.draft_release }}
+        run: |
+          set -euo pipefail
+          [[ "$PLATFORM" == macOS && "$RELEASE" == false && "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")
+          sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" '
+            select(.event == "workflow_dispatch" and .head_repository.full_name == $repo
+              and .head_branch == $branch and .path == ".github/workflows/desktop-previews.yml")
+            | .head_sha' <<< "$info")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          git diff --exit-code "$sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/desktop-previews.yml'
+          echo "Checking the Mac package built from $sha"
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.macos_test_run || github.run_id }}
           name: macos-raw
           path: raw
       - name: Prepare Metal shaders and launcher
@@ -229,6 +263,7 @@ jobs:
           if-no-files-found: error
 
   check-mac:
+    if: ${{ !cancelled() && needs.package-mac.result == 'success' }}
     needs: package-mac
     runs-on: macos-15-intel
     timeout-minutes: 90
@@ -249,7 +284,7 @@ jobs:
 
   draft:
     if: >-
-      ${{ !cancelled() && inputs.draft_release && github.ref == 'refs/heads/main'
+      ${{ !cancelled() && inputs.macos_test_run == '' && inputs.draft_release && github.ref == 'refs/heads/main'
       && needs.preview.result == 'success'
       && ((inputs.platform != 'macOS' && inputs.platform != 'All') || needs.check-mac.result == 'success') }}
     needs: [preview, check-mac]
