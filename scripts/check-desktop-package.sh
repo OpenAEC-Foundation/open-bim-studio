@@ -23,8 +23,9 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 document = json.loads(Path("demo-pavilion.ifcx").read_bytes())
-assert "openaecSchema" not in document["header"], document["header"]
-assert any("/ifcx-schema/releases/download/v" in entry["uri"] for entry in document["imports"])
+version = document["header"]["openaecSchema"]
+assert version == "2026.52.1"
+assert any(f"/ifcx-schema/releases/download/v{version}/openaec.ifcx" in entry["uri"] for entry in document["imports"])
 nodes = {node["path"]: node.get("attributes") or {} for node in document["data"]}
 classes = {path: attributes.get("bsi::ifc::class", {}).get("code") for path, attributes in nodes.items()}
 assert any("openaec::project::metadata" in attributes for attributes in nodes.values())

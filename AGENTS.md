@@ -14,12 +14,20 @@ open als terugkerende checklist.
   Werk bij een versiewissel de centrale versie in
   [bim_openaec_schema.dl](exchange/ifcx/bim_openaec_schema.dl) en de
   bijbehorende tests bij. Controleer de versie op het startscherm.
-- Controleer bij het opslaan van zowel `.ifcx` als `.ifcxb` dat de
-  release-URL in `imports` de vaste schemaversie vermeldt. Alleen daar staat
-  de versie: nieuwe bestanden hebben geen `header.openaecSchema`. Bij het
-  lezen gaat `imports` voor; de header geldt alleen als `imports` geen
-  versie noemt.
+- Controleer bij het opslaan van zowel `.ifcx` als `.ifcxb` dat
+  `header.openaecSchema` en de release-URL in `imports` dezelfde vaste
+  schemaversie vermelden.
 - Controleer in de details van Openen en bij recente bestanden vóór het
   openen de versie uit het gekozen bestand. Test ook een afwijkende versie
   en een oud bestand zonder versie. Toon bij ontbrekende informatie geen
   veronderstelde versie. Laat het bestand bij alleen bekijken ongewijzigd.
+
+## DynLex
+
+Controleer vóór wijzigingen in DynLex de actuele voorbeelden op
+[dynlex.com](https://dynlex.com/), de [taalhandleiding](https://github.com/OpenAEC-Foundation/dynlex/blob/master/docs/syntax-sugar.md)
+en de compilerversie in de build. Gebruik de nieuwste ondersteunde syntaxis
+voor nieuwe en gewijzigde declaraties. Gebruik `to` voor acties, `to get`
+voor functies met een resultaat en `means` voor vervangingen met een waarde.
+Behoud expliciete declaraties waar zichtbaarheid, metadata of de gegenereerde
+interface dat vereist. Test met de compiler die de desktopbuild gebruikt.

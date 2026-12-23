@@ -39,16 +39,14 @@ as a recurring checklist. Leave the issue open.
    [bim_openaec_schema.dl](exchange/ifcx/bim_openaec_schema.dl). Use the
    first release until a second exists. Update the version assertions in
    `exchange/ifcx/tests` with the pin.
-3. Save both `.ifcx` and `.ifcxb`. Check that `imports` holds the OpenAEC
-   release URL with the pinned version, and that the header names no version
-   (no `openaecSchema`). Keep local definitions for records the pinned
-   release does not yet include.
+3. Save both `.ifcx` and `.ifcxb`. Check that `header.openaecSchema` matches
+   the version in the OpenAEC release URL in `imports`. Keep local definitions
+   for records the pinned release does not yet include.
 4. Check the schema version on the Studio start screen.
 5. In File → Open and Recent, choose a file from a different release.
-   Check its version before opening: the one in `imports`, else the one an
-   older file has in `header.openaecSchema`; when the two differ, both are
-   shown. Cancel and verify that the current
-   model is unchanged. Repeat with a legacy file without a version and
+   Check the version in `imports` before opening. If absent, use the version
+   in `header.openaecSchema`. Show both if they differ. Cancel and verify
+   that the current model is unchanged. Repeat with a legacy file without a version and
    confirm it still opens. Older Studio builds only recognise `openbim::`
    records, so use a copy when testing new saves.
 

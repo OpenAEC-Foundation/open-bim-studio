@@ -117,6 +117,7 @@ def check_windows(stage, compiler, binary, link, libraries):
         'kernel/api': ['link', 'mesh_round_trip', 'body_round_trip', 'construction_round_trip',
                        'wireframe_round_trip'],
         'ui/shell': ['platform'],
+        'ifc': ['ifc_shaped_wall', 'project_identity'],
         'ui/panels': ['ui_layout', 'plan_pan'],
         'ui/editor': ['text_glyphs'],
         'localisation': ['text_atlas_paths', 'interface_language', 'lao_shaping'],
