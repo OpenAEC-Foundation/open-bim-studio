@@ -13,6 +13,9 @@
 #define _XOPEN_SOURCE 700
 #endif
 
+#ifdef _WIN32
+#define _CRT_RAND_S
+#endif
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,6 +39,31 @@
 #include <sys/types.h>
 #include <unistd.h>
 #endif
+
+/* Allocate once per new model. Never derive identity from the file name. */
+int64_t obs_platform_project_number(void) {
+	uint64_t number = 0;
+#ifdef _WIN32
+	unsigned int hi, lo;
+	if (rand_s(&hi) == 0 && rand_s(&lo) == 0)
+		number = ((uint64_t)hi << 32) | lo;
+#else
+	FILE *random_source = fopen("/dev/urandom", "rb");
+	if (random_source) {
+		if (fread(&number, sizeof number, 1, random_source) != 1)
+			number = 0;
+		fclose(random_source);
+	}
+#endif
+	/* Keep the editor usable if the operating system lacks a random source. */
+	if (!number) {
+		static uint64_t counter;
+		struct timespec now = {0};
+		timespec_get(&now, TIME_UTC);
+		number = ((uint64_t)now.tv_sec << 32) ^ (uint64_t)now.tv_nsec ^ ++counter;
+	}
+	return (int64_t)(number & INT64_MAX);
+}
 
 /* 1 on Windows, 0 elsewhere. */
 int64_t obs_platform_is_windows(void) {

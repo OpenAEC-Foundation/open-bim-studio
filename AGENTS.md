@@ -21,3 +21,13 @@ open als terugkerende checklist.
   openen de versie uit het gekozen bestand. Test ook een afwijkende versie
   en een oud bestand zonder versie. Toon bij ontbrekende informatie geen
   veronderstelde versie. Laat het bestand bij alleen bekijken ongewijzigd.
+
+## DynLex
+
+Controleer vóór wijzigingen in DynLex de actuele voorbeelden op
+[dynlex.com](https://dynlex.com/), de [taalhandleiding](https://github.com/OpenAEC-Foundation/dynlex/blob/master/docs/syntax-sugar.md)
+en de compilerversie in de build. Gebruik de nieuwste ondersteunde syntaxis
+voor nieuwe en gewijzigde declaraties. Gebruik `to` voor acties, `to get`
+voor functies met een resultaat en `means` voor vervangingen met een waarde.
+Behoud expliciete declaraties waar zichtbaarheid, metadata of de gegenereerde
+interface dat vereist. Test met de compiler die de desktopbuild gebruikt.

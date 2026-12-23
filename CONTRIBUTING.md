@@ -44,8 +44,9 @@ as a recurring checklist. Leave the issue open.
    for records the pinned release does not yet include.
 4. Check the schema version on the Studio start screen.
 5. In File → Open and Recent, choose a file from a different release.
-   Check its version before opening. Cancel and verify that the current
-   model is unchanged. Repeat with a legacy file without a version and
+   Check the version in `imports` before opening. If absent, use the version
+   in `header.openaecSchema`. Show both if they differ. Cancel and verify
+   that the current model is unchanged. Repeat with a legacy file without a version and
    confirm it still opens. Older Studio builds only recognise `openbim::`
    records, so use a copy when testing new saves.
 
