@@ -740,14 +740,27 @@ def tab_tool(arguments: dict) -> dict:
     return text_result({**current_modeller().request("tab", index), "tab": RIBBON_TABS[index]})
 
 
+def app_screenshot(_arguments):
+    # Check that the editor is reachable before asking for the app window.
+    # Neither a desktop capture nor an arbitrary output path is a command.
+    current_modeller().request("ping")
+    image = screenshot_tool({})["content"][0]
+    return text_result({"mimeType": image["mimeType"], "data": image["data"]})
+
+
+def commands_from_tools(names):
+    """Reuse the legacy tool contract only when its full schema is appropriate."""
+    return {name: TOOLS[tool] for name, tool in names.items()}
+
+
 # Explicit opt-in. File access, program launch, raw input and free-form
 # sentences stay out of this interface until folder policy is available.
-MODEL_COMMANDS = {
+MODEL_COMMANDS = commands_from_tools({
     "document.inspect": "state", "document.elements": "elements",
     "selection.inspect": "properties", "type.list": "list_types",
     "system.types": "system_types",
-}
-EDIT_COMMANDS = {
+})
+EDIT_COMMANDS = commands_from_tools({
     "document.undo": "undo", "document.redo": "redo",
     "wall.create": "create_wall", "floor.create": "create_floor",
     "linear.create": "create_linear", "system.create": "create_building_system",
@@ -756,19 +769,27 @@ EDIT_COMMANDS = {
     "type.duplicate": "duplicate_type", "type.field": "set_type_field",
     "type.apply": "apply_type", "type.delete": "delete_type",
     "linear.type": "use_linear_type", "linear.profile": "use_profile",
-}
-SCREEN_COMMANDS = {
+})
+SCREEN_COMMANDS = commands_from_tools({
     "selection.set": "select", "view.fit": "fit_view", "view.open": "open_view",
     "view.zoom": "zoom_plan", "ribbon.tab": "ribbon_tab", "ribbon.buttons": "buttons",
     "tool.options": "tool_options", "view.cursor": "set_cursor",
+})
+SCREEN_COMMANDS["app.screenshot"] = (
+    "Capture the connected application window as base64 PNG data.",
+    {"type": "object", "properties": {}}, app_screenshot,
+)
+COMMANDS = {**MODEL_COMMANDS, **EDIT_COMMANDS, **SCREEN_COMMANDS}
+RESOURCES = {
+    "bim://document/elements": ("document.elements", "Model elements", "application/json"),
+    "bim://selection/properties": ("selection.inspect", "Selected object properties", "application/json"),
+    "bim://app/screenshot": ("app.screenshot", "Application window", "image/png"),
 }
-COMMAND_TO_TOOL = {**MODEL_COMMANDS, **EDIT_COMMANDS, **SCREEN_COMMANDS}
 
 
 def command_catalog(search=""):
     result = []
-    for name, tool in COMMAND_TO_TOOL.items():
-        description, schema, _ = TOOLS[tool]
+    for name, (description, schema, _) in COMMANDS.items():
         if search.casefold() in (name + " " + description).casefold():
             result.append({"id": name, "description": description,
                            "params": {**schema, "additionalProperties": False},
@@ -783,9 +804,9 @@ def validate_commands(commands):
         if not isinstance(item, dict) or set(item) - {"command", "params"}:
             raise ValueError("each entry accepts command and optional params")
         name, params = item.get("command"), item.get("params", {})
-        if not isinstance(name, str) or name not in COMMAND_TO_TOOL:
+        if not isinstance(name, str) or name not in COMMANDS:
             raise ValueError(f"unknown command {name!r}, see bim_command_list")
-        schema = TOOLS[COMMAND_TO_TOOL[name]][1]
+        schema = COMMANDS[name][1]
         try:
             validate_arguments(schema, params)
             for key, value in params.items():
@@ -810,7 +831,7 @@ def run_commands(editor, commands):
         try:
             for item in commands:
                 name = item["command"]
-                handler = TOOLS[COMMAND_TO_TOOL[name]][2]
+                handler = COMMANDS[name][2]
                 try:
                     reply = handler(item.get("params", {}))
                     results.append(json.loads(reply["content"][0]["text"]))
@@ -860,7 +881,8 @@ def _handle(message: dict) -> dict | None:
     try:
         if method == "initialize":
             requested = message.get("params", {}).get("protocolVersion", PROTOCOL_VERSION)
-            result = {"protocolVersion": requested, "capabilities": {"tools": {"listChanged": False}},
+            result = {"protocolVersion": requested,
+                      "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False}},
                       "serverInfo": SERVER_INFO,
                       "instructions": "Drive Open BIM Studio: call `launch` (or `connect`), look with "
                                       "`screenshot`, `state` and `elements`, act with `run_sentence` (the command line's "
@@ -868,6 +890,28 @@ def _handle(message: dict) -> dict | None:
                                       "the create_* tools, `select` + `set_property`, `undo`."}
         elif method == "ping":
             result = {}
+        elif method == "resources/list":
+            result = {"resources": [
+                {"uri": uri, "name": label, "mimeType": mime, "description": COMMANDS[command][0]}
+                for uri, (command, label, mime) in RESOURCES.items()
+            ]}
+        elif method == "resources/read":
+            params = message.get("params")
+            if not isinstance(params, dict) or not isinstance(params.get("uri"), str):
+                return {"jsonrpc": "2.0", "id": identifier,
+                        "error": {"code": -32602, "message": "resource URI must be a string"}}
+            uri = params["uri"]
+            if uri not in RESOURCES:
+                return {"jsonrpc": "2.0", "id": identifier,
+                        "error": {"code": -32002, "message": "Resource not found", "data": {"uri": uri}}}
+            command, _, mime = RESOURCES[uri]
+            reply = run_commands(current_modeller(), [{"command": command}])
+            if "error" in reply:
+                return {"jsonrpc": "2.0", "id": identifier,
+                        "error": {"code": -32603, "message": reply["error"]}}
+            value = reply["results"][0]
+            content = {"blob": value["data"]} if mime == "image/png" else {"text": json.dumps(value)}
+            result = {"contents": [{"uri": uri, "mimeType": mime, **content}]}
         elif method == "tools/list":
             result = {"tools": [{"name": name, "description": description, "inputSchema": schema}
                                 for name, (description, schema, _) in TOOLS.items()]}
