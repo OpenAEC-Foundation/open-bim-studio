@@ -39,7 +39,9 @@ as a recurring checklist. Leave the issue open.
    [bim_openaec_schema.dl](exchange/ifcx/bim_openaec_schema.dl). Use the
    first release until a second exists. Update the version assertions in
    `exchange/ifcx/tests` with the pin.
-3. Save both `.ifcx` and `.ifcxb`. Check that `header.openaecSchema` matches
+3. Save both `.ifcx` and `.ifcxb`. Preserve unchanged IFCX text files byte
+   for byte, including older versions. For new files and actual edits,
+   check that `header.openaecSchema` matches
    the version in the OpenAEC release URL in `imports`. Keep local definitions
    for records the pinned release does not yet include.
 4. Check the schema version on the Studio start screen.

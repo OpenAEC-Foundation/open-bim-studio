@@ -111,8 +111,20 @@ def build_objects(stage, compiler, jobs):
         return list(pool.map(compile_one, sources))
 
 
-def check_windows(stage, compiler, binary, link, libraries):
-    """Run the Windows checks against the same objects as the packaged program."""
+def build_ifcx_save(stage, binary, target):
+    """Build the pinned native adapter for the host, alongside the editor."""
+    name = {'win32': 'obs_ifcx_save.dll', 'linux': 'libobs_ifcx_save.so',
+            'darwin': 'libobs_ifcx_save.dylib'}[target]
+    output = stage / 'rust-save'
+    args = ['--locked', '--manifest-path', ROOT / 'exchange/ifcx/save/Cargo.toml',
+            '--target-dir', output]
+    subprocess.run(['cargo', 'test', *args], check=True)
+    subprocess.run(['cargo', 'build', '--release', *args], check=True)
+    shutil.copy2(output / 'release' / name, binary / name)
+
+
+def check_windows(stage, compiler, binary, link, libraries, *, full=True):
+    """Exercise the packaged objects on the host. Full suites run on Windows."""
     suites = {
         'kernel/api': ['link', 'mesh_round_trip', 'body_round_trip', 'construction_round_trip',
                        'wireframe_round_trip'],
@@ -124,6 +136,9 @@ def check_windows(stage, compiler, binary, link, libraries):
         'views/export': ['png_library'],
         'exchange/ifcx': ['ifcx_binary', 'ifcx_conformance', 'shared_schema', 'system_opening_save'],
     }
+    if not full:
+        suites = {}
+    suites.setdefault('exchange/ifcx', []).append('ifcx_lossless')
     (stage / 'build').mkdir(exist_ok=True)
     checks = stage / 'checks'
     checks.mkdir(exist_ok=True)
@@ -133,7 +148,7 @@ def check_windows(stage, compiler, binary, link, libraries):
         for name in names:
             source = Path(folder) / 'tests' / (name + '.dl')
             expected = (ROOT / source.with_suffix('.expected.txt')).read_text(encoding='utf-8')
-            obj, exe = checks / (name + '.o'), checks / (name + '.exe')
+            obj, exe = checks / (name + '.o'), checks / (name + ('.exe' if sys.platform == 'win32' else ''))
             with (checks / (name + '.log')).open('w') as log:
                 subprocess.run([compiler, source, '--no-incremental', '--emit-object', '-O0', '-o', obj],
                                cwd=stage, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -151,6 +166,7 @@ def link_and_package(stage, compiler, objects, target, windows_checks=False):
     package = stage / 'package'
     binary = package / 'bin'
     binary.mkdir(parents=True, exist_ok=True)
+    build_ifcx_save(stage, binary, target)
     windows = target == 'win32'
     program = binary / ('open-bim-studio.exe' if windows else 'open-bim-studio')
     runtime = compiler.parent / 'libdynlex_runtime.a'
@@ -215,9 +231,8 @@ def link_and_package(stage, compiler, objects, target, windows_checks=False):
                             obj, renamed], check=True)
             objects[index] = renamed
     link = [*cc, '-std=c11', '-O2', *sources]
-    if windows and windows_checks:
-        libs = [obj for obj in objects if obj.stem != 'app']
-        check_windows(stage, compiler, binary, link, [*libs, runtime, *flags])
+    libs = [obj for obj in objects if obj.stem != 'app']
+    check_windows(stage, compiler, binary, link, [*libs, runtime, *flags], full=windows and windows_checks)
     subprocess.run([*link, *objects, runtime, *flags, '-o', program], check=True)
     for folder in ['fonts', 'icons']:
         shutil.copytree(ROOT / 'ui/shell' / folder, package / folder, dirs_exist_ok=True)

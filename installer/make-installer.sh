@@ -43,6 +43,7 @@ mkdir -p "$stage/payload/bin" "$stage/payload/lib" "$stage/payload/fonts" "$stag
 cp -R "$root/installer/licenses" "$stage/payload/licenses"
 cp "$shaders"/*.spv "$stage/payload/shaders/"
 cp "$binary" "$stage/payload/bin/open-bim-studio"
+cp "$(dirname "$binary")/libobs_ifcx_save.so" "$stage/payload/bin/"
 cp "$font" "$licence" "$stage/payload/fonts/"
 cp "$noto/NotoSans-Regular.ttf" "$noto/NotoSans-Bold.ttf" "$stage/payload/fonts/"
 cp /usr/share/doc/fonts-noto-core/copyright "$stage/payload/fonts/LICENSE-NotoSans"

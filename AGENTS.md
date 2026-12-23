@@ -14,7 +14,10 @@ open als terugkerende checklist.
   Werk bij een versiewissel de centrale versie in
   [bim_openaec_schema.dl](exchange/ifcx/bim_openaec_schema.dl) en de
   bijbehorende tests bij. Controleer de versie op het startscherm.
-- Controleer bij het opslaan van zowel `.ifcx` als `.ifcxb` dat
+- Bewaar een onbewerkt bestaand `.ifcx`-bestand byte voor byte, ook als het
+  een oude schemaversie heeft. Werk bij de eerste echte bewerking de beide
+  versievermeldingen samen bij. Gebruik `ifcx-save` en weiger bij conflicten.
+- Controleer bij het opslaan van nieuwe of bewerkte bestanden in zowel `.ifcx` als `.ifcxb` dat
   `header.openaecSchema` en de release-URL in `imports` dezelfde vaste
   schemaversie vermelden.
 - Controleer in de details van Openen en bij recente bestanden vóór het

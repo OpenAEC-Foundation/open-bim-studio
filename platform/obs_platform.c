@@ -141,6 +141,60 @@ int64_t obs_platform_executable_folder(char *buffer, int64_t size) {
 	return lastSlash;
 }
 
+/* The native IFCX adapter is loaded from the executable directory only.
+ * A missing or incompatible library must refuse the save, never fall back
+ * to overwriting an opened document with a partial export. */
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+struct obs_text { const char *bytes; int64_t size; };
+typedef int64_t (*obs_prepare_fn)(const struct obs_text *, int64_t);
+typedef int64_t (*obs_take_fn)(int64_t, char *, int64_t);
+
+static obs_prepare_fn obs_prepare;
+static obs_take_fn obs_take;
+
+static int obs_load_save_library(void) {
+    if (obs_prepare && obs_take) return 1;
+    char path[32768];
+    int64_t length = obs_platform_executable_folder(path, sizeof path);
+    if (length <= 0 || length + 40 >= (int64_t)sizeof path) return 0;
+#ifdef _WIN32
+    strcpy(path + length, "/obs_ifcx_save.dll");
+    wchar_t *wide = obs_platform_wide(path);
+    if (!wide) return 0;
+    HMODULE library = LoadLibraryW(wide);
+    free(wide);
+    if (!library) return 0;
+    obs_prepare = (obs_prepare_fn)GetProcAddress(library, "obs_prepare_v1");
+    obs_take = (obs_take_fn)GetProcAddress(library, "obs_take_v1");
+#else
+#ifdef __APPLE__
+    strcpy(path + length, "/libobs_ifcx_save.dylib");
+#else
+    strcpy(path + length, "/libobs_ifcx_save.so");
+#endif
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!library) return 0;
+    obs_prepare = (obs_prepare_fn)dlsym(library, "obs_prepare_v1");
+    obs_take = (obs_take_fn)dlsym(library, "obs_take_v1");
+#endif
+    return obs_prepare && obs_take;
+}
+
+/* Called on the editor thread, followed by reads of the two UTF-8 results. */
+int64_t obs_platform_prepare_ifcx(const char *opened, int64_t no, const char *base, int64_t nb,
+                                  const char *ours, int64_t nn, const char *current, int64_t nc,
+                                  int64_t copy) {
+    if (!obs_load_save_library()) return -2;
+    const struct obs_text inputs[] = {{opened,no}, {base,nb}, {ours,nn}, {current,nc}};
+    return obs_prepare(inputs, copy);
+}
+
+int64_t obs_platform_take_ifcx(int64_t index, char *dest, int64_t size) {
+    return obs_take ? obs_take(index, dest, size) : -1;
+}
+
 /* Sets environment variable `name` to `value` in this process: 0 when it
  * was set. */
 int64_t obs_platform_set_environment(const char *name, const char *value) {
