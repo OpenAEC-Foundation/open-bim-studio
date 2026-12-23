@@ -748,6 +748,10 @@ def app_screenshot(_arguments):
     return text_result({"mimeType": image["mimeType"], "data": image["data"]})
 
 
+def schedule_query(arguments):
+    return text_result(current_modeller().request("schedule", arguments["sql"]))
+
+
 def commands_from_tools(names):
     """Reuse the legacy tool contract only when its full schema is appropriate."""
     return {name: TOOLS[tool] for name, tool in names.items()}
@@ -760,6 +764,13 @@ MODEL_COMMANDS = commands_from_tools({
     "selection.inspect": "properties", "type.list": "list_types",
     "system.types": "system_types",
 })
+MODEL_COMMANDS["schedule.query"] = (
+    "Run one read-only SELECT on walls (id, type, level, length, height), levels (id, name, elevation), "
+    "groups (id, name, member_count) or group_members (group_id, name, member_id). "
+    "Returns rows and CSV text. Lengths are metres. IDs are text.",
+    {"type": "object", "properties": {"sql": {"type": "string", "description": "single-line SELECT, up to 1024 UTF-8 bytes"}},
+     "required": ["sql"]}, schedule_query,
+)
 EDIT_COMMANDS = commands_from_tools({
     "document.undo": "undo", "document.redo": "redo",
     "wall.create": "create_wall", "floor.create": "create_floor",
@@ -809,6 +820,8 @@ def validate_commands(commands):
         schema = COMMANDS[name][1]
         try:
             validate_arguments(schema, params)
+            if name == "schedule.query" and len(params["sql"].encode("utf-8")) > 1024:
+                raise ValueError("sql accepts at most 1024 bytes")
             for key, value in params.items():
                 if isinstance(value, float) and not math.isfinite(value):
                     raise ValueError(f"{key} must be finite")

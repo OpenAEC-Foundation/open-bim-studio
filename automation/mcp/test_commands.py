@@ -99,6 +99,24 @@ class CommandTests(unittest.TestCase):
             self.assertIn("not connected", reply["error"])
             capture.assert_not_called()
 
+    def test_schedule_query_is_a_read_only_command(self):
+        descriptor, = mcp.command_catalog("schedule.query")["commands"]
+        self.assertFalse(descriptor["needs_app"])
+        self.assertFalse(descriptor["changes"])
+        self.assertEqual(descriptor["params"]["required"], ["sql"])
+        sql = "SELECT name, member_count FROM groups"
+        reply = self.call("bim_command_run", commands=[{"command": "schedule.query", "params": {"sql": sql}}])
+        self.assertEqual(json.loads(reply["content"][0]["text"])["results"][0]["verb"], "schedule")
+        self.assertEqual(self.requests, [("schedule", sql)])
+
+    def test_schedule_input_is_one_statement_argument(self):
+        for params in [{}, {"sql": "SELECT " + "x" * 1024}, {"sql": 3}, {"sql": "SELECT * FROM walls\nundo"},
+                       {"sql": "SELECT * FROM levels", "path": "out.csv"}]:
+            reply = self.call("bim_command_run", commands=[{"command": "document.redo"},
+                                                          {"command": "schedule.query", "params": params}])
+            self.assertTrue(reply["isError"])
+        self.assertEqual(self.requests, [])
+
     def test_preflight_validates_the_entire_batch(self):
         for bad in [{"command": "not.registered"}, {"command": "wall.create", "params": {}},
                     {"command": "document.inspect", "params": {"typo": 1}},
