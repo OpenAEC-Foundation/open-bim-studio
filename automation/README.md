@@ -38,6 +38,30 @@ over stdio. The existing MCP adapter still provides its original tools.
 The new command list deliberately excludes program launch, raw keyboard
 input, unrestricted file paths and free-form sentences.
 
+Generate a Markdown reference from the same command list without opening
+Studio. Replace the sample identifiers and names before trying a command.
+
+```powershell
+python $cli commands --markdown
+python $cli commands --search grid.repeat --markdown
+```
+
+Both stdio adapters support `resources/list` and `resources/read`. Listing
+resources works offline. Reading one requests the current editor state.
+
+| Resource URI | Command | Result |
+|---|---|---|
+| `bim://document/elements` | `document.elements` | Model elements and their IDs as JSON |
+| `bim://selection/properties` | `selection.inspect` | Properties of the current selection as JSON |
+| `bim://app/screenshot` | `app.screenshot` | PNG of the Studio window |
+
+The screenshot command takes no parameters and returns `mimeType` and
+base64 `data`. An MCP resource read returns the same image as a `blob`.
+Use it with a connected editor on Windows or X11. On Windows, capture
+can bring Studio to the foreground. Anyone with access to the adapter can
+read the visible model. Keep the connection private. The command accepts
+neither output paths nor whole-screen capture.
+
 The command server binds to 127.0.0.1 on an available port unless
 `--port` selects one. Read its first stdout line as JSON. It contains the
 base URL ending in `/v1` and a temporary key. If you set `OPENAEC_API_KEY`,

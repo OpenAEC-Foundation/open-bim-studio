@@ -35,6 +35,70 @@ class CommandTests(unittest.TestCase):
             self.assertFalse(cmd["params"]["additionalProperties"])
         self.assertEqual(self.requests, [])
 
+    def rpc(self, method, params):
+        return mcp.handle({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}, self.editor)
+
+    def test_resource_discovery_makes_no_editor_requests(self):
+        caps = self.rpc("initialize", {})["result"]["capabilities"]
+        self.assertIn("resources", caps)
+        resources = self.rpc("resources/list", {})["result"]["resources"]
+        self.assertEqual({row["uri"]: row["mimeType"] for row in resources}, {
+            "bim://document/elements": "application/json",
+            "bim://selection/properties": "application/json",
+            "bim://app/screenshot": "image/png",
+        })
+        self.assertEqual(self.requests, [])
+
+    def test_resources_use_the_current_session_and_refresh_on_read(self):
+        for uri, verb in [("bim://document/elements", "elements"),
+                          ("bim://selection/properties", "properties"),
+                          ("bim://document/elements", "elements")]:
+            result = self.rpc("resources/read", {"uri": uri})["result"]["contents"]
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0]["uri"], uri)
+            self.assertEqual(result[0]["mimeType"], "application/json")
+            self.assertEqual(json.loads(result[0]["text"]), {"ok": True, "verb": verb})
+        self.assertEqual(self.requests, [("elements",), ("properties",), ("elements",)])
+
+    def test_resource_read_rejects_bad_uris_before_dispatch(self):
+        for params in [{}, [], {"uri": []}]:
+            self.assertEqual(self.rpc("resources/read", params)["error"]["code"], -32602)
+        for uri in ["file:///tmp/test", "bim://document/undo", "bim://app/screenshot?whole_screen=1"]:
+            self.assertEqual(self.rpc("resources/read", {"uri": uri})["error"]["code"], -32002)
+        self.assertEqual(self.requests, [])
+
+    def test_screenshot_is_read_only_and_restricted_to_the_app(self):
+        descriptor, = mcp.command_catalog("app.screenshot")["commands"]
+        self.assertTrue(descriptor["needs_app"])
+        self.assertFalse(descriptor["changes"])
+        self.assertEqual(descriptor["params"]["properties"], {})
+        with patch.object(self.editor, "screenshot", return_value=b"PNG") as capture:
+            for params in [{"whole_screen": True}, {"save_to": "bad.png"}]:
+                reply = self.call("bim_command_run", commands=[{"command": "document.redo"},
+                                                               {"command": "app.screenshot", "params": params}])
+                self.assertTrue(reply["isError"])
+            self.assertEqual(self.requests, [])
+            capture.assert_not_called()
+            result = self.call("bim_command_run", commands=[{"command": "app.screenshot"}])
+            self.assertEqual(json.loads(result["content"][0]["text"])["results"],
+                             [{"mimeType": "image/png", "data": "UE5H"}])
+            capture.assert_called_once_with(False)
+            capture.reset_mock()
+            uri = "bim://app/screenshot"
+            result = self.rpc("resources/read", {"uri": uri})["result"]
+            self.assertEqual(result, {"contents": [{"uri": uri, "mimeType": "image/png", "blob": "UE5H"}]})
+            capture.assert_called_once_with(False)
+
+    def test_disconnected_session_never_captures_a_window(self):
+        with patch.object(self.editor, "request", side_effect=mcp.ToolError("not connected")), \
+                patch.object(self.editor, "screenshot") as capture:
+            reply = self.rpc("resources/read", {"uri": "bim://app/screenshot"})
+            self.assertIn("not connected", reply["error"]["message"])
+            reply = mcp.run_commands(self.editor, [{"command": "app.screenshot"}, {"command": "document.redo"}])
+            self.assertEqual(reply["results"], [])
+            self.assertIn("not connected", reply["error"])
+            capture.assert_not_called()
+
     def test_preflight_validates_the_entire_batch(self):
         for bad in [{"command": "not.registered"}, {"command": "wall.create", "params": {}},
                     {"command": "document.inspect", "params": {"typo": 1}},
@@ -89,6 +153,13 @@ class CommandTests(unittest.TestCase):
 
         self.assertEqual(fetch("/v1/commands", key=None)[0], 401)
         self.assertEqual(fetch("/v1/run", {}, "wrong")[0], 401)
+        with patch.object(self.editor, "screenshot", return_value=b"PNG") as capture:
+            shot = {"commands": [{"command": "app.screenshot"}]}
+            self.assertEqual(fetch("/v1/run", shot, key=None)[0], 401)
+            self.assertEqual(fetch("/v1/run", {"commands": [{"command": "app.screenshot",
+                                                              "params": {"whole_screen": True}}]})[0], 400)
+            capture.assert_not_called()
+            self.assertEqual(self.requests, [])
         self.assertEqual(fetch("/tools/launch", {})[0], 404)
         self.assertEqual(fetch("/api", {"verb": "state"})[0], 404)
         self.assertEqual(fetch("/v1/commands?search=wall.create"), (200, mcp.command_catalog("wall.create")))
@@ -100,6 +171,10 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(status, 422)
         self.assertEqual(result["results"], [{"ok": True, "verb": "state"}])
         self.assertEqual(self.requests, [("state",), ("undo",)])
+        with patch.object(self.editor, "screenshot", return_value=b"PNG") as capture:
+            self.assertEqual(fetch("/v1/run", shot),
+                             (200, {"results": [{"mimeType": "image/png", "data": "UE5H"}]}))
+            capture.assert_called_once_with(False)
         self.assertEqual(fetch("/v1/run", {"commands": [{"command": "document.inspect"}]})[0], 200)
 
     def test_cli_list_and_invalid_batch(self):
@@ -115,7 +190,36 @@ class CommandTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("error", json.loads(refused.stdout))
 
+    def test_offline_command_reference_tracks_the_registry(self):
+        import re
+        import subprocess
+        import sys
+        from pathlib import Path
+        cli = Path(__file__).with_name("bim-cli")
+
+        def reference(*args):
+            result = subprocess.run([sys.executable, "-B", cli, "commands", "--markdown", *args],
+                                    capture_output=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        manual = reference()
+        entries = re.findall(r"^## `([^`]+)`$", manual, re.MULTILINE)
+        self.assertEqual(entries, list(mcp.COMMANDS))
+        examples = re.findall(r"```json\n(.*?)\n```", manual, re.DOTALL)
+        self.assertEqual(len(examples), len(entries))
+        for name, example in zip(entries, examples):
+            batch = json.loads(example)["commands"]
+            self.assertEqual([item["command"] for item in batch], [name])
+            mcp.validate_commands(batch)
+        one_page = reference("--search", "app.screenshot")
+        self.assertIn("## `app.screenshot`", one_page)
+        self.assertNotIn("## `document.undo`", one_page)
+        self.assertNotIn("save_to", one_page)
+
     def test_command_only_mcp(self):
+        resources = mcp.command_message({"id": 1, "method": "resources/list"})["result"]["resources"]
+        self.assertEqual({row["uri"] for row in resources}, set(mcp.RESOURCES))
         listed = mcp.command_message({"id": 1, "method": "tools/list"})["result"]["tools"]
         self.assertEqual({tool["name"] for tool in listed}, {"bim_command_list", "bim_command_run"})
         refused = mcp.command_message({"id": 2, "method": "tools/call", "params": {"name": "launch"}})
