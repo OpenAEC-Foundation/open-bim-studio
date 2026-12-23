@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Open BIM Studio command adapter for a connected desktop session."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+
+import open_bim_studio_http as http
+import open_bim_studio_mcp as mcp
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    sub.add_parser("commands").add_argument("--search", default="")
+    for mode in ("run", "send", "serve", "mcp"):
+        action = sub.add_parser(mode)
+        action.add_argument("--api-folder", default=os.environ.get("OPEN_BIM_STUDIO_API_FOLDER"))
+        if mode in ("run", "serve"):
+            action.add_argument("--app", action="store_true", help="use a running editor")
+        if mode == "serve":
+            action.add_argument("--port", type=int, default=0)
+    args = parser.parse_args()
+    if args.mode == "commands":
+        print(json.dumps(mcp.command_catalog(args.search)))
+        return 0
+    if args.mode == "mcp":
+        mcp.main(["--api-folder", args.api_folder] if args.api_folder else [], commands_only=True)
+        return 0
+    if args.mode in ("run", "serve") and not args.app:
+        raise ValueError("this adapter requires --app and a connected editor")
+    if not args.api_folder or not Path(args.api_folder).is_dir():
+        raise ValueError("supply the editor's existing --api-folder")
+    editor = mcp.Modeller()
+    editor.connect(args.api_folder)
+    if args.mode == "serve":
+        supplied = os.environ.get("OPENAEC_API_KEY")
+        key = supplied if supplied is not None else secrets.token_urlsafe(32)
+        with http.create_server(editor, args.port, command_key=key) as listener:
+            address = {"url": f"http://127.0.0.1:{listener.server_port}/v1"}
+            if supplied is None:
+                address["key"] = key
+            print(json.dumps(address), flush=True)
+            listener.serve_forever()
+        return 0
+    request = json.load(sys.stdin, parse_constant=http.reject_constant)
+    if not isinstance(request, dict) or set(request) != {"commands"}:
+        raise ValueError("expected a JSON object with a commands array on stdin")
+    result = mcp.run_commands(editor, request["commands"])
+    print(json.dumps(result))
+    return int("error" in result)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, mcp.ToolError, OverflowError) as error:
+        print(json.dumps({"error": str(error)}))
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(0)

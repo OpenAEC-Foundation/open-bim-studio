@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hmac
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -24,8 +26,11 @@ def reject_constant(value):
     raise ValueError(f"non-finite JSON number: {value}")
 
 
-def create_server(modeller=None, port=8765, dispatch=None):
+def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
     """Construct without starting a thread; all transport operations are serialized."""
+    if command_key is not None and (not command_key or not command_key.isascii()
+                                    or not command_key.isprintable() or command_key.strip() != command_key):
+        raise ValueError("the command key must be nonempty printable ASCII without outer whitespace")
     modeller = modeller or mcp.MODELLER
     dispatch = dispatch or (lambda message: mcp.handle(message, modeller))
 
@@ -56,10 +61,26 @@ def create_server(modeller=None, port=8765, dispatch=None):
             if "Origin" in self.headers or self.headers.get("Sec-Fetch-Site", "none") != "none":
                 self.answer(403, {"ok": False, "error": "browser-origin requests are not allowed"})
                 return False
+            if command_key is not None:
+                values = self.headers.get_all("Authorization", [])
+                if len(values) != 1 or not hmac.compare_digest(
+                        values[0].encode("latin-1"), ("Bearer " + command_key).encode("ascii")):
+                    self.answer(401, {"error": "authorization required"})
+                    return False
             return True
 
         def do_GET(self):
             if not self.check_client():
+                return
+            if command_key is not None:
+                if self.path.partition("?")[0] != "/v1/commands":
+                    self.answer(404, {"error": "unknown endpoint"})
+                    return
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                if set(query) - {"search"} or len(query.get("search", [])) > 1:
+                    self.answer(400, {"error": "only one optional search parameter is accepted"})
+                    return
+                self.answer(200, mcp.command_catalog(query.get("search", [""])[0]))
                 return
             if self.path != "/health":
                 self.answer(404, {"ok": False, "error": "unknown endpoint"})
@@ -102,7 +123,15 @@ def create_server(modeller=None, port=8765, dispatch=None):
                 return
             try:
                 with self.server.operation_lock:
-                    if self.path == "/api":
+                    if command_key is not None:
+                        if self.path != "/v1/run":
+                            self.answer(404, {"error": "unknown endpoint"})
+                            return
+                        if set(payload) != {"commands"}:
+                            raise ValueError("expected only a commands array")
+                        result = mcp.run_commands(modeller, payload["commands"])
+                        self.answer(422 if "error" in result else 200, result)
+                    elif self.path == "/api":
                         if set(payload) - {"verb", "arguments"}:
                             raise ValueError("use verb and optional arguments fields")
                         verb, arguments = payload.get("verb"), payload.get("arguments", [])
@@ -116,7 +145,7 @@ def create_server(modeller=None, port=8765, dispatch=None):
                         self.answer(200, result)
                     elif self.path.startswith("/tools/") and self.path.count("/") == 2:
                         name = self.path[len("/tools/"):]
-                        if name not in mcp.TOOLS:
+                        if name not in mcp.TOOLS or name in {"bim_command_list", "bim_command_run"}:
                             self.answer(404, {"ok": False, "error": "unknown tool"})
                             return
                         result = dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
