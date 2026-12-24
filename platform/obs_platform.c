@@ -151,6 +151,11 @@ int64_t obs_platform_executable_folder(char *buffer, int64_t size) {
  * thread, beside this executable only. Plain desktop builds return zero. */
 typedef int64_t (*obs_style_fn)(int64_t, char *, int64_t);
 static obs_style_fn obs_find_style(void) {
+    /* A managed workspace has no desktop user selection. Use the default
+     * style until the workspace supplies its own profile. */
+    const char *managed = getenv("OPENAEC_BEHEERD");
+    if (managed && strcmp(managed, "1") == 0) return NULL;
+
     char path[32768];
     int64_t length = obs_platform_executable_folder(path, sizeof path);
     if (length <= 0 || length + 40 >= (int64_t)sizeof path) return NULL;

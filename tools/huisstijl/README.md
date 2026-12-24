@@ -58,6 +58,18 @@ Compare the same files after selecting a test folder and after clearing it.
   `font_files`. SVG keeps Studio's usual lettering. Missing or unsupported
   assets retain the applicable defaults.
 - Without a selected style, exports should match the ordinary build exactly.
+- In a managed session (`OPENAEC_BEHEERD=1`), Studio skips the local
+  adapter even when a shared company folder is selected. Exports keep the
+  default style until the workspace supplies a profile. Restart in a regular
+  session to use the original selection again. The shared choice stays intact.
+
+Run the session check from the repository root with a GCC-compatible C
+compiler available as `cc` or selected by the `CC` environment variable.
+The check uses a temporary adapter and does not require a company account.
+
+```sh
+python -m unittest discover -s tools/tests -p test_style_session.py
+```
 
 The adapter only reads a cached choice. Studio never contacts the customer
 site. In-app account selection, custom company frame templates, stationery and
