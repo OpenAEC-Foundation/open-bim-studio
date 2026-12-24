@@ -7,6 +7,13 @@ over columns and cells supplied by its caller. The
 against the live editor and returns CSV with a row count. The adapter in
 `automation/bim_schedule_query.dl` supplies the model tables.
 
+The CLI, MCP and versioned HTTP service expose `schedule.schema` for
+column hints. Its optional `table` parameter accepts a name from the
+shared command catalogue. The adapter issues `SELECT * FROM ... LIMIT 0`
+for each requested table and reads only the native CSV header. A response
+with data rows or malformed or duplicate column names fails the request.
+The engine may still traverse the model, so request one table when known.
+
 The engine accepts one source and an optional ID-based inner join,
 projection, WHERE, GROUP BY,
 HAVING, ORDER BY, LIMIT and DISTINCT. It supports COUNT, SUM, AVG, MIN and

@@ -1145,6 +1145,33 @@ def export_ifc(arguments):
     return text_result(result)
 
 
+# Only these table identifiers may enter generated SQL. Column hints come
+# from the connected engine, including for tables with no data rows.
+SCHEDULE_TABLES = ("walls", "slabs", "columns", "beams", "openings", "spaces",
+                   "types", "levels", "properties", "groups", "group_members")
+
+
+def schedule_schema(arguments):
+    editor = current_modeller()
+    tables = {}
+    for name in SCHEDULE_TABLES:
+        if "table" in arguments and arguments["table"] != name:
+            continue
+        if tables:
+            check_agent_choice(editor)  # run_commands checked the first request
+        result = editor.request("schedule", f"SELECT * FROM {name} LIMIT 0")
+        rows, header = result.get("rows"), result.get("csv")
+        if (result.get("ok") is not True or type(rows) is not int or rows != 0
+                or not isinstance(header, str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]*(?:,[a-z][a-z0-9_]*)*(?:\r?\n)?", header)):
+            raise ToolError(f"Studio returned an invalid column header for {name}.")
+        fields = header.rstrip("\r\n").split(",")
+        if len(set(fields)) != len(fields):
+            raise ToolError(f"Studio returned duplicate columns for {name}.")
+        tables[name] = fields
+    return text_result({"ok": True, "tables": tables})
+
+
 def schedule_query(arguments):
     return text_result(current_modeller().request("schedule", arguments["sql"]))
 
@@ -1175,12 +1202,15 @@ MODEL_COMMANDS["app.folders"] = (
     "Show the configured readFolder and writeFolder. Empty values indicate no available grant.",
     {"type": "object", "properties": {}}, app_folders,
 )
+MODEL_COMMANDS["schedule.schema"] = (
+    "List live SQL column names in table order, even on an empty model. Omit table to list all tables. "
+    "Returns only column hints, without model values.",
+    {"type": "object", "properties": {"table": {"type": "string", "enum": list(SCHEDULE_TABLES)}}},
+    schedule_schema,
+)
 MODEL_COMMANDS["schedule.query"] = (
-    "Run one read-only SELECT on walls (id, type, level, length, height, type_id, level_id), levels (id, name, elevation), "
-    "slabs (id, type_id, level_id, thickness, area, net_area), columns (id, type_id, level_id, length), "
-    "beams (id, type_id, level_id, length), openings (id, type_id, host_id, offset, ifc_class, width, height, sill), "
-    "spaces (id, level_id, room_number, name, area, height, volume), types (id, name, ifc_class), "
-    "properties (element_id, set_name, name, value_type, value), groups (id, name, member_count) or group_members (group_id, name, member_id). "
+    "Run one read-only SELECT on " + ", ".join(SCHEDULE_TABLES) + ". "
+    "Use schedule.schema for current columns, e.g. slabs.net_area, spaces.volume or openings.ifc_class. "
     "Optional single INNER JOIN on qualified IDs, e.g. FROM walls JOIN properties ON walls.id = properties.element_id. "
     "Returns rows and CSV text. Lengths are metres. IDs are text.",
     {"type": "object", "properties": {"sql": {"type": "string", "description": "single-line SELECT, up to 1024 UTF-8 bytes"}},
@@ -1238,6 +1268,7 @@ KEYWORDS = {
     "system.types": "curtain facade recipes",
     "app.folders": "workspace paths directories permissions",
     "schedule.query": "sql report quantities storeys aggregate",
+    "schedule.schema": "fields tables columns hints metadata",
     "ifc.export": "exchange buildingsmart coordination ifc4 ifc43",
     "file.new": "create empty project initialize",
     "file.open": "load read project ifcx",

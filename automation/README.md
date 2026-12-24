@@ -195,6 +195,22 @@ HTTP adapter described below retains its previous behaviour.
 
 ## Read a schedule from the active model
 
+Ask `schedule.schema` for the available tables and their current column
+names. The command works even on an empty model. It returns a `tables`
+object keyed by table name, with columns in their native order. No model
+values are included. Omit `table` for all tables or supply one lowercase
+name for faster hints. For a private session, run the following in PowerShell.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+'{"commands":[{"command":"schedule.schema"}]}' | python $cli run
+'{"commands":[{"command":"schedule.schema","params":{"table":"walls"}}]}' | python $cli run
+```
+
+Use `run --app` for a connected editor. MCP accepts the same batches
+through `bim_command_run`. For HTTP, send `{}` or `{"table":"walls"}`
+to `POST /v1/tools/schedule.schema` with the configured bearer token.
+
 Use `schedule.query` in the CLI, MCP or versioned API. Enter one line of
 SQL, up to 1024 UTF-8 bytes. Studio reads one table from the current
 model and returns the number of data rows in `rows` and UTF-8 CSV text

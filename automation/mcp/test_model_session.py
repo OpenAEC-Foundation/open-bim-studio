@@ -213,6 +213,42 @@ class ModelSessionTests(unittest.TestCase):
         run("document.redo")
         self.assertEqual(plan()[0], wall)
 
+    def test_schedule_schema_matches_native_columns_without_changing_history(self):
+        import os
+        if not os.environ.get("OPEN_BIM_STUDIO_BINARY"):
+            self.skipTest("Set OPEN_BIM_STUDIO_BINARY to test the native --model-stdio session")
+        session = mcp.ModelSession()
+        self.addCleanup(session.close)
+
+        def run(action, **params):
+            result = mcp.run_commands(session, [{"command": action, "params": params}])
+            self.assertNotIn("error", result)
+            return result["results"][0]
+
+        run("file.new")
+        tables = run("schedule.schema")["tables"]
+        self.assertFalse(session.has_edits)
+        self.assertEqual(tables["walls"], ["id", "type", "level", "length", "height", "type_id", "level_id"])
+        self.assertIn("net_area", tables["slabs"])
+        self.assertIn("volume", tables["spaces"])
+        self.assertIn("ifc_class", tables["openings"])
+        self.assertIn("element_id", tables["properties"])
+        run("wall.create", x1=1, y1=2, x2=5, y2=2)
+        run("floor.create", x1=0, y1=0, x2=5, y2=4)
+        original = (run("document.inspect"), run("document.elements"))
+        self.assertEqual(run("schedule.schema")["tables"], tables)
+        for name, columns in tables.items():
+            reply = run("schedule.query", sql=f"SELECT * FROM {name} LIMIT 1")
+            self.assertEqual(reply["csv"].splitlines()[0].split(","), columns)
+            if name in ("walls", "slabs"):
+                self.assertEqual(reply["rows"], 1)
+        self.assertEqual((run("document.inspect"), run("document.elements")), original)
+        run("document.undo")
+        self.assertEqual(run("schedule.schema", table="slabs")["tables"], {"slabs": tables["slabs"]})
+        self.assertEqual(run("schedule.query", sql="SELECT * FROM slabs")["rows"], 0)
+        run("document.redo")
+        self.assertEqual(run("document.elements"), original[1])
+
     def test_ifc_export_uses_the_current_model_without_changing_history(self):
         import os
         if not os.environ.get("OPEN_BIM_STUDIO_BINARY"):
