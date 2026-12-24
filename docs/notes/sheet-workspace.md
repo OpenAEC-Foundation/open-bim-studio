@@ -122,9 +122,14 @@ book; for a sheet in no book it writes that sheet alone.
 2. Choose **View → Sheetview → Workshop pages → Update pages**. Each steel
    connection, reinforcement cage and wall reinforcement assembly gets a
    numbered page with its name or mark. Place the views you need on each page.
-3. After editing assemblies, choose **Update pages** again. The command adds
-   missing pages and updates linked titles. Running it twice on an unchanged
-   model leaves the undo history intact. **Ctrl+Z** reverses a whole update.
+3. Add, rename or delete assemblies in the editor. After the first update,
+   linked books follow these edits automatically. **Ctrl+Z** reverses the
+   edit and its page changes together. If a custom or duplicate page number
+   prevents safe renumbering, the edit stands and all books stay as they were.
+   Resolve the numbering and choose **Update pages** to catch up.
+4. Choose **Update pages** after changes made outside the editor, including
+   direct model or API edits. Repeating an update on an unchanged book leaves
+   the undo history intact.
 
 Use **Detach page** before giving a generated page a title of your own.
 It stays in the book and keeps its place for that assembly. **Pin page**
@@ -132,8 +137,8 @@ links its title again on the next update. If the source disappears, updating
 removes empty pinned pages. Detached pages and pages with placed views,
 title block edits or other overrides become ordinary pages.
 
-Automatic regeneration, assembly-specific views and wall panel drawings
-remain open under #135, #134 and #123. The properties panel still needs
+Assembly-specific views and wall panel drawings remain open under
+#135, #134 and #123. The properties panel still needs
 controls for the book name and prefix. The browser still needs drag sorting
 and collapsible books.
 
@@ -197,8 +202,11 @@ Commands **2282–2288** are the sheetview's: 2282 New sheetview, 2283 Add page,
 2288 PDF book (the window's).
 Workshop pages use **2493** Update pages, **2494** Detach page and **2495**
 Pin page. The sheet settings **2403100**, **2403101** and **2403102** hold
-the source ID, the detached flag and the originating book ID. A new book
-cannot take ownership of a sheet adopted from a dissolved book.
+the source ID, the detached flag and the originating book ID. When the last
+source disappears, the book also stores **2403102** on its own ID so it can
+resume updates after reopening. Regeneration or dissolving the book clears
+this marker. A new book cannot take ownership of a sheet adopted from a
+dissolved book.
 Sheet viewport title settings use **2400600 + viewport index**, stored on the
 sheet. Index shifts on delete and copy preserve this metadata. No model-format
 version bump is needed.
