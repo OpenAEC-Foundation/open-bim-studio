@@ -67,6 +67,17 @@ class CommandTests(unittest.TestCase):
         for bad in [0, -5, True, 1.5, "12"]:
             self.assertTrue(self.call("bim_command_search", max=bad)["isError"])
 
+    def test_search_common_drawing_and_grid_terms(self):
+        for phrase, target in [("drawings", "sheet.place_view"), ("axes", "grid.create"),
+                               ("spacings", "grid.repeat"), ("setting", "tool.options")]:
+            with self.subTest(search=phrase):
+                result = self.search(search=phrase)
+                self.assertEqual([row["id"] for row in result["commands"][:1]], [target])
+                self.assertNotIn("keywords", result["commands"][0])
+                catalog = mcp.command_catalog(phrase, launcher=True)["commands"]
+                self.assertEqual(catalog[0]["id"], target)
+                self.assertIn(phrase, catalog[0]["keywords"])
+
     def test_launcher_catalog_offline(self):
         import subprocess
         import sys
