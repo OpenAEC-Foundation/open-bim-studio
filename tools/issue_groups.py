@@ -18,6 +18,7 @@ GROUPS = {
     "IFCX en opslag": Group((161, 181, 132), ("exchange/ifcx/", "ui/editor/", "materials/"), (
         "exchange/ifcx/tests/file.dl", "exchange/ifcx/tests/ifcx_native.dl",
         "exchange/ifcx/tests/ifcx_binary.dl", "exchange/ifcx/tests/ifcx_lossless.dl",
+        "exchange/ifcx/tests/ifcx_projects.dl",
         "exchange/ifcx/tests/ifcx_contributions.dl", "exchange/ifcx/tests/ifcx_validation.dl",
         "structural/steel/tests/steel_library.dl", "ui/shell/tests/save_targets.dl")),
     "Opdrachten en SuperCloud": Group((130, 131, 165, 182), ("automation/", "ui/shell/"), (
