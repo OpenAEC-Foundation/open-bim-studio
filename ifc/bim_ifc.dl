@@ -23,10 +23,13 @@ class:
         nextEntity as an integer
         schema43 as a boolean
         projectSeed as a 64 bit unsigned integer
+        # Supplemental Axis entities have STEP numbers, but do not
+        # renumber the seeds of existing relationship and property IDs.
+        axisEntities as an integer
 
 local function a new bim step writer:
     execute:
-        return @intrinsic("construct", a bim step writer record, the string form of "", 1, false, 0 as a 64 bit unsigned integer)
+        return @intrinsic("construct", a bim step writer record, the string form of "", 1, false, 0 as a 64 bit unsigned integer, 0)
 
 # Appends one entity and returns its instance number.
 local function write bim entity {a string:body} to {a pointer to a bim step writer record:writer}:
@@ -312,7 +315,7 @@ local function relate bim {string:relation} named {integer:kind} from {integer:r
     execute:
         if (the length of related) = 0:
             return nothing
-        set body to (relation + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kind of ((writer's nextEntity) as a 64 bit integer))
+        set body to (relation + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kind of ((writer's nextEntity - writer's axisEntities) as a 64 bit integer))
         if relatingFirst:
             set body to (((body + (the string form of ",$,$,$,")) + (the bim reference text of relating)) + (the string form of ",")) + (the bim ifc list of related)
         else:
@@ -322,7 +325,7 @@ local function relate bim {string:relation} named {integer:kind} from {integer:r
 # A relationship with a single related object (voids and fills).
 local function relate bim single {string:relation} named {integer:kind} from {integer:relating} to {integer:relatedOne} in {a pointer to a bim step writer record:writer}:
     execute:
-        set body to (relation + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kind of ((writer's nextEntity) as a 64 bit integer))
+        set body to (relation + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kind of ((writer's nextEntity - writer's axisEntities) as a 64 bit integer))
         set body to (((body + (the string form of ",$,$,$,")) + (the bim reference text of relating)) + (the string form of ",")) + (the bim reference text of relatedOne)
         ignore write bim entity (body + (the string form of ")")) to writer
 
@@ -510,7 +513,7 @@ local function the bim pset entity {a string:wantedSet} of {a pointer to a list:
             if entry's setName = wantedSet:
                 set propertyBody to ((the string form of "IFCPROPERTYSINGLEVALUE(") + (the bim label text of entry's name)) + (the string form of ",$,")
                 append (write bim entity ((propertyBody + (the written bim pset value of entry)) + (the string form of ",$)")) to writer) to propertyNumbers
-        set setBody to ((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 50 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,")
+        set setBody to ((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 50 of ((writer's nextEntity - writer's axisEntities) as a 64 bit integer))) + (the string form of ",$,")
         set psetNumber to write bim entity ((((setBody + (the bim label text of wantedSet)) + (the string form of ",$,")) + (the bim ifc list of propertyNumbers)) + (the string form of ")")) to writer
         free propertyNumbers
         return psetNumber
@@ -1129,6 +1132,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 append (write bim entity ((meshBody + (the bim reference text of meshShape)) + (the string form of ",$,$)")) to w) to containedNumbers
                 append meshValue's id to containedOwners
                 append levelFound's position to containedStoreys
+        set axisContext to 0
         loop assemblyKind from 0 to 3:
             set count to the length of (modelValue's stairs's values)
             if assemblyKind = 1:
@@ -1141,6 +1145,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 set assemblyLevel to 0 as a 64 bit integer
                 set assemblyClass to the string form of "IfcStair"
                 set assemblyName to the string form of "Stair"
+                set assemblyShape to 0
                 if assemblyKind = 0:
                     set stairValue to the item at cursor in (modelValue's stairs's values)
                     set assemblyParts to the bim parts of stair stairValue in modelValue
@@ -1164,7 +1169,35 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 if levelFound's valid and ((the length of (assemblyParts's values)) > 0):
                     set elevation to (the item at levelFound's position in (modelValue's levels's values))'s elevation
                     set assemblyLocal to the bim ifc placement at height 0.0 relative to (the item at levelFound's position in storeyPlacements) in w
-                    set assembly to the bim ifc element assemblyClass named assemblyName for assemblyId as kind 31 at assemblyLocal shaped 0 typed (the bim ifc stair type of assemblyId in modelValue) with w
+                    if assemblyKind = 2:
+                        # An aggregated IfcCurtainWall has no Body of its own.
+                        # Its optional 2D Axis keeps the exact circular sketch
+                        # alongside the members' and panels' geometry (#71).
+                        set axisValue to (the bim placed system (the item at cursor in (modelValue's curtains's values)) in modelValue)'s curtain
+                        if (the absolute value of axisValue's bulge) > 1e-9:
+                            set chordLength to the cad distance from axisValue's start to axisValue's finish
+                            if chordLength > 1e-9:
+                                set firstAxisEntity to w's nextEntity
+                                if axisContext = 0:
+                                    set axisContext to write bim entity (formatted "IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Axis','Model',*,*,*,*,#{context},$,.GRAPH_VIEW.,$)") to w
+                                # The signed sagitta is measured to the right of
+                                # the chord, as in the bim system path.
+                                set dx to axisValue's finish's x - axisValue's start's x
+                                set dy to axisValue's finish's y - axisValue's start's y
+                                set midX to ((axisValue's start's x + axisValue's finish's x) * 0.5) + (axisValue's bulge * (dy / chordLength))
+                                set midY to ((axisValue's start's y + axisValue's finish's y) * 0.5) - (axisValue's bulge * (dx / chordLength))
+                                set startPair to formatted "({the bim real text of axisValue's start's x},{the bim real text of axisValue's start's y})"
+                                set middlePair to formatted "({the bim real text of midX},{the bim real text of midY})"
+                                set finishPair to formatted "({the bim real text of axisValue's finish's x},{the bim real text of axisValue's finish's y})"
+                                set axisEnding to the string form of "))"
+                                if use43:
+                                    set axisEnding to the string form of "),$)"
+                                set axisPoints to write bim entity (formatted "IFCCARTESIANPOINTLIST2D(({startPair},{middlePair},{finishPair}{axisEnding}") to w
+                                set arcCurve to write bim entity (formatted "IFCINDEXEDPOLYCURVE(#{axisPoints},(IFCARCINDEX((1,2,3))),.F.)") to w
+                                set axisRep to write bim entity (formatted "IFCSHAPEREPRESENTATION(#{axisContext},'Axis','Curve2D',(#{arcCurve}))") to w
+                                set assemblyShape to write bim entity (formatted "IFCPRODUCTDEFINITIONSHAPE($,$,(#{axisRep}))") to w
+                                set w's axisEntities to w's axisEntities + (w's nextEntity - firstAxisEntity)
+                    set assembly to the bim ifc element assemblyClass named assemblyName for assemblyId as kind 31 at assemblyLocal shaped assemblyShape typed (the bim ifc stair type of assemblyId in modelValue) with w
                     append assembly to containedNumbers
                     append assemblyId to containedOwners
                     append levelFound's position to containedStoreys
