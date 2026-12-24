@@ -115,11 +115,22 @@ undo step.
 | Table | Columns |
 |---|---|
 | `walls` | `id`, `type`, `level`, `length`, `height` |
+| `slabs` | `id`, `type_id`, `level_id`, `thickness`, `area`, `net_area` |
+| `columns`, `beams` | `id`, `type_id`, `level_id`, `length` |
+| `openings` | `id`, `type_id`, `host_id`, `offset`, `ifc_class`, `width`, `height`, `sill` |
+| `spaces` | `id`, `level_id`, `room_number`, `name`, `area`, `height`, `volume` |
+| `types` | `id`, `name`, `ifc_class` |
 | `levels` | `id`, `name`, `elevation` |
 | `groups` | `id`, `name`, `member_count` |
 | `group_members` | `group_id`, `name`, `member_id` |
 
-Lengths are in metres along the wall centreline. IDs are decimal strings.
+Lengths are in metres, areas in m² and volumes in m³. Walls use centreline
+length and beams and columns use the 3D distance between their ends.
+For floors, `SELECT SUM(net_area) FROM slabs` deducts the holes from the
+plan area. Spaces use the outline area multiplied by the room height.
+The `openings` table lists hosted windows and doors. The `types` table
+covers planar, linear and opening types and gives the IFC class of their
+instances. IDs are decimal strings.
 Use quotes when filtering by ID. The following PowerShell example uses
 the API folder configured above.
 

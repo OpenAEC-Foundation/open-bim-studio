@@ -153,6 +153,10 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(descriptor["needs_app"])
         self.assertFalse(descriptor["changes"])
         self.assertEqual(descriptor["params"]["required"], ["sql"])
+        for table in ("walls", "slabs", "columns", "beams", "openings", "spaces", "types", "levels", "groups", "group_members"):
+            self.assertIn(table + " (", descriptor["description"])
+        for quantity in ("net_area", "volume", "ifc_class"):
+            self.assertIn(quantity, descriptor["description"])
         sql = "SELECT name, member_count FROM groups"
         reply = self.call("bim_command_run", commands=[{"command": "schedule.query", "params": {"sql": sql}}])
         self.assertEqual(json.loads(reply["content"][0]["text"])["results"][0]["verb"], "schedule")
