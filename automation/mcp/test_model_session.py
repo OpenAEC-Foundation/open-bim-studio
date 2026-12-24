@@ -213,6 +213,42 @@ class ModelSessionTests(unittest.TestCase):
         run("document.redo")
         self.assertEqual(plan()[0], wall)
 
+    def test_ifc_export_uses_the_current_model_without_changing_history(self):
+        import os
+        if not os.environ.get("OPEN_BIM_STUDIO_BINARY"):
+            self.skipTest("Set OPEN_BIM_STUDIO_BINARY to test the native --model-stdio session")
+        session = mcp.ModelSession()
+        self.addCleanup(session.close)
+
+        def run(action, **params):
+            result = mcp.run_commands(session, [{"command": action, "params": params}])
+            self.assertNotIn("error", result)
+            return result["results"][0]
+
+        self.assertIn("IFCPROJECT(", run("ifc.export")["step"])
+        run("file.new")
+        run("wall.create", x1=1, y1=2, x2=5, y2=2)
+        run("floor.create", x1=0, y1=0, x2=5, y2=4)
+        original = (run("document.inspect"), run("document.elements"))
+        for options, schema in [({}, "IFC4"), ({"schema": "IFC4.3"}, "IFC4X3_ADD2"),
+                                ({"schema": "IFC4X3_ADD2"}, "IFC4X3_ADD2")]:
+            with self.subTest(schema=options):
+                result = run("ifc.export", **options)
+                step = result["step"]
+                self.assertEqual(result["schema"], schema)
+                self.assertTrue(step.startswith("ISO-10303-21;"))
+                self.assertIn(f"FILE_SCHEMA(('{schema}'));", step)
+                self.assertRegex(step, r"=IFCWALL(?:STANDARDCASE)?\(")
+                self.assertIn("=IFCSLAB(", step)
+                self.assertTrue(step.rstrip().endswith("END-ISO-10303-21;"))
+        self.assertEqual(original, (run("document.inspect"), run("document.elements")))
+        with self.assertRaises(mcp.ToolError):
+            session.request("ifcexport", "IFC2X3")
+        run("document.undo")
+        self.assertNotIn("=IFCSLAB(", run("ifc.export")["step"])
+        run("document.redo")
+        self.assertIn("=IFCSLAB(", run("ifc.export")["step"])
+
     def test_native_session_cannot_acknowledge_a_deferred_window_save(self):
         import os
         import tempfile

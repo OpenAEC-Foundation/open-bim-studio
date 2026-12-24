@@ -91,6 +91,21 @@ Windows allows Unicode source names and requires an ASCII temporary
 directory path for the native reader. Use the desktop for binary IFCX or
 to update an existing destination.
 
+Use `ifc.export` in a private session for an IFC exchange document. It
+returns the current model as STEP text in `step` and the IFC identifier
+in `schema`. The default is `IFC4`. For IFC 4.3, use `IFC4.3` or its
+canonical identifier `IFC4X3_ADD2`. The command accepts no input or output
+path and writes no file on the service. Decide where to keep the returned
+text in your own client. Use `file.save` for an editable IFCX copy.
+
+```json
+{"commands":[
+  {"command":"file.new"},
+  {"command":"wall.create","params":{"x1":0,"y1":0,"x2":5,"y2":0}},
+  {"command":"ifc.export","params":{"schema":"IFC4.3"}}
+]}
+```
+
 To edit one element without a window, read `document.elements`, pass its
 ID to `selection.set` and look up the editable codes in `selection.inspect`.
 Check `tool.options` and the unit shown for the property before entering a
