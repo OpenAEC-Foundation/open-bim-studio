@@ -64,7 +64,15 @@ fn prepare(opened: &str, mut base: Value, mut ours: Value, current: &str, copy: 
     let disk = parse(current)?;
     let old = schema_uri(&source)?;
     let new = schema_uri(&ours)?.ok_or("Missing Studio schema import")?;
-    if schema_uri(&disk)? != old && schema_uri(&disk)? != Some(new) {
+    let version = ours["header"]["openaecSchema"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or("Missing header.openaecSchema")?;
+    if new != format!("{PREFIX}{version}/openaec.ifcx") {
+        return Err("header.openaecSchema does not match the OpenAEC schema import".into());
+    }
+    let disk_schema = schema_uri(&disk)?;
+    if disk_schema != old && disk_schema != Some(new) {
         return Err("Another application changed the schema import".into());
     }
     // Only migrate Studio's schema reference. Leave every unrelated import
@@ -249,5 +257,49 @@ mod tests {
             .unwrap();
         assert!(disk.contains("keep"));
         assert_eq!(disk.matches("2026.52.1").count(), 2);
+    }
+
+    #[test]
+    fn inconsistent_export_version_is_rejected_before_save_or_copy() {
+        let (opened, base, mut ours) = sample();
+        ours["data"][0]["attributes"]["wall"]["height"] = json!(4);
+        for bad in [json!("2026.52.0"), json!(""), Value::Null] {
+            ours["header"]["openaecSchema"] = bad;
+            for copy in [false, true] {
+                assert!(prepare(&opened, base.clone(), ours.clone(), &opened, copy)
+                    .unwrap_err()
+                    .contains("header.openaecSchema"));
+            }
+        }
+    }
+
+    #[test]
+    fn second_edit_keeps_remote_fields_and_still_detects_a_clash() {
+        let (opened, base, mut ours) = sample();
+        let other = opened.replace("\"foreign\":", "\"office\":1.50,\"foreign\":");
+        ours["data"][0]["attributes"]["wall"]["height"] = json!(4);
+        let (saved, snapshot) = prepare(&opened, base, ours.clone(), &other, false)
+            .unwrap()
+            .unwrap();
+        let mut next = ours.clone();
+        next["data"][0]["attributes"]["wall"]["height"] = json!(5);
+        let (again, _) = prepare(&snapshot, ours.clone(), next.clone(), &saved, false)
+            .unwrap()
+            .unwrap();
+        assert!(again.contains("1.50"));
+        assert!(again.contains("0.12345678901234567890123"));
+        assert_eq!(
+            parse(&again).unwrap()["data"][0]["attributes"]["wall"]["height"],
+            5
+        );
+        let mut colleague = ours.clone();
+        colleague["data"][0]["attributes"]["wall"]["height"] = json!(6);
+        let (competing, _) = prepare(&saved, ours.clone(), colleague, &saved, false)
+            .unwrap()
+            .unwrap();
+        assert_ne!(saved, competing);
+        assert!(prepare(&snapshot, ours, next, &competing, false)
+            .unwrap_err()
+            .contains("wall"));
     }
 }
