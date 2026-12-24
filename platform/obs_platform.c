@@ -913,10 +913,10 @@ int64_t obs_platform_start_process(const char *arguments, const char *environmen
  * how it ended (its exit code, 0 to 255; 128 plus the signal that ended it;
  * 127 when the program could not be run, 126 when its folder or log could
  * not be opened) and the handle is let go. */
-int64_t obs_platform_process_status(int64_t handle) {
+static int64_t obs_platform_read_status(int64_t handle, int blocking) {
 #ifdef _WIN32
 	HANDLE process = (HANDLE)(uintptr_t)handle;
-	if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT)
+	if (WaitForSingleObject(process, blocking ? INFINITE : 0) == WAIT_TIMEOUT)
 		return -1;
 	DWORD code = 255;
 	GetExitCodeProcess(process, &code);
@@ -924,7 +924,10 @@ int64_t obs_platform_process_status(int64_t handle) {
 	return (int64_t)(code & 0xffffu);
 #else
 	int status = 0;
-	pid_t ended = waitpid((pid_t)handle, &status, WNOHANG);
+	pid_t ended;
+	do {
+		ended = waitpid((pid_t)handle, &status, blocking ? 0 : WNOHANG);
+	} while (ended < 0 && errno == EINTR);
 	if (ended == 0)
 		return -1;
 	if (ended < 0)
@@ -935,6 +938,17 @@ int64_t obs_platform_process_status(int64_t handle) {
 		return 128 + WTERMSIG(status);
 	return 255;
 #endif
+}
+
+int64_t obs_platform_process_status(int64_t handle) {
+	return obs_platform_read_status(handle, 0);
+}
+
+/* The drawing import needs the complete conversion before it creates an
+ * undo step. Use the same argument handling as the extension processes. */
+int64_t obs_platform_run_converter(const char *arguments, const char *logPath) {
+	int64_t handle = obs_platform_start_process(arguments, "", ".", logPath);
+	return handle < 0 ? -1 : obs_platform_read_status(handle, 1);
 }
 
 /* Stops the process `handle` names at once (with what it started, where

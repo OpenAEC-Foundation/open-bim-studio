@@ -965,76 +965,118 @@ function the bim file picked titled {a string:title} among {a string:filters} sa
             set pickedPath to the substring of pickedPath from 0 spanning ((the length of pickedPath) - 1) bytes
         return pickedPath
 
-# The drawing at `path` (DXF, DWG or PDF, read by the script at `script`,
-# `import/drawing_to_lines.py`) added to the active storey as sketch lines,
-# as one undoable step. The number of lines, or -1 with the reason in the
-# message.
-function import bim native dxf at {a string:path} in {a pointer to a bim editor record:editor}:
-    execute:
-        set source to the bim dxf file content at path
-        if source's valid = false:
-            set editor's message to the string form of "DXF could not be read or exceeds the 64 MB limit"
-            return -1
-        set reading to the bim dxf reference read from source's text
-        if reading's valid = false:
-            set editor's message to reading's message
-            return -1
-        set pathParts to path split at "/"
-        set title to (the string form of "DXF: ") + (the item at ((the length of pathParts) - 1) in pathParts)
-        free pathParts
-        begin bim transaction in (the address of (editor's documentValue))
-        set fresh to add bim dxf reference reading named title from path on editor's levelId to (the address of (editor's documentValue's current))
-        if fresh = the bim refused id:
-            roll back bim transaction in (the address of (editor's documentValue))
-            set editor's message to the string form of "DXF reference could not be placed; import rolled back"
-            return -1
-        commit bim transaction in (the address of (editor's documentValue))
-        select bim editor bim instance picked numbered fresh in editor
-        set editor's viewsDirty to true
-        set editor's message to reading's message
-        return the length of (reading's segments's values)
+# Read just the start of the drawing to recognise an ASCII DXF even if
+# the user selected it through a different drawing filter. The DXF reader
+# remains responsible for validating the complete document and its limits.
+to get bim drawing {a string:path} is a native dxf:
+    set byName to false
+    if (the length of path) >= 4:
+        set byName to (the uppercase form of (the substring of path from ((the length of path) - 4) spanning 4 bytes)) = (the string form of ".DXF")
+    set handle to @intrinsic("call", "libc", "fopen", a pointer to a byte, the data of path, "rb")
+    if handle = (0 as a pointer to a byte):
+        return byName
+    set prefix to a new string buffer containing 1024 bytes
+    set got to @intrinsic("call", "libc", "fread", a word sized integer, the data of prefix, 1 as a word sized integer, 1024 as a word sized integer, handle)
+    ignore @intrinsic("call", "libc", "fclose", integer, handle)
+    set head to the substring of prefix from 0 spanning (got as an integer) bytes
+    if (the index of "%PDF-" in head) = 0:
+        return false
+    if ((the length of head) >= 6) and ((the index of "AC" in head) = 0):
+        loop pos from 2 to 6:
+            set digit to the substring of head from pos spanning 1 bytes
+            if (the index of digit in (the string form of "0123456789")) < 0:
+                return byName
+        return false
+    if byName:
+        return true
+    set lines to ((head with "\r" replaced by "") with "\t" replaced by " ") split at "\n"
+    if (the length of lines) < 3:
+        return false
+    set groupCode to (the item at 0 in lines) with " " replaced by ""
+    set section to (the item at 1 in lines) with " " replaced by ""
+    return (groupCode = (the string form of "0")) and (section = (the string form of "SECTION"))
 
-function import bim drawing at {a string:path} through {a string:script} in {a pointer to a bim editor record:editor}:
-    execute:
-        if (the length of path) >= 4:
-            if (the uppercase form of (the substring of path from ((the length of path) - 4) spanning 4 bytes)) = (the string form of ".DXF"):
-                return import bim native dxf at path in editor
-        # Legacy PDF/DWG fallback uses the platform scratch directory.
-        set linesPath to (the bim scratch folder) + (the string form of "/open-bim-studio-lines.txt")
-        set command to (((the string form of "python3 '") + script) + ((the string form of "' '") + path)) + ((the string form of "' > ") + (linesPath + (the string form of " 2>&1")))
-        if bim app runs on windows:
-            set command to (((the string form of "python \"") + script) + ((the string form of "\" \"") + path)) + ((the string form of "\" > \"") + (linesPath + (the string form of "\" 2>&1")))
-        ignore @intrinsic("call", "libc", "system", integer, the data of command)
-        set reading to the bim file content at linesPath
-        if reading's valid = false:
-            set editor's message to the string form of "Import refused: the drawing could not be read"
-            return -1
-        set rows to reading's text split at "\n"
-        if ((the length of rows) = 0) or ((the item at 0 in rows) != (the string form of "bimlines 1")):
-            set editor's message to the string form of "Import refused: the drawing could not be read"
-            if (the length of rows) > 0:
-                set editor's message to (the string form of "Import refused: ") + (the item at 0 in rows)
-            return -1
-        set added to 0
-        begin bim transaction in (the address of (editor's documentValue))
-        loop rowCursor from 1 to the length of rows:
-            set fields to (the item at rowCursor in rows) split at " "
-            if ((the length of fields) = 5) and ((the item at 0 in fields) = (the string form of "l")):
-                set fromX to the bim real reading of (the item at 1 in fields)
-                set fromY to the bim real reading of (the item at 2 in fields)
-                set toX to the bim real reading of (the item at 3 in fields)
-                set toY to the bim real reading of (the item at 4 in fields)
-                if (fromX's valid and fromY's valid) and (toX's valid and toY's valid):
-                    set made to add bim line on editor's levelId from (a cad vector2 with x fromX's value and y fromY's value) to (a cad vector2 with x toX's value and y toY's value) to (the address of (editor's documentValue's current))
-                    if made != the bim refused id:
-                        set added to added + 1
-        if added = 0:
-            roll back bim transaction in (the address of (editor's documentValue))
-            set editor's message to the string form of "Import: the drawing has no lines"
-            return 0
-        commit bim transaction in (the address of (editor's documentValue))
-        set editor's message to ((the string form of "Imported ") + (the string form of added)) + (the string form of " lines as sketch lines on this storey")
-        return added
+# Keep the source path for relinking. Only the file name is a display label.
+to get import bim native dxf at {a string:path} in {a pointer to a bim editor record:editor}:
+    set source to the bim dxf file content at path
+    if source's valid = false:
+        set editor's message to the string form of "DXF could not be read or exceeds the 64 MB limit"
+        return -1
+    set reading to the bim dxf reference read from source's text
+    if reading's valid = false:
+        set editor's message to reading's message
+        return -1
+    set displayPath to path with "\\" replaced by "/"
+    set pathParts to displayPath split at "/"
+    set title to (the string form of "DXF: ") + (the item at ((the length of pathParts) - 1) in pathParts)
+    free pathParts
+    begin bim transaction in (the address of (editor's documentValue))
+    set fresh to add bim dxf reference reading named title from path on editor's levelId to (the address of (editor's documentValue's current))
+    if fresh = the bim refused id:
+        roll back bim transaction in (the address of (editor's documentValue))
+        set editor's message to the string form of "DXF reference could not be placed; import rolled back"
+        return -1
+    commit bim transaction in (the address of (editor's documentValue))
+    select bim editor bim instance picked numbered fresh in editor
+    set editor's viewsDirty to true
+    set editor's message to reading's message
+    return the length of (reading's segments's values)
+
+# Import a native reference or add the converter's lines in one transaction.
+to get import bim drawing at {a string:path} through {a string:script} in {a pointer to a bim editor record:editor}:
+    # The platform starts a program with one argument per line. Reject a
+    # separator inside a path. Never reuse another session's converter log.
+    if ((the length of path) = 0) or (((the index of "\n" in path) >= 0) or ((the index of "\r" in path) >= 0)):
+        set editor's message to the string form of "Import refused: invalid drawing path"
+        return -1
+    if bim drawing path is a native dxf:
+        return import bim native dxf at path in editor
+    if (((the index of "\n" in script) >= 0) or ((the index of "\r" in script) >= 0)) or ((the length of script) = 0):
+        set editor's message to the string form of "Import refused: invalid converter path"
+        return -1
+    set processNumber to @intrinsic("call", "obs_platform", "obs_platform_process_id", a 64 bit integer)
+    set linesPath to ((the bim scratch folder) + (the string form of "/open-bim-studio-lines-")) + ((the string form of processNumber) + (the string form of ".txt"))
+    set program to the string form of "python3\n"
+    if bim app runs on windows:
+        set program to the string form of "python\n"
+    set arguments to ((program + script) + (the string form of "\n")) + path
+    set status to @intrinsic("call", "obs_platform", "obs_platform_run_converter", a 64 bit integer, the data of arguments, the data of linesPath)
+    set reading to the bim file content at linesPath
+    ignore @intrinsic("call", "libc", "remove", integer, the data of linesPath)
+    if (reading's valid = false) or (status < (0 as a 64 bit integer)):
+        set editor's message to the string form of "Import refused: the drawing converter could not start"
+        return -1
+    set rows to (reading's text with "\r\n" replaced by "\n") split at "\n"
+    if (status != (0 as a 64 bit integer)) or ((the length of rows) = 0):
+        set editor's message to the string form of "Import refused: the drawing conversion failed"
+        if (the length of rows) > 0:
+            set firstLine to the item at 0 in rows
+            if (the index of "error " in firstLine) = 0:
+                set editor's message to (the string form of "Import refused: ") + firstLine
+        return -1
+    if (the item at 0 in rows) != (the string form of "bimlines 1"):
+        set editor's message to the string form of "Import refused: the drawing could not be read"
+        return -1
+    set added to 0
+    begin bim transaction in (the address of (editor's documentValue))
+    loop rowCursor from 1 to the length of rows:
+        set fields to (the item at rowCursor in rows) split at " "
+        if ((the length of fields) = 5) and ((the item at 0 in fields) = (the string form of "l")):
+            set fromX to the bim real reading of (the item at 1 in fields)
+            set fromY to the bim real reading of (the item at 2 in fields)
+            set toX to the bim real reading of (the item at 3 in fields)
+            set toY to the bim real reading of (the item at 4 in fields)
+            if (fromX's valid and fromY's valid) and (toX's valid and toY's valid):
+                set made to add bim line on editor's levelId from (a cad vector2 with x fromX's value and y fromY's value) to (a cad vector2 with x toX's value and y toY's value) to (the address of (editor's documentValue's current))
+                if made != the bim refused id:
+                    set added to added + 1
+    if added = 0:
+        roll back bim transaction in (the address of (editor's documentValue))
+        set editor's message to the string form of "Import: the drawing has no lines"
+        return 0
+    commit bim transaction in (the address of (editor's documentValue))
+    set editor's message to ((the string form of "Imported ") + (the string form of added)) + (the string form of " lines as sketch lines on this storey")
+    return added
 
 # ---------------------------------------------------------------- type library
 
