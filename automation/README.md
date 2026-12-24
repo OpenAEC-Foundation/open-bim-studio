@@ -67,9 +67,15 @@ The destination must be an absolute path under the configured write
 folder. Its parent must exist and support hard links. On Windows this
 command currently requires an ASCII path, including the folder names.
 
-To edit a copy of an existing project, run `file.open` as the first model
-command in a fresh private session. Use an absolute path to an uncompressed
-`.ifcx` inside the configured `readFolder`. The editor checks a temporary
+Use `file.new` to create a blank project and get its initial state.
+`file.new` and `file.open` can replace an unedited private model. A failed
+replacement keeps the previous model available. After an edit, even after
+undo or saving a copy, start a separate private session for another project.
+This protects the current model and its undo and redo history. Save any work
+you want to keep before ending a session.
+
+Use `file.open` with an absolute path to an uncompressed `.ifcx` inside
+the configured `readFolder`. The editor checks a temporary
 copy so the source directory stays untouched. A failed open allows a retry.
 For example, replace these paths with paths inside your granted folders.
 
@@ -84,6 +90,14 @@ For example, replace these paths with paths inside your granted folders.
 Windows allows Unicode source names and requires an ASCII temporary
 directory path for the native reader. Use the desktop for binary IFCX or
 to update an existing destination.
+
+To edit one element without a window, read `document.elements`, pass its
+ID to `selection.set` and look up the editable codes in `selection.inspect`.
+Check `tool.options` and the unit shown for the property before entering a
+length. For a wall height of 2.8 metres, use `2.8` in a metre project or
+`2800` in a millimetre project. Do not rely on a unit suffix to convert a value.
+`document.undo` reverses the edit. `ribbon.buttons` lists the available
+buttons without opening a window. Pressing a button still needs the desktop.
 
 Run `bim-cli commands --json` for the offline launcher catalogue, including
 English keywords. `bim-cli commands --search "grid spacing"` ranks matching
@@ -244,7 +258,7 @@ their previous behaviour.
 
 These checks cover the Python adapters. Keep the native API directory
 private. Automatic desktop launch from the command adapter, a settings
-panel and document commands such as `file.open` are still pending.
+panel and a window-free document preview are still pending.
 
 ## Managed desktop sessions
 

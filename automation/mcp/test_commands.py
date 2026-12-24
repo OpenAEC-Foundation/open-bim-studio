@@ -26,6 +26,17 @@ class CommandTests(unittest.TestCase):
         self.assertIn("result", reply)
         return reply["result"]
 
+    def test_headless_commands_are_discoverable_without_a_window(self):
+        for name in ("file.new", "selection.set", "tool.options", "ribbon.buttons"):
+            descriptor, = mcp.command_catalog(name)["commands"]
+            self.assertFalse(descriptor["needs_app"], name)
+            self.assertEqual(descriptor["id"], name)
+        self.assertEqual(mcp.command_catalog("empty project")["commands"][0]["id"], "file.new")
+        self.assertTrue(mcp.command_catalog("file.new")["commands"][0]["changes"])
+        self.assertEqual(mcp.run_commands(self.editor, [{"command": "selection.set", "params": {"id": 8}}]),
+                         {"results": [{"ok": True, "verb": "select"}]})
+        self.assertEqual(self.requests, [("select", 8)])
+
     def test_discovery_and_search(self):
         payload = self.call("bim_command_list", search="DOCUMENT.INSPECT")
         commands = json.loads(payload["content"][0]["text"])["commands"]
