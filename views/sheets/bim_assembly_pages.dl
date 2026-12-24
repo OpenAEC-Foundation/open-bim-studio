@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: MPL-2.0
+# Explicit regeneration of an existing workshop sheetview (#135).
+import views/sheets/bim_sheet.dl
+
+# The existing integer settings store keeps the association on the sheet.
+# Viewport titles occupy 2400600 + index (up to 1000 placements in a file).
+# A positive link is the original element ID, never its position or mark.
+bim assembly page source setting means: 2403100
+bim detached assembly page setting means: 2403101
+bim assembly page book setting means: 2403102
+
+to unlink bim assembly page {a 64 bit integer:pageId} in {a pointer to a bim model record:target}:
+    set bim setting (bim assembly page source setting) of pageId to (the bim refused id) keeping false in target
+    set bim setting (bim assembly page book setting) of pageId to (the bim refused id) keeping false in target
+    if (the bim setting (bim detached assembly page setting) of pageId in (@intrinsic("dereference", target)))'s found:
+        set bim setting (bim detached assembly page setting) of pageId to (the bim refused id) keeping false in target
+
+# The detached sheet still claims the source in this book. Its title
+# becomes manual until explicitly pinned and refreshed. The caller owns
+# the model transaction, as with the other sheet placement operations.
+to get set bim assembly page {a 64 bit integer:pageId} pinned {boolean:pinned} in {a pointer to a bim model record:target}:
+    set link to the bim setting (bim assembly page source setting) of pageId in (@intrinsic("dereference", target))
+    if (not link's found) or (link's value <= (0 as a 64 bit integer)):
+        return false
+    set origin to the bim setting (bim assembly page book setting) of pageId in (@intrinsic("dereference", target))
+    if (not origin's found) or (origin's value <= (0 as a 64 bit integer)):
+        return false
+    if (the bim sheetview of sheet pageId in (@intrinsic("dereference", target))) != origin's value:
+        return false
+    if (the bim sheetview listed on sheet pageId in (@intrinsic("dereference", target))) != the bim refused id:
+        return false
+    set detached to the bim setting (bim detached assembly page setting) of pageId in (@intrinsic("dereference", target))
+    if detached's found = pinned:
+        set bim setting (bim detached assembly page setting) of pageId to (1 as a 64 bit integer) keeping (not pinned) in target
+    return true
+
+class:
+    patterns:
+        [a|] bim workshop source record
+    members:
+        id as a 64 bit integer
+        title as a string
+
+# Match the IfcElementAssembly cases in exchange/ifcx/bim_ifcx.dl. A model
+# group is an IfcGroup. Single bars and meshes are separate IFC classes.
+to get the bim fabrication subjects in {bim model record:modelValue}:
+    set sources to a cad topology list of a bim workshop source record
+    for each node in (modelValue's connections's values):
+        append (@intrinsic("construct", a bim workshop source record, node's id, node's name)) to (sources's values)
+    for each bars in (modelValue's reinforcements's values):
+        if bars's kind is one of 1 and 5:
+            append (@intrinsic("construct", a bim workshop source record, bars's id, bars's mark)) to (sources's values)
+    return sources
+
+# There are no automatically placed views in this rule. Every placed view
+# belongs to the user. Protect title block edits, revisions and overrides too.
+to get bim assembly page {bim sheet record:sheetValue} holds user work in {bim model record:modelValue}:
+    if (the length of (sheetValue's viewports's values)) > 0:
+        return true
+    for each fieldValue in (modelValue's properties's values):
+        if fieldValue's elementId = sheetValue's id:
+            return true
+    for each option in (modelValue's settings's values):
+        if (option's elementId = sheetValue's id) and ((option's code != bim assembly page source setting) and (option's code != bim assembly page book setting)):
+            return true
+    return false
+
+# Run inside the single document transaction below. A negative result
+# refuses the entire change, including any earlier additions or removals.
+to get the bim workshop changes for sheetview {a 64 bit integer:bookId} in {a pointer to a bim model record:target}:
+    set found to the bim sheetview index of bookId in (@intrinsic("dereference", target))
+    if not found's valid:
+        return -1
+    if (the length of (the bim sheetview fault in (@intrinsic("dereference", target)))) > 0:
+        return -1
+    set bookValue to the item at found's position in (target's sheetviews's values)
+    set originalPages to the cad clone of bookValue's pages
+    set sources to the bim fabrication subjects in (@intrinsic("dereference", target))
+    set matched to a cad topology list of a 64 bit integer
+    for each source in (sources's values):
+        if source's id <= (0 as a 64 bit integer):
+            return -1
+        loop earlier from 0 to the length of (matched's values):
+            if (the item at earlier in (sources's values))'s id = source's id:
+                return -1
+        append (the bim refused id) to (matched's values)
+    set changed to 0
+    set retired to a cad topology list of a 64 bit integer
+    for each pageId in (originalPages's values):
+        set link to the bim setting (bim assembly page source setting) of pageId in (@intrinsic("dereference", target))
+        set origin to the bim setting (bim assembly page book setting) of pageId in (@intrinsic("dereference", target))
+        set detached to the bim setting (bim detached assembly page setting) of pageId in (@intrinsic("dereference", target))
+        if detached's found and ((not link's found) or (detached's value != (1 as a 64 bit integer))):
+            return -1
+        if (origin's found != link's found) or (origin's found and (origin's value <= (0 as a 64 bit integer))):
+            return -1
+        # Dissolving a book leaves each sheet and its settings intact.
+        # The next book never owns a page it did not itself generate.
+        if origin's found and (origin's value != bookId):
+            unlink bim assembly page pageId in target
+            set changed to changed + 1
+        else if link's found:
+            if (pageId = bookValue's contentsId) or (link's value <= (0 as a 64 bit integer)):
+                return -1
+            set sheetIndex to the bim sheet index of pageId in (@intrinsic("dereference", target))
+            set sheetValue to the item at sheetIndex's position in (target's sheets's values)
+            set sourceIndex to -1
+            loop cursor from 0 to the length of (sources's values):
+                if (the item at cursor in (sources's values))'s id = link's value:
+                    set sourceIndex to cursor
+            if sourceIndex < 0:
+                # Ambiguous ownership is unsafe even after a source has
+                # disappeared. Roll back instead of deleting either page.
+                for each oldId in (retired's values):
+                    if oldId = link's value:
+                        return -1
+                append link's value to (retired's values)
+                if bim assembly page sheetValue holds user work in (@intrinsic("dereference", target)):
+                    unlink bim assembly page pageId in target
+                else if not (remove bim sheet pageId in target):
+                    return -1
+                set changed to changed + 1
+            else:
+                if (the item at sourceIndex in (matched's values)) != the bim refused id:
+                    return -1
+                replace item at index sourceIndex in (matched's values) with pageId
+                set title to (the item at sourceIndex in (sources's values))'s title
+                if (not detached's found) and (sheetValue's name != title):
+                    if not (set bim sheet pageId number sheetValue's number name title paper sheetValue's paper landscape sheetValue's landscape in target):
+                        return -1
+                    set changed to changed + 1
+    loop cursor from 0 to the length of (sources's values):
+        if (the item at cursor in (matched's values)) = the bim refused id:
+            set source to the item at cursor in (sources's values)
+            set fresh to add bim page named source's title to sheetview bookId after (the bim refused id) in target
+            if fresh = the bim refused id:
+                return -1
+            set bim setting (bim assembly page source setting) of fresh to source's id keeping true in target
+            set bim setting (bim assembly page book setting) of fresh to bookId keeping true in target
+            set changed to changed + 1
+    return changed
+
+# One undoable operation. Repeating the rule with unchanged sources does
+# not advance the revision or clear redo.
+to get the bim assembly page update count for sheetview {a 64 bit integer:bookId} in {a pointer to a bim document record:documentValue}:
+    # Rollback resets the model's change journal. Keep the entries that
+    # were already waiting for the view caches before this operation.
+    set pending to the cad clone of documentValue's current's journal
+    begin bim transaction in documentValue
+    set changed to the bim workshop changes for sheetview bookId in (the address of (documentValue's current))
+    if changed > 0:
+        commit bim transaction in documentValue
+    else:
+        roll back bim transaction in documentValue
+        set documentValue's current's journal to pending
+    return changed

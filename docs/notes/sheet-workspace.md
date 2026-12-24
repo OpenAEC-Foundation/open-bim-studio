@@ -115,11 +115,27 @@ names. **PDF book** (also under Collaborate → Export → Open sheetview) write
 every page of the open sheet's book as one multi-page PDF named after the
 book; for a sheet in no book it writes that sheet alone.
 
-Not yet: filling a book from a rule (one page per steel assembly or wall
-panel, #134 and #123) with pinned and unpinned placement, editing a book's
-name and prefix in the properties panel (the model operation exists:
-`set bim sheetview … name … prefix …`), dragging pages to reorder them in the
-browser, and a book's pages folded away in the browser.
+### Workshop pages
+
+1. Choose **View → Sheetview → New sheetview** or open a page of an existing
+   book in the active tab. The first page in a new book is yours to keep.
+2. Choose **View → Sheetview → Workshop pages → Update pages**. Each steel
+   connection, reinforcement cage and wall reinforcement assembly gets a
+   numbered page with its name or mark. Place the views you need on each page.
+3. After editing assemblies, choose **Update pages** again. The command adds
+   missing pages and updates linked titles. Running it twice on an unchanged
+   model leaves the undo history intact. **Ctrl+Z** reverses a whole update.
+
+Use **Detach page** before giving a generated page a title of your own.
+It stays in the book and keeps its place for that assembly. **Pin page**
+links its title again on the next update. If the source disappears, updating
+removes empty pinned pages. Detached pages and pages with placed views,
+title block edits or other overrides become ordinary pages.
+
+Automatic regeneration, assembly-specific views and wall panel drawings
+remain open under #135, #134 and #123. The properties panel still needs
+controls for the book name and prefix. The browser still needs drag sorting
+and collapsible books.
 
 ## Retained rendering
 
@@ -179,6 +195,10 @@ Commands **2270–2281** are reserved for images and sheet workspace operations
 Commands **2282–2288** are the sheetview's: 2282 New sheetview, 2283 Add page,
 2284 Page earlier, 2285 Page later, 2286 Remove page, 2287 Contents page and
 2288 PDF book (the window's).
+Workshop pages use **2493** Update pages, **2494** Detach page and **2495**
+Pin page. The sheet settings **2403100**, **2403101** and **2403102** hold
+the source ID, the detached flag and the originating book ID. A new book
+cannot take ownership of a sheet adopted from a dissolved book.
 Sheet viewport title settings use **2400600 + viewport index**, stored on the
 sheet. Index shifts on delete and copy preserve this metadata. No model-format
 version bump is needed.
