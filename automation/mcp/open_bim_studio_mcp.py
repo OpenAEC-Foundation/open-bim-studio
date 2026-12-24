@@ -919,11 +919,12 @@ MODEL_COMMANDS = commands_from_tools({
     "system.types": "system_types",
 })
 MODEL_COMMANDS["schedule.query"] = (
-    "Run one read-only SELECT on walls (id, type, level, length, height), levels (id, name, elevation), "
+    "Run one read-only SELECT on walls (id, type, level, length, height, type_id, level_id), levels (id, name, elevation), "
     "slabs (id, type_id, level_id, thickness, area, net_area), columns (id, type_id, level_id, length), "
     "beams (id, type_id, level_id, length), openings (id, type_id, host_id, offset, ifc_class, width, height, sill), "
     "spaces (id, level_id, room_number, name, area, height, volume), types (id, name, ifc_class), "
-    "groups (id, name, member_count) or group_members (group_id, name, member_id). "
+    "properties (element_id, set_name, name, value_type, value), groups (id, name, member_count) or group_members (group_id, name, member_id). "
+    "Optional single INNER JOIN on qualified IDs, e.g. FROM walls JOIN properties ON walls.id = properties.element_id. "
     "Returns rows and CSV text. Lengths are metres. IDs are text.",
     {"type": "object", "properties": {"sql": {"type": "string", "description": "single-line SELECT, up to 1024 UTF-8 bytes"}},
      "required": ["sql"]}, schedule_query,

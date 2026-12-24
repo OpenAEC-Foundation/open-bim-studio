@@ -136,13 +136,14 @@ undo step.
 
 | Table | Columns |
 |---|---|
-| `walls` | `id`, `type`, `level`, `length`, `height` |
+| `walls` | `id`, `type`, `level`, `length`, `height`, `type_id`, `level_id` |
 | `slabs` | `id`, `type_id`, `level_id`, `thickness`, `area`, `net_area` |
 | `columns`, `beams` | `id`, `type_id`, `level_id`, `length` |
 | `openings` | `id`, `type_id`, `host_id`, `offset`, `ifc_class`, `width`, `height`, `sill` |
 | `spaces` | `id`, `level_id`, `room_number`, `name`, `area`, `height`, `volume` |
 | `types` | `id`, `name`, `ifc_class` |
 | `levels` | `id`, `name`, `elevation` |
+| `properties` | `element_id`, `set_name`, `name`, `value_type`, `value` |
 | `groups` | `id`, `name`, `member_count` |
 | `group_members` | `group_id`, `name`, `member_id` |
 
@@ -165,8 +166,20 @@ $reply.results[0].csv
 
 For a group, try `SELECT member_id FROM group_members WHERE name = 'West wing'`.
 This interface supports the native SELECT subset, including filtering,
-grouping, sorting and aggregates. Joins, assemblies and placing a query
-on a drawing sheet are still pending.
+grouping, sorting, aggregates and one inner join on IDs. For example,
+to look up the fire rating of each wall with an explicit rating, send
+this query on one line.
+
+```sql
+SELECT walls.id, properties.value FROM walls JOIN properties ON walls.id = properties.element_id WHERE properties.set_name = 'Pset_WallCommon' AND properties.name = 'FireRating'
+```
+
+Qualify both keys with table names and use `id` on at least one side.
+The result includes one row per match. Filter by set and name before
+summing lengths to avoid counting the same wall for each property.
+Values retain the original text, including leading zeroes. Type properties
+can be read by joining `types.id` to `properties.element_id`.
+Assembly tables and placing a query on a drawing sheet are still pending.
 
 ## Assistant access
 
