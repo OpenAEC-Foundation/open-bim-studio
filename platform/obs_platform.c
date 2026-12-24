@@ -368,6 +368,96 @@ int64_t obs_platform_absolute_path(const char *path, char *buffer, int64_t size)
 #endif
 }
 
+/* Check the directory entry as well as file identity. An open document
+ * removed or replaced by another writer is still the same save target. */
+#ifdef _WIN32
+typedef BY_HANDLE_FILE_INFORMATION obs_file_id;
+
+static int obs_same_id(const obs_file_id *a, const obs_file_id *b) {
+	return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&
+		a->nFileIndexHigh == b->nFileIndexHigh && a->nFileIndexLow == b->nFileIndexLow;
+}
+
+static int obs_lookup_id(const char *path, obs_file_id *info) {
+	wchar_t *wide = obs_platform_wide(path);
+	if (!wide)
+		return -1;
+	HANDLE file = CreateFileW(wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	DWORD error = GetLastError();
+	free(wide);
+	if (file == INVALID_HANDLE_VALUE)
+		return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
+	BOOL valid = GetFileInformationByHandle(file, info);
+	CloseHandle(file);
+	return valid ? 1 : -1;
+}
+
+static wchar_t *obs_full_name(const char *path) {
+	wchar_t *wide = obs_platform_wide(path);
+	wchar_t *full = wide ? _wfullpath(NULL, wide, 0) : NULL;
+	free(wide);
+	return full;
+}
+
+static int obs_same_entry(const char *source, const char *destination) {
+	wchar_t *a = obs_full_name(source), *b = obs_full_name(destination);
+	int same = a && b ? CompareStringOrdinal(a, -1, b, -1, TRUE) : 0;
+	free(a);
+	free(b);
+	return same ? same == CSTR_EQUAL : -1;
+}
+#else
+typedef struct stat obs_file_id;
+
+static int obs_same_id(const obs_file_id *a, const obs_file_id *b) {
+	return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+static int obs_lookup_id(const char *path, obs_file_id *info) {
+	if (stat(path, info) == 0)
+		return 1;
+	return errno == ENOENT ? 0 : -1;
+}
+
+static int obs_parent_id(const char *path, const char *slash, obs_file_id *info) {
+	if (!slash || path == slash)
+		return obs_lookup_id(slash ? "/" : ".", info);
+	char *parent = strndup(path, (size_t)(slash - path));
+	int result = parent ? obs_lookup_id(parent, info) : -1;
+	free(parent);
+	return result;
+}
+
+static int obs_same_entry(const char *source, const char *destination) {
+	const char *a = strrchr(source, '/'), *b = strrchr(destination, '/');
+	if (strcmp(a ? a + 1 : source, b ? b + 1 : destination) != 0)
+		return 0;
+	obs_file_id left, right;
+	if (obs_parent_id(source, a, &left) != 1 || obs_parent_id(destination, b, &right) != 1)
+		return -1;
+	return obs_same_id(&left, &right);
+}
+#endif
+
+/* 1 requires rereading and merging, 0 is Save As, -1 refuses an
+ * ambiguous destination. Never classify a moving target as a copy. */
+int64_t obs_platform_same_file(const char *source, const char *destination) {
+	obs_file_id target, original, checked;
+	int entry = obs_same_entry(source, destination);
+	int exists = obs_lookup_id(destination, &target);
+	int opened = obs_lookup_id(source, &original);
+	if (entry < 0 || exists < 0 || opened < 0)
+		return -1;
+	if (exists && opened && obs_same_id(&target, &original))
+		return 1;
+	if (entry)
+		return !exists && !opened ? 1 : -1;
+	if (obs_lookup_id(destination, &checked) != exists || (exists && !obs_same_id(&target, &checked)))
+		return -1;
+	return 0;
+}
+
 /* The size of open file `handle` in bytes (64-bit on both platforms), its
  * position put back at the start; -1 when it cannot be read. */
 int64_t obs_platform_file_size(FILE *handle) {
