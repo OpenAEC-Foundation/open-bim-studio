@@ -1073,17 +1073,17 @@ def validate_arguments(schema: dict, arguments: dict) -> None:
             raise ToolError(f"invalid {name}; choose from {field['enum']}")
 
 
-def command_message(message):
+def command_message(message, modeller=None):
     """Expose just the two command tools to clients of bim-cli mcp."""
     if not isinstance(message, dict) or message.get("id") is None:
-        return handle(message)
+        return handle(message, modeller)
     method = message.get("method")
     allowed = ("bim_command_search", "bim_command_run")
     params = message.get("params")
     if method == "tools/call" and isinstance(params, dict) and params.get("name") not in (*allowed, "bim_command_list"):
         return {"jsonrpc": "2.0", "id": message["id"],
                 "error": {"code": -32602, "message": "use bim_command_search or bim_command_run"}}
-    answer = handle(message)
+    answer = handle(message, modeller)
     if answer and "result" in answer:
         if method == "tools/list":
             tools = answer["result"]["tools"]

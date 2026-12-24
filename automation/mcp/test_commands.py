@@ -193,31 +193,137 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(old["content"][0]["text"]),
                          json.loads(new["content"][0]["text"])["results"][0])
 
-    def test_authenticated_loopback_api(self):
+    def start_api(self, **config):
         import http.client
         import threading
         import open_bim_studio_http as api
 
-        server = api.create_server(self.editor, port=0, command_key="test-key")
+        server = api.create_server(self.editor, port=0, **config)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         self.addCleanup(server.server_close)
         self.addCleanup(worker.join, 3)
         self.addCleanup(server.shutdown)
 
-        def fetch(path, body=None, key="test-key"):
+        def fetch(path, body=None, key="test-key", **extra_headers):
             connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
             try:
-                headers = {"Content-Type": "application/json"}
+                headers = {"Content-Type": "application/json", **extra_headers}
                 if key:
                     headers["Authorization"] = "Bearer " + key
                 connection.request("GET" if body is None else "POST", path,
                                    None if body is None else json.dumps(body), headers)
                 result = connection.getresponse()
-                return result.status, json.loads(result.read())
+                return result.status, json.loads(result.read() or "null")
             finally:
                 connection.close()
 
+        fetch.server = server
+        return fetch
+
+    def test_public_service_metadata_and_protected_catalogue(self):
+        fetch = self.start_api(command_key="test-key")
+        status, health = fetch("/v1/health", key=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(health, {"status": "ok", "name": "Open BIM Studio", "version": mcp.SERVER_INFO["version"]})
+        status, spec = fetch("/v1/openapi.json", key=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(spec["openapi"], "3.1.0")
+        self.assertNotIn("test-key", json.dumps(spec))
+        self.assertEqual(spec["paths"]["/v1/health"]["get"]["security"], [])
+        self.assertEqual(fetch("/v1/health", key=None, Origin="null")[0], 403)
+        self.assertEqual(fetch("/v1/health", key=None, Host="example.org")[0], 403)
+        status, result = fetch("/v1/tools")
+        self.assertEqual(status, 200)
+        self.assertEqual([tool["name"] for tool in result["tools"]], list(mcp.COMMANDS))
+        for tool in result["tools"]:
+            post = spec["paths"]["/v1/tools/" + tool["name"]]["post"]
+            self.assertEqual(post["requestBody"]["content"]["application/json"]["schema"], tool["inputSchema"])
+            self.assertFalse(tool["inputSchema"]["additionalProperties"])
+        self.assertEqual(self.requests, [])
+
+    def test_single_command_contract_and_errors(self):
+        fetch = self.start_api(command_key="test-key")
+        for path, body, key, expected in [
+            ("/v1/tools", None, None, 401), ("/v1/tools/document.inspect", {}, "bad", 401),
+            ("/v1/tools/launch", {}, "test-key", 404), ("/v1/tools/wall.create", {}, "test-key", 422),
+            ("/v1/tools/document.inspect", {"extra": 1}, "test-key", 422),
+            ("/v1/tools/document.inspect", [], "test-key", 422), ("/mcp", {}, None, 401),
+        ]:
+            status, error = fetch(path, body, key)
+            self.assertEqual(status, expected, path)
+            self.assertTrue(all(error[field] for field in ("error_code", "melding", "remedie")))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(fetch("/v1/tools/document.inspect", {}), (200, {"ok": True, "verb": "state"}))
+        status, error = fetch("/v1/tools/document.undo", {})
+        self.assertEqual(status, 422)
+        self.assertIn("no undo step", error["melding"])
+        self.assertEqual(self.requests, [("state",), ("undo",)])
+
+    def test_http_mcp_shares_the_same_editor_and_restricted_tools(self):
+        fetch = self.start_api(command_key="test-key")
+        self.assertEqual(fetch("/mcp")[0], 405)
+        init = {"jsonrpc": "2.0", "id": 8, "method": "initialize", "params": {}}
+        status, answer = fetch("/mcp", init)
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["result"]["protocolVersion"], mcp.PROTOCOL_VERSION)
+        self.assertEqual(fetch("/mcp", init, **{"MCP-Protocol-Version": "unknown"})[0], 400)
+        notice = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        self.assertEqual(fetch("/mcp", notice), (202, None))
+        query = {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}
+        status, listing = fetch("/mcp", query)
+        self.assertEqual({row["name"] for row in listing["result"]["tools"]},
+                         {"bim_command_search", "bim_command_run"})
+        query.update(method="tools/call", params={"name": "launch"})
+        self.assertEqual(fetch("/mcp", query)[1]["error"]["code"], -32602)
+        query["params"] = {"name": "bim_command_run",
+                           "arguments": {"commands": [{"command": "document.inspect"}, {"command": "document.undo"}]}}
+        result = fetch("/mcp", query)[1]["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(self.requests, [("state",), ("undo",)])
+
+    def test_command_server_bounds_pending_requests(self):
+        fetch = self.start_api(command_key="test-key")
+        # Simulate both slots busy without a timing-sensitive race on the editor lock.
+        slots = fetch.server.command_slots
+        self.assertTrue(slots.acquire(blocking=False))
+        self.assertTrue(slots.acquire(blocking=False))
+        try:
+            status, error = fetch("/v1/tools/document.inspect", {})
+            self.assertEqual((status, error["error_code"]), (503, "busy"))
+            self.assertEqual(self.requests, [])
+            self.assertEqual(fetch("/v1/health", key=None)[0], 200)
+        finally:
+            slots.release()
+            slots.release()
+        for _ in range(3):
+            self.assertEqual(fetch("/v1/tools/nonexistent", {})[0], 404)
+        self.assertEqual(fetch("/v1/tools/document.inspect", {})[0], 200)
+        self.assertEqual(self.requests, [("state",)])
+
+    def test_old_url_joining_clients_can_still_send_batches(self):
+        fetch = self.start_api(command_key="test-key")
+        self.assertEqual(fetch("/commands", key=None)[0], 401)
+        self.assertEqual(fetch("/commands?search=view.fit"), (200, mcp.command_catalog("view.fit")))
+        batch = {"commands": [{"command": "document.inspect"}]}
+        self.assertEqual(fetch("/run", batch, key=None)[0], 401)
+        self.assertEqual(fetch("/run", batch), fetch("/v1/run", batch))
+
+    def test_configured_digest(self):
+        import hashlib
+        digest = hashlib.sha256(b"test-key").hexdigest()
+        fetch = self.start_api(command_key_sha256=digest)
+        self.assertEqual(fetch("/v1/tools")[0], 200)
+        for key in [digest, None, "wrong", "test-key "]:
+            self.assertEqual(fetch("/v1/tools", key=key)[0], 401)
+        for invalid in ["", "invalid", "g" * 64, hashlib.sha256(b"").hexdigest()]:
+            with self.assertRaises(ValueError):
+                self.start_api(command_key_sha256=invalid)
+        with self.assertRaises(ValueError):
+            self.start_api(command_key_sha256=digest, command_key="test-key")
+
+    def test_authenticated_loopback_api(self):
+        fetch = self.start_api(command_key="test-key")
         self.assertEqual(fetch("/v1/commands", key=None)[0], 401)
         self.assertEqual(fetch("/v1/run", {}, "wrong")[0], 401)
         with patch.object(self.editor, "screenshot", return_value=b"PNG") as capture:
@@ -313,9 +419,15 @@ class CommandTests(unittest.TestCase):
                 create.return_value.__enter__.return_value.server_port = 1234
                 self.assertEqual(main(), 0)
                 data = json.loads(output.getvalue())
-                self.assertEqual(data["url"], "http://127.0.0.1:1234/v1")
+                self.assertEqual(data["url"], "http://127.0.0.1:1234")
+                if "API_KEY_SHA256" in env:
+                    self.assertNotIn("key", data)
+                    self.assertNotIn("command_key", create.call_args.kwargs)
+                    return data, create.call_args.kwargs["command_key_sha256"]
                 return data, create.call_args.kwargs["command_key"]
 
+        _, digest = announce({"API_KEY_SHA256": "1" * 64})
+        self.assertEqual(digest, "1" * 64)
         data, key = announce({"OPENAEC_API_KEY": "test-key"})
         self.assertEqual(key, "test-key")
         self.assertNotIn("key", data)

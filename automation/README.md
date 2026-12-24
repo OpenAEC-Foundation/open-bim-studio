@@ -72,9 +72,28 @@ neither output paths nor whole-screen capture.
 
 The command server binds to 127.0.0.1 on an available port unless
 `--port` selects one. Read its first stdout line as JSON. It contains the
-base URL ending in `/v1` and a temporary key. If you set `OPENAEC_API_KEY`,
-the server uses your key and omits it from stdout. Keep keys out of logs.
-Send `Authorization: Bearer <key>` on every request.
+server URL (without the `/v1` suffix) and a temporary key. Keep keys out of
+logs. To use your own key, set `API_KEY_SHA256` to its 64-digit hexadecimal
+SHA-256 digest. The older `OPENAEC_API_KEY` setting is also accepted. Use only
+one of the two. Neither setting prints the key. Send the original key in
+`Authorization: Bearer <key>`.
+
+- `GET /v1/health` and `GET /v1/openapi.json` are public on loopback.
+- `GET /v1/tools` lists commands and their input schemas.
+- `POST /v1/tools/document.inspect` with `{}` returns the active model state.
+  Substitute another command ID and its parameters for other operations.
+- `POST /mcp` accepts one JSON-RPC message per request. It uses the two
+  command tools of `bim-cli mcp` and responds with JSON. Notifications return
+  202 without a body. This endpoint provides no event stream.
+
+Use `Content-Type: application/json`. The request body limit is 1 MiB.
+One editor operation can run and another can wait. A third receives 503.
+The command service still requires a connected editor. Changes act on its
+current model. Keep the service local. Deployment in SuperCloud and
+headless document sessions are pending.
+
+The following batch routes are also available. Earlier clients that append
+`/commands` or `/run` to the announced URL can continue to do so.
 
 - `GET /v1/commands?search=wall` lists matching commands and parameter schemas.
 - `POST /v1/run` accepts the same JSON as `run` with `Content-Type: application/json`.

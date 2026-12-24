@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
+from threading import BoundedSemaphore
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -26,25 +28,81 @@ def reject_constant(value):
     raise ValueError(f"non-finite JSON number: {value}")
 
 
-def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
+def command_tools():
+    return [{"name": cmd["id"], "description": cmd["description"], "inputSchema": cmd["params"]}
+            for cmd in mcp.command_catalog()["commands"]]
+
+
+def service_description():
+    paths = {}
+    for route in ("/v1/health", "/v1/openapi.json", "/v1/tools"):
+        operation = {"responses": {"200": {"description": "OK"}}}
+        if route != "/v1/tools":
+            operation["security"] = []
+        paths[route] = {"get": operation}
+    for tool in command_tools():
+        paths["/v1/tools/" + tool["name"]] = {"post": {
+            "operationId": tool["name"], "description": tool["description"],
+            "requestBody": {"required": True, "content": {"application/json": {"schema": tool["inputSchema"]}}},
+            "responses": {"200": {"description": "Command result"}, "401": {"description": "Unauthorized"},
+                          "422": {"description": "Invalid arguments or command refused"}},
+        }}
+    paths["/mcp"] = {"post": {
+        "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object"}}}},
+        "responses": {"200": {"description": "JSON-RPC response"}, "202": {"description": "Notification accepted"}},
+    }}
+    return {"openapi": "3.1.0", "info": {"title": "Open BIM Studio", "version": mcp.SERVER_INFO["version"]},
+            "security": [{"bearer": []}], "components": {"securitySchemes": {
+                "bearer": {"type": "http", "scheme": "bearer"}}}, "paths": paths}
+
+
+def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None, command_key_sha256=None):
     """Construct without starting a thread; all transport operations are serialized."""
     if command_key is not None and (not command_key or not command_key.isascii()
                                     or not command_key.isprintable() or command_key.strip() != command_key):
         raise ValueError("the command key must be nonempty printable ASCII without outer whitespace")
+    if command_key_sha256 is not None:
+        if command_key is not None:
+            raise ValueError("configure either a command key or its SHA-256 digest")
+        if len(command_key_sha256) != 64 or any(c not in "0123456789abcdefABCDEF" for c in command_key_sha256):
+            raise ValueError("API_KEY_SHA256 must contain exactly 64 hexadecimal digits")
+        digest = bytes.fromhex(command_key_sha256)
+        if digest == hashlib.sha256(b"").digest():
+            raise ValueError("an empty key is not allowed")
+    elif command_key is not None:
+        digest = hashlib.sha256(command_key.encode("ascii")).digest()
+    else:
+        digest = None  # The separate legacy adapter has no command routes.
     modeller = modeller or mcp.MODELLER
     dispatch = dispatch or (lambda message: mcp.handle(message, modeller))
 
     class Handler(BaseHTTPRequestHandler):
         # Close each request to keep framing strict and avoid request smuggling.
         protocol_version = "HTTP/1.0"
+        timeout = 10
 
         def log_message(self, *_):
             pass
 
         def answer(self, status, payload):
-            content = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            if digest is not None and status >= 400:
+                code, hint = {
+                    401: ("unauthorized", "Supply the session bearer key."),
+                    403: ("forbidden", "Use a local client on the loopback address."),
+                    404: ("not_found", "Check the path and the command names at /v1/tools."),
+                    405: ("method_not_allowed", "Use POST for MCP requests."),
+                    422: ("command_failed", "Check the command parameters and editor state."),
+                    503: ("busy", "Retry after the current request completes."),
+                }.get(status, ("invalid_request", "Check the request format in /v1/openapi.json."))
+                payload = {**payload, "error_code": code, "melding": payload["error"], "remedie": hint}
+            content = b"" if status == 202 else json.dumps(payload, allow_nan=False).encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if status == 401:
+                self.send_header("WWW-Authenticate", "Bearer")
+            if status == 405:
+                self.send_header("Allow", "POST")
+            if content:
+                self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -61,10 +119,11 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
             if "Origin" in self.headers or self.headers.get("Sec-Fetch-Site", "none") != "none":
                 self.answer(403, {"ok": False, "error": "browser-origin requests are not allowed"})
                 return False
-            if command_key is not None:
+            public = self.command == "GET" and self.path in ("/v1/health", "/v1/openapi.json")
+            if digest is not None and not public:
                 values = self.headers.get_all("Authorization", [])
-                if len(values) != 1 or not hmac.compare_digest(
-                        values[0].encode("latin-1"), ("Bearer " + command_key).encode("ascii")):
+                if len(values) != 1 or not values[0].startswith("Bearer ") or not hmac.compare_digest(
+                        hashlib.sha256(values[0][7:].encode("latin-1")).digest(), digest):
                     self.answer(401, {"error": "authorization required"})
                     return False
             return True
@@ -72,8 +131,20 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
         def do_GET(self):
             if not self.check_client():
                 return
-            if command_key is not None:
-                if self.path.partition("?")[0] != "/v1/commands":
+            if digest is not None:
+                if self.path == "/v1/health":
+                    self.answer(200, {"status": "ok", "name": "Open BIM Studio", "version": mcp.SERVER_INFO["version"]})
+                    return
+                if self.path == "/v1/openapi.json":
+                    self.answer(200, service_description())
+                    return
+                if self.path == "/v1/tools":
+                    self.answer(200, {"tools": command_tools()})
+                    return
+                if self.path == "/mcp":
+                    self.answer(405, {"error": "server-initiated streams are not available"})
+                    return
+                if self.path.partition("?")[0] not in ("/v1/commands", "/commands"):
                     self.answer(404, {"error": "unknown endpoint"})
                     return
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -89,6 +160,19 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
                               "api_folder": str(modeller.folder) if modeller.folder else None,
                               "api_configured": modeller.folder is not None,
                               "transport": "loopback-http-to-native-folder"})
+
+        def serve_mcp(self, payload):
+            version = self.headers.get("MCP-Protocol-Version", mcp.PROTOCOL_VERSION)
+            if version != mcp.PROTOCOL_VERSION:
+                self.answer(400, {"error": "unsupported MCP protocol version"})
+                return
+            if payload.get("jsonrpc") != "2.0" or not isinstance(payload.get("method"), str):
+                self.answer(400, {"error": "expected a JSON-RPC request or notification"})
+                return
+            response = mcp.command_message(payload, modeller)
+            if response and payload["method"] == "initialize" and "result" in response:
+                response["result"]["protocolVersion"] = mcp.PROTOCOL_VERSION
+            self.answer(202 if response is None else 200, response)
 
         def do_POST(self):
             lengths = self.headers.get_all("Content-Length", [])
@@ -114,17 +198,38 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
             if self.headers.get_content_type() != "application/json":
                 self.answer(415, {"ok": False, "error": "Content-Type must be application/json"})
                 return
+            single = digest is not None and self.path.startswith("/v1/tools/")
             try:
                 payload = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
                 if not isinstance(payload, dict):
                     raise ValueError("JSON body must be an object")
-            except (ValueError, UnicodeError, OSError) as error:
-                self.answer(400, {"ok": False, "error": str(error)})
+            except (ValueError, UnicodeError, OSError, RecursionError) as error:
+                self.answer(422 if single else 400, {"ok": False, "error": str(error)})
+                return
+            # One request may run in the editor and one may wait. Do not
+            # let a queue of pending edits accumulate behind a slow operation.
+            slots = self.server.command_slots
+            if slots is not None and not slots.acquire(blocking=False):
+                self.answer(503, {"error": "two commands are already pending"})
                 return
             try:
                 with self.server.operation_lock:
-                    if command_key is not None:
-                        if self.path != "/v1/run":
+                    if digest is not None:
+                        if self.path == "/mcp":
+                            self.serve_mcp(payload)
+                            return
+                        if single:
+                            name = self.path[len("/v1/tools/"):]
+                            if name not in mcp.COMMANDS:
+                                self.answer(404, {"error": "unknown command"})
+                                return
+                            result = mcp.run_commands(modeller, [{"command": name, "params": payload}])
+                            if "error" in result:
+                                self.answer(422, {"error": result["error"]})
+                            else:
+                                self.answer(200, result["results"][0])
+                            return
+                        if self.path not in ("/v1/run", "/run"):
                             self.answer(404, {"error": "unknown endpoint"})
                             return
                         if set(payload) != {"commands"}:
@@ -157,9 +262,12 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
                     else:
                         self.answer(404, {"ok": False, "error": "unknown endpoint"})
             except (ValueError, TypeError) as error:
-                self.answer(400, {"ok": False, "error": str(error)})
+                self.answer(422 if single else 400, {"ok": False, "error": str(error)})
             except (mcp.ToolError, OSError) as error:
                 self.answer(503, {"ok": False, "error": str(error)})
+            finally:
+                if slots is not None:
+                    slots.release()
 
         def do_OPTIONS(self):
             self.answer(403, {"ok": False, "error": "CORS is not enabled"})
@@ -167,6 +275,7 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
     listener = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     listener.daemon_threads = True
     listener.operation_lock = modeller.request_lock
+    listener.command_slots = BoundedSemaphore(2) if digest is not None else None
     return listener
 
 
