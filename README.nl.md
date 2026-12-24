@@ -118,10 +118,10 @@ Dit zijn onderdelen die gebouwd zijn, geen bewering dat elke combinatie af of ge
 
 | Formaat | Openen | Opslaan / exporteren |
 |--------|------|---------------|
-| **IFCX binair** (`.ifcxb`) | Ja | Ja, het projectformaat van de editor |
-| **IFCX** (`.ifcx`, JSON) | Ja | Ja |
+| **IFCX** (`.ifcx`, JSON) | Ja | Standaard voor nieuwe projecten. Bevestig bij een oud `.bim`-bestand de voorgestelde naam om de `.ifcx` ernaast op te slaan. |
+| **IFCX binair** (`.ifcxb`) | Ja | Sla een bestaand binair project op of kies de binaire extensie bij Opslaan als |
 | **IFC** (`.ifc`) | Ja | Ja |
-| **BIM-tekst** (`.bim`) | Ja | Ja, voor fixtures en ontwikkeltools |
+| **BIM-tekst** (`.bim`) | Ja | Oude bestanden, reservekopieën en ontwikkeltools |
 | **DXF** (`.dxf`) | Als referentiegeometrie | Ja, R2000: de actieve plattegrond (2D) en het model (3D, met ACIS-solids) |
 | **DWG** (`.dwg`) | Als referentielijnen, via LibreDWG als dat geïnstalleerd is | Ja, R2000, native geschreven: dezelfde 2D-plattegrond en hetzelfde 3D-model |
 | **PDF / SVG** | Hulpmiddelen voor tekeningimport | Ja, tekeningen en bladen |

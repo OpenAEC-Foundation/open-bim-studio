@@ -118,10 +118,10 @@ These are implemented areas, not a claim that every combination is complete or v
 
 | Format | Open | Save / export |
 |--------|------|---------------|
-| **IFCX binary** (`.ifcxb`) | Yes | Yes, the editor's project format |
-| **IFCX** (`.ifcx`, JSON) | Yes | Yes |
+| **IFCX** (`.ifcx`, JSON) | Yes | Default for new projects. When saving a legacy `.bim`, confirm the suggested `.ifcx` alongside it. |
+| **IFCX binary** (`.ifcxb`) | Yes | Save existing binary projects or choose the binary extension in Save As |
 | **IFC** (`.ifc`) | Yes | Yes |
-| **BIM text** (`.bim`) | Yes | Yes, used by fixtures and development tools |
+| **BIM text** (`.bim`) | Yes | Legacy files, backups and developer tools |
 | **DXF** (`.dxf`) | As reference geometry | Yes, R2000: the active plan (2D) and the model (3D, with ACIS solids) |
 | **DWG** (`.dwg`) | As reference lines, through LibreDWG when it is installed | Yes, R2000, written natively: the same 2D plan and 3D model |
 | **PDF / SVG** | Drawing-import helpers | Yes, drawings and sheets |
