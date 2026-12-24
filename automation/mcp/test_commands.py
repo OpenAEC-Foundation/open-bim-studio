@@ -225,6 +225,18 @@ class CommandTests(unittest.TestCase):
         fetch.server = server
         return fetch
 
+    def test_disabled_choice_blocks_both_http_interfaces(self):
+        fetch = self.start_api(command_key="test-key")
+        legacy = self.start_api()
+        with patch.object(mcp, "agent_choice", return_value={"allow": False}):
+            self.assertEqual(fetch("/v1/tools/document.inspect", {})[0], 422)
+            self.assertEqual(legacy("/api", {"verb": "state"}, key=None)[0], 403)
+            self.assertEqual(legacy("/tools/state", {}, key=None)[0], 422)
+            self.assertEqual(fetch("/v1/health", key=None)[0], 200)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(fetch("/v1/tools/document.inspect", {})[0], 200)
+        self.assertEqual(self.requests, [("state",)])
+
     def test_public_service_metadata_and_protected_catalogue(self):
         fetch = self.start_api(command_key="test-key")
         status, health = fetch("/v1/health", key=None)

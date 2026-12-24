@@ -168,6 +168,31 @@ This interface supports the native SELECT subset, including filtering,
 grouping, sorting and aggregates. Joins, assemblies and placing a query
 on a drawing sheet are still pending.
 
+## Assistant access
+
+The Python adapters read the OpenAEC settings before each operation,
+including every command in a batch. The common settings directory is
+`%APPDATA%/OpenAEC` on Windows, `~/Library/Application Support/OpenAEC` on
+macOS and `$XDG_CONFIG_HOME/openaec` on Linux (default `~/.config/openaec`).
+
+The launcher owns `launcher/agents.json`. Its version 1 entry for `apps.bim`
+takes precedence over `bim/agents.json`. With no entry, the BIM switch
+applies. A missing launcher executable is tolerated during a ten-minute
+update window. After that, its file is ignored while the program is missing.
+
+To disable assistant commands without a launcher, set `allow` to `false`
+in the BIM file. Preserve any other settings. With no file Studio keeps
+its existing behaviour. An unreadable or malformed choice blocks commands.
+The offline `commands --json` list remains available. The adapters never
+write the choices. When `whenAppClosed` is `error`, open Studio yourself
+and specify `--app` and the private API folder. The `headless` setting
+prevents the legacy MCP tool from launching a window.
+
+These checks cover the Python command, MCP and HTTP adapters. Keep direct
+access to the native API directory private. Automatic desktop launch from
+the command adapter, a settings panel and enforcement of document folder
+permissions are still pending. No new file commands are exposed.
+
 ## Managed desktop sessions
 
 Set `OPENAEC_BEHEERD=1` in the session that starts Studio to open an empty
