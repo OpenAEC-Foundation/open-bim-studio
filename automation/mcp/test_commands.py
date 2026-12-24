@@ -262,6 +262,20 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(fetch("/v1/tools/document.inspect", {})[0], 200)
         self.assertEqual(self.requests, [("state",)])
 
+    def test_folder_command_via_http_mcp_and_private_session(self):
+        fetch = self.start_api(command_key="test-key")
+        expected = {"readFolder": "", "writeFolder": ""}
+        batch = [{"command": "app.folders"}]
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        with patch.object(mcp, "agent_choice", return_value={"allow": True}):
+            self.assertEqual(fetch("/v1/tools/app.folders", {}), (200, expected))
+            result = self.call("bim_command_run", commands=batch)
+            self.assertEqual(json.loads(result["content"][0]["text"])["results"], [expected])
+            self.assertEqual(mcp.run_commands(private, batch)["results"], [expected])
+        self.assertIsNone(private.process)
+        self.assertEqual(self.requests, [])
+
     def test_public_service_metadata_and_protected_catalogue(self):
         fetch = self.start_api(command_key="test-key")
         status, health = fetch("/v1/health", key=None)
