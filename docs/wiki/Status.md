@@ -45,7 +45,7 @@
 
 **Later on 31 October**
 - Home's Build group is four family buttons: Point, Line, Plane and System, with the system recipes in the System menu (#105).
-- Drawing types: an MEP branch and the design phases VO/DO/TO under Structural plan and Floor plan (part of #123).
+- Drawing types: an MEP branch and the design phases VO/DO/UO under Structural plan and Floor plan (part of #123).
 - Gizmo settings and navigation styles (Revit, Blender, SketchUp, Rhino mouse) in the Settings window (#137).
 
 **Kernel**
