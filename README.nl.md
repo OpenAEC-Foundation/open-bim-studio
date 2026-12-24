@@ -39,7 +39,7 @@ Je ziet een gebouw van twee verdiepingen op palen, met stramien, gelaagde wanden
 
 Niet-ondertekende preview. Test met een kopie van je model.
 
-**Windows** — Voer Setup.exe uit en open Open BIM Studio via het startmenu.
+**Windows** — Voer Setup.exe uit en open Open BIM Studio via het startmenu. Je hebt een grafische kaart en stuurprogramma met Vulkan-ondersteuning nodig. Verschijnt er geen venster? Controleer of de kaart Vulkan ondersteunt en installeer het recente stuurprogramma van de fabrikant. [Volgens Intel ondersteunt de HD Graphics 4000 geen Vulkan](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html).
 
 **Linux** — Gebruik Ubuntu 24.04 met X11 of XWayland en Vulkan. Pak het archief uit en voer deze opdrachten uit in de uitgepakte map.
 
