@@ -39,7 +39,7 @@ It opens a two-storey building on piles with grids, layered walls, windows and d
 
 Unsigned preview. Test with a copy of your model.
 
-**Windows** — Run Setup.exe and open Open BIM Studio from the Start menu.
+**Windows** — Run Setup.exe and open Open BIM Studio from the Start menu. You need a graphics device and driver that support Vulkan. If no window opens, check your GPU's Vulkan support and install the manufacturer's current driver. [Intel lists no Vulkan support for HD Graphics 4000](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html).
 
 **Linux** — On Ubuntu 24.04 with X11 or XWayland and Vulkan, extract the archive and run these commands from the extracted folder.
 

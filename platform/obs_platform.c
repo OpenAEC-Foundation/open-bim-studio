@@ -101,6 +101,31 @@ static wchar_t *obs_platform_wide(const char *text) {
 }
 #endif
 
+/* A double-clicked Windows process may lose its console on exit. Keep
+ * command-line, automated and managed sessions non-interactive. */
+int64_t obs_platform_graphics_failure(const char *text) {
+    fprintf(stderr, "%s\n", text);
+    fflush(stderr);
+#ifdef _WIN32
+    const char *managed = getenv("OPENAEC_BEHEERD");
+    if (getenv("CI") || (managed && strcmp(managed, "1") == 0))
+        return 0;
+    for (int i = 1; i < __argc; ++i)
+        if (strncmp(__argv[i], "--", 2) == 0)
+            return 0;
+    DWORD ids[2];
+    if (GetConsoleProcessList(ids, 2) > 1)
+        return 0;
+    wchar_t *message = obs_platform_wide(text);
+    if (message) {
+        MessageBoxW(NULL, message, L"Open BIM Studio", MB_OK | MB_ICONERROR);
+        free(message);
+        return 1;
+    }
+#endif
+    return 0;
+}
+
 /* The folder of the running program, its parts separated by '/', written
  * to `buffer` of `size` bytes with its terminating zero: its length, or -1
  * when it cannot be found or does not fit. */
