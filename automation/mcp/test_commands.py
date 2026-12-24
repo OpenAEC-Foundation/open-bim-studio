@@ -35,6 +35,55 @@ class CommandTests(unittest.TestCase):
             self.assertFalse(cmd["params"]["additionalProperties"])
         self.assertEqual(self.requests, [])
 
+    def search(self, **args):
+        reply = mcp.command_message({"id": 1, "method": "tools/call",
+                                     "params": {"name": "bim_command_search", "arguments": args}})
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    def test_legacy_partial_id_stays_specific(self):
+        for tool in ("bim_command_list", "bim_command_search"):
+            reply = self.call(tool, search="DOCUMENT.INS")
+            entries = json.loads(reply["content"][0]["text"])["commands"]
+            self.assertEqual([cmd["id"] for cmd in entries], ["document.inspect"])
+
+    def test_compact_search_and_no_match(self):
+        for args in [{}, {"search": "  "}]:
+            self.assertEqual(self.search(**args), {"names": list(mcp.COMMANDS)})
+        self.assertEqual(self.search(search="zzzzzzz"),
+                         {"commands": [], "groups": sorted({key.split(".")[0] for key in mcp.COMMANDS})})
+        self.assertEqual(self.requests, [])
+
+    def test_search_keywords_partial_match_and_limits(self):
+        for term, first in [("storeys query xxyyzz", "schedule.query"), ("snapshot", "app.screenshot"),
+                            ("gridRepeat", "grid.repeat"), ("walls create", "wall.create")]:
+            result = self.search(search=term)
+            self.assertEqual(result["commands"][0]["id"], first)
+            self.assertTrue(all("keywords" not in entry for entry in result["commands"]))
+        query = " ".join(mcp.COMMANDS)
+        result = self.search(search=query)
+        self.assertEqual(len(result["commands"]), 20)
+        self.assertEqual(result["total"], len(mcp.COMMANDS))
+        self.assertEqual(self.search(search=query, max=1)["commands"], result["commands"][:1])
+        for bad in [0, -5, True, 1.5, "12"]:
+            self.assertTrue(self.call("bim_command_search", max=bad)["isError"])
+
+    def test_launcher_catalog_offline(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        cli = Path(__file__).with_name("bim-cli")
+        output = subprocess.run([sys.executable, "-B", cli, "commands", "--json"],
+                                capture_output=True, check=True, text=True)
+        data = json.loads(output.stdout)
+        self.assertEqual((data["app"], data["name"], data["version"]),
+                         ("bim", "Open BIM Studio", mcp.SERVER_INFO["version"]))
+        self.assertEqual([cmd["id"] for cmd in data["commands"]], list(mcp.COMMANDS))
+        for cmd in data["commands"]:
+            self.assertIsInstance(cmd["keywords"], list)
+            self.assertTrue(all(isinstance(word, str) for word in cmd["keywords"]))
+            self.assertTrue(cmd["keywords"])
+        self.assertEqual(self.requests, [])
+
     def rpc(self, method, params):
         return mcp.handle({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}, self.editor)
 
@@ -239,7 +288,7 @@ class CommandTests(unittest.TestCase):
         resources = mcp.command_message({"id": 1, "method": "resources/list"})["result"]["resources"]
         self.assertEqual({row["uri"] for row in resources}, set(mcp.RESOURCES))
         listed = mcp.command_message({"id": 1, "method": "tools/list"})["result"]["tools"]
-        self.assertEqual({tool["name"] for tool in listed}, {"bim_command_list", "bim_command_run"})
+        self.assertEqual({tool["name"] for tool in listed}, {"bim_command_search", "bim_command_run"})
         refused = mcp.command_message({"id": 2, "method": "tools/call", "params": {"name": "launch"}})
         self.assertEqual(refused["error"]["code"], -32602)
         self.assertNotIn("launch", [cmd["id"] for cmd in mcp.command_catalog()["commands"]])

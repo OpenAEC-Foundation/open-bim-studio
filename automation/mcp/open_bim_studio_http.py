@@ -145,7 +145,7 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None):
                         self.answer(200, result)
                     elif self.path.startswith("/tools/") and self.path.count("/") == 2:
                         name = self.path[len("/tools/"):]
-                        if name not in mcp.TOOLS or name in {"bim_command_list", "bim_command_run"}:
+                        if name not in mcp.TOOLS or name in {"bim_command_list", "bim_command_search", "bim_command_run"}:
                             self.answer(404, {"ok": False, "error": "unknown tool"})
                             return
                         result = dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/call",

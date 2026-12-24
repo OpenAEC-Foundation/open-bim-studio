@@ -25,6 +25,7 @@ Register it with an MCP client, for example in Claude Code:
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -32,6 +33,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -798,14 +800,115 @@ RESOURCES = {
 }
 
 
-def command_catalog(search=""):
-    result = []
-    for name, (description, schema, _) in COMMANDS.items():
-        if search.casefold() in (name + " " + description).casefold():
-            result.append({"id": name, "description": description,
-                           "params": {**schema, "additionalProperties": False},
-                           "needs_app": name in SCREEN_COMMANDS, "changes": name in EDIT_COMMANDS})
-    return {"commands": result}
+# Additional English terms for launcher discovery. Never include these in
+# the compact MCP response. The registry remains the only source of actions.
+KEYWORDS = {
+    "document.inspect": "status overview project",
+    "document.elements": "inventory objects entities",
+    "selection.inspect": "attributes details values",
+    "type.list": "catalogue library templates",
+    "system.types": "curtain facade recipes",
+    "schedule.query": "sql report quantities storeys aggregate",
+    "document.undo": "revert back restore",
+    "document.redo": "reapply forward repeat",
+    "wall.create": "partition masonry erect",
+    "floor.create": "slab deck storey",
+    "linear.create": "girder joist strut",
+    "system.create": "curtain facade cladding",
+    "grid.create": "axis datum reference",
+    "grid.repeat": "spacing array bays",
+    "sheet.place_view": "viewport layout drawing",
+    "selection.property": "edit attribute change",
+    "type.create": "define template",
+    "type.duplicate": "copy clone",
+    "type.field": "parameter modify",
+    "type.apply": "assign replace",
+    "type.delete": "remove discard",
+    "linear.type": "member structural assign",
+    "linear.profile": "section shape cross",
+    "selection.set": "pick highlight choose",
+    "view.fit": "extents frame all",
+    "view.open": "show activate navigate",
+    "view.zoom": "magnify scale",
+    "ribbon.tab": "toolbar switch",
+    "ribbon.buttons": "actions menu controls",
+    "tool.options": "settings preferences",
+    "view.cursor": "crosshair position",
+    "app.screenshot": "snapshot picture image",
+}
+
+
+def search_terms(text):
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
+    for word in re.findall("[a-z0-9]+", text.lower()):
+        if word in {"a", "an", "the", "of", "by", "or", "and", "in", "on", "how", "to", "for", "with", "i"}:
+            continue
+        for ending, replacement in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")):
+            if word.endswith(ending) and len(word) >= len(ending) + 3:
+                word = word[:-len(ending)] + replacement
+                break
+        yield word.rstrip("e") if len(word) > 3 else word
+
+
+def ranked_commands(search):
+    """BM25 with extra weight for identifiers and trade keywords."""
+    exact = search.strip().lower()
+    if exact in COMMANDS:
+        return [exact]
+    if "." in exact and any(exact in key for key in COMMANDS):
+        return [key for key in COMMANDS if exact in key]
+    wanted = set(search_terms(search))
+    counts = {}
+    frequency = Counter()
+    for name, (description, _, _) in COMMANDS.items():
+        labels = list(search_terms(name + " " + KEYWORDS.get(name, "")))
+        words = list(search_terms(description))
+        counts[name] = Counter(labels * 3 + words), len(words)
+        frequency.update(counts[name][0].keys())
+    size = len(counts)
+    mean = max(1, sum(length for _, length in counts.values()) / size)
+    weights = {word: math.log((size + 1) / (frequency[word] + .5)) for word in sorted(wanted) if word in frequency}
+    scores = {}
+    for name, (hits, length) in counts.items():
+        norm = 1.2 * (.4 + .6 * length / mean)
+        score = sum(weight * 2.2 * hits[word] / (hits[word] + norm)
+                    for word, weight in weights.items() if hits[word])
+        if score:
+            scores[name] = score
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+def command_catalog(search="", *, launcher=False):
+    entries = []
+    for name in ranked_commands(search) if search.strip() else COMMANDS:
+        description, schema, _ = COMMANDS[name]
+        entry = {"id": name, "description": description,
+                 "params": {**schema, "additionalProperties": False},
+                 "needs_app": name in SCREEN_COMMANDS, "changes": name in EDIT_COMMANDS}
+        if launcher:
+            entry["keywords"] = KEYWORDS.get(name, "").split()
+        entries.append(entry)
+    if launcher:
+        return {"app": "bim", "name": "Open BIM Studio", "version": SERVER_INFO["version"], "commands": entries}
+    return {"commands": entries}
+
+
+@tool("bim_command_search", "Return command names, or search for commands with their parameters, best match first.",
+      {"search": {"type": "string"}, "max": {"type": "integer", "minimum": 1, "default": 20}})
+def command_search_tool(arguments):
+    search = arguments.get("search", "").strip()
+    limit = arguments.get("max", 20)
+    if limit < 1:
+        raise ValueError("max must be positive")
+    if not search:
+        return text_result({"names": list(COMMANDS)})
+    entries = command_catalog(search)["commands"]
+    result = {"commands": entries[:limit]}
+    if not entries:
+        result["groups"] = sorted({key.split(".")[0] for key in COMMANDS})
+    if len(entries) > limit:
+        result["total"] = len(entries)
+    return text_result(result)
 
 
 def validate_commands(commands):
@@ -816,7 +919,7 @@ def validate_commands(commands):
             raise ValueError("each entry accepts command and optional params")
         name, params = item.get("command"), item.get("params", {})
         if not isinstance(name, str) or name not in COMMANDS:
-            raise ValueError(f"unknown command {name!r}, see bim_command_list")
+            raise ValueError(f"unknown command {name!r}, see bim_command_search")
         schema = COMMANDS[name][1]
         try:
             validate_arguments(schema, params)
@@ -975,18 +1078,18 @@ def command_message(message):
     if not isinstance(message, dict) or message.get("id") is None:
         return handle(message)
     method = message.get("method")
-    allowed = ("bim_command_list", "bim_command_run")
+    allowed = ("bim_command_search", "bim_command_run")
     params = message.get("params")
-    if method == "tools/call" and isinstance(params, dict) and params.get("name") not in allowed:
+    if method == "tools/call" and isinstance(params, dict) and params.get("name") not in (*allowed, "bim_command_list"):
         return {"jsonrpc": "2.0", "id": message["id"],
-                "error": {"code": -32602, "message": "use bim_command_list or bim_command_run"}}
+                "error": {"code": -32602, "message": "use bim_command_search or bim_command_run"}}
     answer = handle(message)
     if answer and "result" in answer:
         if method == "tools/list":
             tools = answer["result"]["tools"]
             answer["result"]["tools"] = [t for t in tools if t["name"] in allowed]
         elif method == "initialize":
-            answer["result"]["instructions"] = "Find commands with bim_command_list and use bim_command_run."
+            answer["result"]["instructions"] = "Find commands with bim_command_search and use bim_command_run."
     return answer
 
 
