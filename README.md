@@ -150,6 +150,29 @@ only to the exported project. An explicit `--schema` takes precedence.
 Omit `--json` for text. Exit codes are 0 for success, 2 for invalid options,
 3 for input or reader errors and 4 for output errors.
 
+### Check a Revit export without opening Studio
+
+From the source checkout, use Python 3.10+ and the .NET SDK. The two
+optional tools run locally. Install them once.
+
+```powershell
+dotnet tool install --global RvtIO.Cli --version 0.10.0
+python -m pip install ifcopenshell
+python exchange/import/rvt_to_ifc.py "house.rvt" "house.ifc" --schema IFC4 --json
+```
+
+In future desktop packages run `python import/rvt_to_ifc.py` from the
+installation folder with the same arguments. Preview 2026.51.0 predates
+this helper. To use a downloaded [RvtIO CLI](https://github.com/IOExtend/RvtIO/releases/tag/v0.10.0)
+instead of the global tool, add `--reader "path/to/RvtIO.Cli.dll"`.
+
+Choose `IFC4` (default) or `IFC2X3`. Use `--config settings.json` for an
+RvtIO export preset. Omit `--json` for text. The tool refuses to replace
+files and checks the requested schema and geometry before saving.
+It reports elements without their own representation, including some
+assemblies. A successful export cannot guarantee every source object
+was converted. Check the result against the original.
+
 ## MCP
 
 The editor serves a local automation API through a folder (`--api FOLDER`, or **Collaborate > Automation > API / MCP**). A stdio MCP adapter and an optional loopback HTTP adapter sit on top of it. An assistant can read the model, create walls, floors, grids and building systems, edit properties and types, press ribbon commands, undo and redo, and take screenshots. Every model change is one undo step in the editor you are looking at, and the API and adapters run only on your own computer. See [automation/README.md](automation/README.md).

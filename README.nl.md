@@ -151,6 +151,30 @@ De fase geldt alleen voor de export. De keuze via `--schema` gaat voor.
 Laat `--json` weg voor gewone tekst. De afsluitcode is 0 bij succes,
 2 bij ongeldige opties, 3 bij een invoer- of leesfout en 4 bij een schrijffout.
 
+### Revit exporteren en controleren zonder Studio te openen
+
+Gebruik in de bronmap Python 3.10 of hoger en de .NET SDK. Beide
+hulpmiddelen werken lokaal. Voer de eerste twee opdrachten één keer uit.
+
+```powershell
+dotnet tool install --global RvtIO.Cli --version 0.10.0
+python -m pip install ifcopenshell
+python exchange/import/rvt_to_ifc.py "huis.rvt" "huis.ifc" --schema IFC4 --json
+```
+
+In toekomstige desktoppakketten gebruik je vanuit de installatiemap
+`python import/rvt_to_ifc.py` met dezelfde argumenten. In preview
+2026.51.0 ontbreekt deze opdracht. Heb je de [RvtIO CLI](https://github.com/IOExtend/RvtIO/releases/tag/v0.10.0)
+al uitgepakt, dan kun je de eerste stap overslaan en
+`--reader "pad/naar/RvtIO.Cli.dll"` toevoegen.
+
+Kies `IFC4` (standaard) of `IFC2X3`. Voor een RvtIO-exportprofiel gebruik
+je `--config instellingen.json`. Laat `--json` weg voor gewone tekst.
+Het programma weigert bestaande uitvoerbestanden en controleert het
+schema en de geometrie vóór het opslaan. Je ziet hoeveel objecten geen
+eigen vorm hebben. Dat kan bijvoorbeeld bij samenstellingen voorkomen.
+Vergelijk het resultaat met het origineel om ontbrekende onderdelen te vinden.
+
 ## MCP
 
 De editor biedt een lokale automatiserings-API via een map (`--api MAP`, of **Collaborate > Automation > API / MCP**). Daarop draaien een stdio-MCP-adapter en een optionele HTTP-adapter op loopback. Een assistent kan het model lezen, wanden, vloeren, stramienlijnen en bouwsystemen maken, eigenschappen en types aanpassen, lintopdrachten geven, ongedaan maken en opnieuw doen, en schermafbeeldingen maken. Elke modelwijziging is één ongedaan-maakstap in de editor die je voor je hebt, en de API en adapters draaien alleen op je eigen computer. Zie [automation/README.md](automation/README.md).
