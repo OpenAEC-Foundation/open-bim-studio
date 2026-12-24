@@ -436,13 +436,14 @@ this preparation still has value but the timeline does not hold.
 - **Status:** accepted
 
 ### R-11 · Licence compatibility across the stack is unverified
-LGPL, MPL, and commercial components combined into one product, with possible open-sourcing
-later. Not yet checked as a whole.
 
-- **Action:** licence compatibility review once the shortlist exists.
-- **Status:** process decided — every PR adding a dependency carries its licence check; REUSE lint
-  in CI and a one-off list of external components in `docs/notes/licences.md`, by computer 2
-  (5 November 2026). The repository is MPL-2.0 with a root `LICENSE`
+- **Status** · The [first inventory](notes/licences.md) compares pinned
+  components, catalogue sources, fonts and installer notices. The manual
+  REUSE check reports remaining file metadata gaps.
+- **Before distribution** · Check the exact release payload, Rust notices,
+  runtime source and relinking materials, font exception and catalogue
+  permissions. Keep a licence check in every PR that adds a dependency.
+  The risk stays open pending that evidence.
 
 ---
 
