@@ -168,6 +168,51 @@ class ModelSessionTests(unittest.TestCase):
             self.assertIn("error", mcp.run_commands(editor, [command]))
         self.assertIsNone(editor.process)
 
+    def test_native_preview_uses_the_current_plan_without_touching_history(self):
+        import base64
+        import os
+        from xml.etree import ElementTree
+        if not os.environ.get("OPEN_BIM_STUDIO_BINARY"):
+            self.skipTest("Set OPEN_BIM_STUDIO_BINARY to test the native --model-stdio session")
+        session = mcp.ModelSession()
+        self.addCleanup(session.close)
+
+        def run(name, **params):
+            result = mcp.run_commands(session, [{"command": name, "params": params}])
+            self.assertNotIn("error", result)
+            return result["results"][0]
+
+        def plan():
+            reply = run("document.preview")
+            self.assertEqual(reply["mimeType"], "image/svg+xml")
+            self.assertEqual(reply["storeyId"], run("document.inspect")["storeyId"])
+            raw = base64.b64decode(reply["data"], validate=True)
+            tree = ElementTree.fromstring(raw)
+            self.assertEqual(tree.tag, "{http://www.w3.org/2000/svg}svg")
+            return raw, tree.findall("{http://www.w3.org/2000/svg}path")
+
+        self.assertEqual(plan()[1], [])
+        run("file.new")
+        run("floor.create", x1=0, y1=0, x2=6, y2=4)
+        floor, paths = plan()
+        self.assertTrue(paths)
+        run("wall.create", x1=0, y1=0, x2=5, y2=0)
+        state, elements = run("document.inspect"), run("document.elements")
+        wall, paths = plan()
+        self.assertNotEqual(wall, floor)
+        self.assertTrue(paths)
+        resource = mcp.handle({"id": 3, "method": "resources/read",
+                               "params": {"uri": "bim://document/preview"}}, session)
+        image, = resource["result"]["contents"]
+        self.assertEqual(image["mimeType"], "image/svg+xml")
+        self.assertEqual(base64.b64decode(image["blob"], validate=True), wall)
+        self.assertEqual(run("document.inspect"), state)
+        self.assertEqual(run("document.elements"), elements)
+        run("document.undo")
+        self.assertEqual(plan()[0], floor)
+        run("document.redo")
+        self.assertEqual(plan()[0], wall)
+
     def test_native_session_cannot_acknowledge_a_deferred_window_save(self):
         import os
         import tempfile
