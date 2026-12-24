@@ -53,8 +53,37 @@ folder is configured. Clear `OPEN_BIM_STUDIO_API_FOLDER` for private MCP.
 A command marked `needs_app` requires a window. A private session rejects
 the entire batch before executing any action if a screen command is present.
 A broken pipe or timeout closes the session. Restart the adapter to create
-a new one. File access is still pending in #182. Do not use a private session
-to keep work between processes.
+a new one. To keep the model, include `file.save` in the same private
+session. It creates a new IFCX copy and refuses to replace an existing file.
+Use `app.folders` to check the configured `writeFolder`. For example, if
+the permitted folder is `C:\Projects`, run this after defining `$wall` above.
+
+```powershell
+$save = @{ command = 'file.save'; params = @{ path = 'C:\Projects\wall-copy.ifcx' } }
+@{ commands = @($wall, $save) } | ConvertTo-Json -Depth 4 -Compress | python $cli run
+```
+
+The destination must be an absolute path under the configured write
+folder. Its parent must exist and support hard links. On Windows this
+command currently requires an ASCII path, including the folder names.
+
+To edit a copy of an existing project, run `file.open` as the first model
+command in a fresh private session. Use an absolute path to an uncompressed
+`.ifcx` inside the configured `readFolder`. The editor checks a temporary
+copy so the source directory stays untouched. A failed open allows a retry.
+For example, replace these paths with paths inside your granted folders.
+
+```json
+{"commands":[
+  {"command":"file.open","params":{"path":"C:/Models/source.ifcx"}},
+  {"command":"document.inspect"},
+  {"command":"file.save","params":{"path":"C:/Copies/review.ifcx"}}
+]}
+```
+
+Windows allows Unicode source names and requires an ASCII temporary
+directory path for the native reader. Use the desktop for binary IFCX or
+to update an existing destination.
 
 Run `bim-cli commands --json` for the offline launcher catalogue, including
 English keywords. `bim-cli commands --search "grid spacing"` ranks matching

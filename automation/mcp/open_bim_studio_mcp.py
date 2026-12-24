@@ -351,6 +351,7 @@ class ModelSession:
             if self.process is None:
                 self.process = subprocess.Popen(
                     self.command or self.native_command(),
+                    env={**os.environ, "OPEN_BIM_STUDIO_MODEL_COPY": "1"},
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
@@ -470,19 +471,19 @@ def app_folders(_arguments):
                         for field in ("readFolder", "writeFolder")})
 
 
-def workspace_output(raw, suffixes):
-    """Scope explicit legacy file outputs to the active assistant's grant."""
+def workspace_path(raw, suffixes, field, *, require_grant):
+    """Check the selected path against the current read or write grant."""
     choice = check_agent_choice(current_modeller())
-    if choice is None:
+    if choice is None and not require_grant:
         # Preserve the stand-alone desktop tools when no settings exist.
         return raw
-    root = configured_folder(choice, "writeFolder")
+    root = configured_folder(choice, field)
     if root is None:
-        raise ToolError("Choose an existing writeFolder in the OpenAEC agent settings.")
+        raise ToolError(f"Choose an existing {field} in the OpenAEC agent settings.")
     target = Path(raw)
     if (not target.is_absolute() or ".." in target.parts or root not in target.parents
             or target.suffix.lower() not in suffixes or any(c in raw for c in "\r\n\0\x1a")):
-        raise ToolError("Choose an absolute output path inside writeFolder.")
+        raise ToolError(f"Choose an absolute path inside {field}.")
     if sys.platform == "win32":
         # Python 3.13 moved reserved-name checks from pathlib to os.path.
         if hasattr(os.path, "isreserved"):
@@ -491,21 +492,114 @@ def workspace_output(raw, suffixes):
             reserved = any(":" in part or part.endswith((" ", ".")) or Path(part).is_reserved()
                            for part in target.parts[1:])
         if reserved:
-            raise ToolError("Choose a regular file name inside writeFolder.")
+            raise ToolError(f"Choose a regular file name inside {field}.")
     try:
         parent = target.parent.resolve(strict=True)
         if not parent.is_dir() or (parent != root and root not in parent.parents):
-            raise ToolError("The destination directory must be inside writeFolder.")
+            raise ToolError(f"The selected directory must be inside {field}.")
         target = parent / target.name
         try:
             info = target.lstat()
         except FileNotFoundError:
+            if field == "readFolder":
+                raise ToolError("Choose an existing .ifcx file in readFolder.") from None
             return str(target)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ToolError("Choose a regular file without links inside writeFolder.")
+            raise ToolError(f"Choose a regular file without links inside {field}.")
     except (OSError, ValueError, RuntimeError) as exc:
-        raise ToolError("Choose an accessible destination inside writeFolder.") from exc
+        raise ToolError(f"Choose an accessible path inside {field}.") from exc
     return str(target)
+
+
+def workspace_output(raw, suffixes, *, require_grant=False):
+    return workspace_path(raw, suffixes, "writeFolder", require_grant=require_grant)
+
+
+def open_existing_ifcx(arguments):
+    """Adopt a validated copy only in a fresh session with no work to lose."""
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession) or editor.closed or editor.process is not None:
+        raise ToolError("file.open must be the first model command in a fresh private session.")
+
+    def selected():
+        return Path(workspace_path(arguments["path"], (".ifcx",), "readFolder", require_grant=True))
+
+    source = selected()
+    info = source.lstat()
+
+    def check_source(current):
+        if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+                or not os.path.samestat(info, current) or current.st_size != info.st_size
+                or current.st_mtime_ns != info.st_mtime_ns):
+            raise ToolError("The selected source file changed during open.")
+
+    # The window's native opener cleans up stale save files next to its input.
+    # Isolate that operation from the read-only folder and use the exact bytes
+    # read from a regular file, even if a directory entry changes meanwhile.
+    candidate = ModelSession(editor.command)
+    try:
+        with tempfile.TemporaryDirectory(prefix="studio-read-") as folder:
+            staged = Path(folder).resolve(strict=True) / "source.ifcx"
+            if os.name == "nt" and not str(staged).isascii():
+                raise ToolError("On Windows, file.open requires an ASCII temporary directory path.")
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(source, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+                check_source(os.fstat(stream.fileno()))
+                check_source(selected().lstat())
+                # The native reader inflates gzip. A subsequent unchanged save
+                # would then silently write different bytes.
+                if stream.peek(2).startswith(b"\x1f\x8b"):
+                    raise ToolError("file.open requires an uncompressed .ifcx file.")
+                with staged.open("xb") as output:
+                    shutil.copyfileobj(stream, output)
+                check_source(os.fstat(stream.fileno()))
+            check_source(selected().lstat())
+            reply = candidate.request("ifcxopen", staged, timeout=120.0)
+            if reply.get("opened") is not True:
+                raise ToolError("The editor could not open this IFCX file.")
+        check_source(selected().lstat())
+        editor.process, candidate.process = candidate.process, None
+    finally:
+        candidate.close()
+    return text_result({"ok": True, "path": str(source)})
+
+
+def save_new_ifcx(arguments):
+    """Export a new file from a private editor without replacing an existing entry."""
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession):
+        raise ToolError("file.save currently requires a private model session.")
+    target = Path(workspace_output(arguments["path"], (".ifcx",), require_grant=True))
+    # The native writer uses narrow fopen paths. On Windows the active code
+    # page may reinterpret UTF-8 bytes as a different directory or name.
+    if os.name == "nt" and not str(target).isascii():
+        raise ToolError("On Windows, file.save requires an ASCII folder path and file name.")
+    if target.exists():
+        raise ToolError("Choose a new .ifcx file. The destination already exists.")
+    # Keep the real file name for the IFCX header. Put staging on the target
+    # filesystem and never pass the final output path to the native writer.
+    with tempfile.TemporaryDirectory(prefix=".studio-", dir=target.parent) as folder:
+        staged = Path(folder) / target.name
+        # A launcher may change the grant while the temporary directory is
+        # being created. Reject a redirected directory before writing to it.
+        if (staged.parent.parent != target.parent
+                or Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged):
+            raise ToolError("The staging directory changed before the save.")
+        reply = editor.request("ifcxcopy", staged, timeout=120.0)
+        if (reply.get("copy") is not True
+                or Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged
+                or not staged.is_file() or not staged.stat().st_size):
+            raise ToolError("Studio did not write the requested IFCX copy.")
+        verified = workspace_output(str(target), (".ifcx",), require_grant=True)
+        if Path(verified) != target:
+            raise ToolError("The destination changed during the save.")
+        try:
+            # One atomic create-if-absent operation, even if a different
+            # application wrote that name during the export.
+            os.link(staged, target)
+        except FileExistsError as exc:
+            raise ToolError("Choose a new .ifcx file. The destination already exists.") from exc
+    return text_result({"ok": True, "path": str(target)})
 
 
 MODELLER = Modeller()
@@ -980,8 +1074,8 @@ def commands_from_tools(names):
     return {name: TOOLS[tool] for name, tool in names.items()}
 
 
-# Explicit opt-in. File access, program launch, raw input and free-form
-# sentences stay out of this interface until folder policy is available.
+# File commands require explicit grants and a private model session.
+# Raw input, program launch and free-form sentences remain separate.
 MODEL_COMMANDS = commands_from_tools({
     "document.inspect": "state", "document.elements": "elements",
     "selection.inspect": "properties", "type.list": "list_types",
@@ -1012,6 +1106,16 @@ EDIT_COMMANDS = commands_from_tools({
     "type.apply": "apply_type", "type.delete": "delete_type",
     "linear.type": "use_linear_type", "linear.profile": "use_profile",
 })
+EDIT_COMMANDS["file.open"] = (
+    "Open an existing IFCX from readFolder as the first model command of a fresh private session.",
+    {"type": "object", "properties": {"path": {"type": "string", "description": "Absolute existing .ifcx file path"}},
+     "required": ["path"]}, open_existing_ifcx,
+)
+EDIT_COMMANDS["file.save"] = (
+    "Save a new IFCX copy from the private session in the configured writeFolder. Never replaces a file.",
+    {"type": "object", "properties": {"path": {"type": "string", "description": "Absolute new .ifcx file path"}},
+     "required": ["path"]}, save_new_ifcx,
+)
 SCREEN_COMMANDS = commands_from_tools({
     "selection.set": "select", "view.fit": "fit_view", "view.open": "open_view",
     "view.zoom": "zoom_plan", "ribbon.tab": "ribbon_tab", "ribbon.buttons": "buttons",
@@ -1039,6 +1143,8 @@ KEYWORDS = {
     "system.types": "curtain facade recipes",
     "app.folders": "workspace paths directories permissions",
     "schedule.query": "sql report quantities storeys aggregate",
+    "file.open": "load read project ifcx",
+    "file.save": "write persist export model ifcx",
     "document.undo": "revert back restore",
     "document.redo": "reapply forward repeat",
     "wall.create": "partition masonry erect",

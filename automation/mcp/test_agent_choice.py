@@ -159,6 +159,194 @@ class AgentChoiceTests(unittest.TestCase):
         self.assertTrue(self.legacy("save", path=str(linked)))
         self.assertEqual(self.calls, [])
 
+    def test_file_open_requires_a_fresh_private_session_and_an_authorized_regular_ifcx(self):
+        grant = self.root / "input"
+        grant.mkdir()
+        target = grant / "project.ifcx"
+        target.write_bytes(b"source")
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+
+        def attempt(path, session=private):
+            command = {"command": "file.open", "params": {"path": str(path)}}
+            self.assertIn("error", mcp.run_commands(session, [command]))
+
+        with patch.object(mcp.ModelSession, "request") as native:
+            attempt(target)
+            self.app.write_text(json.dumps({"allow": True, "writeFolder": str(grant)}))
+            attempt(target)
+            self.app.write_text(json.dumps({"allow": True, "readFolder": str(grant)}))
+            attempt(target, self.editor)
+            outside = self.root / "external.ifcx"
+            outside.write_bytes(b"other document")
+            for path in (outside, grant / ".." / outside.name, "project.ifcx", grant / "missing.ifcx"):
+                attempt(path)
+            for ext in (".bim", ".rvt", ".ifcxb"):
+                path = target.with_suffix(ext)
+                path.write_bytes(b"not IFCX")
+                attempt(path)
+            (grant / "folder.ifcx").mkdir()
+            attempt(grant / "folder.ifcx")
+            link = grant / "linked.ifcx"
+            try:
+                os.link(outside, link)
+            except OSError:
+                pass
+            else:
+                attempt(link)
+            native.assert_not_called()
+        self.assertIsNone(private.process)
+        self.assertEqual(target.read_bytes(), b"source")
+
+    def test_file_open_rechecks_the_read_grant_after_copying(self):
+        source = self.root / "source.ifcx"
+        source.write_bytes(b"test model")
+        self.app.write_text(json.dumps({"allow": True, "readFolder": str(self.root)}))
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        copy = mcp.shutil.copyfileobj
+
+        def revoke(stream, output):
+            copy(stream, output)
+            self.set_launcher({"bim": {"allow": True, "readFolder": str(self.launcher.parent)}})
+
+        command = {"command": "file.open", "params": {"path": str(source)}}
+        with patch.object(mcp.shutil, "copyfileobj", side_effect=revoke), patch.object(
+                mcp.ModelSession, "request") as native:
+            self.assertIn("error", mcp.run_commands(private, [command]))
+            native.assert_not_called()
+        self.assertIsNone(private.process)
+        self.assertEqual(source.read_bytes(), b"test model")
+
+    def test_file_open_discards_candidate_if_permission_is_revoked(self):
+        source = self.root / "source.ifcx"
+        source.write_bytes(b"test model")
+        self.app.write_text(json.dumps({"allow": True, "readFolder": str(self.root)}))
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        selected = []
+
+        def revoke(verb, path, *, timeout):
+            self.assertEqual(verb, "ifcxopen")
+            self.assertNotEqual(path, source)
+            self.assertEqual(Path(path).read_bytes(), source.read_bytes())
+            selected.append(Path(path))
+            self.set_launcher({"bim": {"allow": True, "readFolder": ""}})
+            return {"ok": True, "opened": True}
+
+        command = {"command": "file.open", "params": {"path": str(source)}}
+        with patch.object(mcp.ModelSession, "request", side_effect=revoke):
+            self.assertIn("error", mcp.run_commands(private, [command]))
+        self.assertEqual(len(selected), 1)
+        self.assertFalse(selected[0].exists())
+        self.assertIsNone(private.process)
+        self.assertEqual(source.read_bytes(), b"test model")
+
+    def test_file_save_only_uses_a_granted_private_session(self):
+        target = self.root / "result.ifcx"
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        request = {"command": "file.save", "params": {"path": str(target)}}
+        with patch.object(private, "request") as native:
+            self.assertIn("error", mcp.run_commands(private, [request]))
+            self.app.write_text(json.dumps({"allow": True, "readFolder": str(self.root)}))
+            self.assertIn("error", mcp.run_commands(private, [request]))
+            self.app.write_text(json.dumps({"allow": True, "writeFolder": str(self.root)}))
+            self.assertIn("error", mcp.run_commands(self.editor, [request]))
+            for path in ["relative.ifcx", str(self.root / "plan.ifcxb"), str(self.root / "test.bim"),
+                         str(self.root.parent / "outside.ifcx"), str(self.app)]:
+                with self.subTest(path=path):
+                    bad = {"command": "file.save", "params": {"path": path}}
+                    self.assertIn("error", mcp.run_commands(private, [bad]))
+            target.write_bytes(b"untouched")
+            self.assertIn("error", mcp.run_commands(private, [request]))
+            self.assertEqual(target.read_bytes(), b"untouched")
+            native.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows native file name handling")
+    def test_file_save_checks_the_entire_windows_path_before_staging(self):
+        grant = self.root / "caf\u00e9"
+        grant.mkdir()
+        self.app.write_text(json.dumps({"allow": True, "writeFolder": str(self.root)}))
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        with patch.object(private, "request") as native, patch.object(
+                tempfile, "TemporaryDirectory", wraps=tempfile.TemporaryDirectory) as create:
+            for path in (self.root / "m\u00fcr.ifcx", grant / "wall.ifcx", grant / "\u6771\u4eac.ifcx"):
+                with self.subTest(path=path):
+                    command = {"command": "file.save", "params": {"path": str(path)}}
+                    result = mcp.run_commands(private, [command])
+                    self.assertIn("ASCII", result["error"])
+                    self.assertFalse(path.exists())
+            create.assert_not_called()
+            native.assert_not_called()
+
+    def test_file_save_rechecks_staging_before_calling_the_editor(self):
+        grant = self.root / "allowed"
+        grant.mkdir()
+        target = grant / "result.ifcx"
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        command = {"command": "file.save", "params": {"path": str(target)}}
+        create = tempfile.TemporaryDirectory
+
+        def stage_directory(*, prefix, dir):
+            if redirect:
+                return create(prefix=prefix, dir=self.root)
+            self.set_launcher({"bim": {"allow": True, "writeFolder": str(self.launcher.parent)}})
+            return create(prefix=prefix, dir=dir)
+
+        for redirect in (False, True):
+            with self.subTest(redirect=redirect):
+                self.set_launcher({"bim": {"allow": True, "writeFolder": str(grant)}})
+                with patch.object(private, "request") as native, patch.object(
+                        tempfile, "TemporaryDirectory", side_effect=stage_directory):
+                    self.assertIn("error", mcp.run_commands(private, [command]))
+                    native.assert_not_called()
+        self.assertEqual(list(grant.iterdir()), [])
+
+    def test_file_save_checks_the_final_destination_and_current_grant(self):
+        target = self.root / "result.ifcx"
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        command = {"command": "file.save", "params": {"path": str(target)}}
+        self.app.write_text(json.dumps({"allow": True, "writeFolder": str(self.root)}))
+        with patch.object(private, "request", return_value={"ok": True}):
+            self.assertIn("error", mcp.run_commands(private, [command]))
+            self.assertFalse(target.exists())
+
+        def stage(verb, path, *, timeout):
+            self.assertEqual(verb, "ifcxcopy")
+            self.assertEqual(Path(path).parent.parent, self.root.resolve())
+            self.assertEqual(Path(path).name, target.name)
+            Path(path).write_bytes(b"editor output")
+            return {"ok": True, "copy": True}
+
+        def revoke(*args, **kwargs):
+            result = stage(*args, **kwargs)
+            self.set_launcher({"bim": {"allow": True, "writeFolder": ""}})
+            return result
+
+        def race(*args, **kwargs):
+            result = stage(*args, **kwargs)
+            target.write_bytes(b"somebody else's data")
+            return result
+
+        with patch.object(private, "request", side_effect=revoke):
+            self.assertIn("error", mcp.run_commands(private, [command]))
+            self.assertFalse(target.exists())
+        self.set_launcher({"bim": {"allow": True, "writeFolder": str(self.root)}})
+        with patch.object(private, "request", side_effect=race):
+            self.assertIn("error", mcp.run_commands(private, [command]))
+            self.assertEqual(target.read_bytes(), b"somebody else's data")
+        target.unlink()
+        with patch.object(private, "request", side_effect=stage):
+            result = mcp.run_commands(private, [command])
+            self.assertEqual(result["results"], [{"ok": True, "path": str(target.resolve())}])
+            self.assertEqual(target.read_bytes(), b"editor output")
+        self.assertEqual(list(self.root.glob(".studio-*")), [])
+
     def test_platform_paths_match_the_shared_app_directory(self):
         settings_root = self.settings_root
         self.assertEqual(settings_root("win32", {"APPDATA": str(self.root)}), self.root / "OpenAEC")
