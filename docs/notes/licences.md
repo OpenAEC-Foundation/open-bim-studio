@@ -40,6 +40,16 @@ Ubuntu and Homebrew resolve their own versions. Match the actual resolved
 libraries before distribution. Review the optional external Revit reader
 separately if its packaging changes.
 
+## Optional Revit conversion
+
+The [checked export helper](../../exchange/import/rvt_to_ifc.py) is
+MPL-2.0. Only its Python source goes into the import folder.
+[RvtIO CLI 0.10.0](https://github.com/IOExtend/RvtIO/releases/tag/v0.10.0)
+records MIT in its README. [IfcOpenShell](https://github.com/IfcOpenShell/IfcOpenShell)
+0.9.0.post1 records LGPL-3.0-or-later in its Python package metadata.
+Users supply those tools, Python and the matching .NET runtime separately.
+Revisit the notices before bundling any of them.
+
 ## IFCX save adapter
 
 [Cargo.lock](../../exchange/ifcx/save/Cargo.lock) and

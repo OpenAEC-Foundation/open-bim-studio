@@ -108,6 +108,7 @@ foreach ($icon in "open-bim-studio.svg", "open-bim-studio.png", "open-bim-studio
     Copy-Item (Join-Path $repoPath "ui\shell\icons\$icon") (Join-Path $stage "icons")
 }
 Copy-Item (Join-Path $repoPath "exchange\import\drawing_to_lines.py") (Join-Path $stage "import")
+Copy-Item (Join-Path $repoPath "exchange\import\rvt_to_ifc.py") (Join-Path $stage "import")
 
 @"
 Open BIM Studio $Version for Windows (x64)

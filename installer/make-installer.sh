@@ -72,6 +72,7 @@ cp "$root/ui/shell/icons/open-bim-studio.svg" "$root/ui/shell/icons/open-bim-stu
 # The script that reads 2D drawings (DXF, DWG, PDF) for Collaborate > Import.
 mkdir -p "$stage/payload/import"
 cp "$root/exchange/import/drawing_to_lines.py" "$stage/payload/import/"
+cp "$root/exchange/import/rvt_to_ifc.py" "$stage/payload/import/"
 
 # Bundle every resolved library outside the system directories; refuse when
 # one does not resolve at all.
