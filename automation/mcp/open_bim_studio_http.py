@@ -246,6 +246,11 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None, 
                             raise ValueError("arguments must be an array of strings or numbers")
                         if any(isinstance(arg, float) and not math.isfinite(arg) for arg in arguments):
                             raise ValueError("arguments must be finite")
+                        try:
+                            mcp.check_agent_choice(modeller)
+                        except mcp.ToolError as denied:
+                            self.answer(403, {"ok": False, "error": str(denied)})
+                            return
                         result = modeller.request(verb, *arguments)
                         self.answer(200, result)
                     elif self.path.startswith("/tools/") and self.path.count("/") == 2:

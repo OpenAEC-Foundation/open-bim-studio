@@ -373,6 +373,80 @@ class ModelSession:
             return answer
 
 
+def agent_settings_root(platform=sys.platform, environment=os.environ):
+    if platform == "win32":
+        return Path(environment["APPDATA"]) / "OpenAEC"
+    if platform == "darwin":
+        return Path(environment["HOME"]) / "Library/Application Support/OpenAEC"
+    config = environment.get("XDG_CONFIG_HOME")
+    return (Path(config) if config else Path(environment["HOME"]) / ".config") / "openaec"
+
+
+def unique_agent_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("ambiguous settings")
+    return result
+
+
+def read_agent_settings(path):
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ValueError("broken settings link")
+        return None
+    data = json.loads(text, object_pairs_hook=unique_agent_fields)
+    if not isinstance(data, dict):
+        raise ValueError("invalid agent settings")
+    return data
+
+
+def validate_agent_choice(choice):
+    if not isinstance(choice, dict) or type(choice.get("allow")) is not bool:
+        raise ValueError("missing agent switch")
+    if choice.get("whenAppClosed", "launch") not in ("launch", "headless", "error"):
+        raise ValueError("invalid session choice")
+    if any(not isinstance(choice.get(field, ""), str) for field in ("readFolder", "writeFolder")):
+        raise ValueError("invalid folder choice")
+
+
+def agent_choice(root):
+    """Call for every operation. No file means the existing local behaviour."""
+    if not root.is_absolute():
+        raise ValueError("missing absolute settings path")
+    own = read_agent_settings(root / "bim" / "agents.json")
+    if own is not None:
+        validate_agent_choice(own)
+    path = root / "launcher" / "agents.json"
+    shared = read_agent_settings(path)
+    if shared is not None:
+        program, apps = shared.get("launcher"), shared.get("apps")
+        if (type(shared.get("version")) is not int or shared["version"] != 1
+                or not isinstance(program, str) or not Path(program).is_absolute()
+                or not isinstance(apps, dict)):
+            raise ValueError("invalid launcher settings")
+        for choice in apps.values():
+            validate_agent_choice(choice)
+        # Keep the choice in force during a launcher update.
+        if "bim" in apps and (time.time() - path.stat().st_mtime <= 600 or Path(program).exists()):
+            return apps["bim"]
+    return own if own is not None else {"allow": True}
+
+
+def check_agent_choice(editor, *, launch=False):
+    try:
+        choice = agent_choice(agent_settings_root())
+    except (OSError, KeyError, ValueError, RecursionError) as exc:
+        raise ToolError("Automation disabled. Check the OpenAEC agent settings.") from exc
+    if not choice["allow"]:
+        raise ToolError("Automation disabled in the OpenAEC agent settings.")
+    if launch and choice.get("whenAppClosed") == "headless":
+        raise ToolError("A private session is configured. Use bim-cli mcp without an API folder.")
+    if (launch or isinstance(editor, ModelSession)) and choice.get("whenAppClosed") == "error":
+        raise ToolError("Open Studio and use --app. The settings require a running editor.")
+
+
 MODELLER = Modeller()
 ACTIVE_MODELLER = ContextVar("open_bim_studio_modeller", default=None)
 
@@ -1034,6 +1108,7 @@ def run_commands(editor, commands):
                 name = item["command"]
                 handler = COMMANDS[name][2]
                 try:
+                    check_agent_choice(editor)
                     reply = handler(item.get("params", {}))
                     results.append(json.loads(reply["content"][0]["text"]))
                 except (ToolError, OSError, ValueError, TypeError, OverflowError) as error:
@@ -1127,6 +1202,7 @@ def _handle(message: dict) -> dict | None:
                         "error": {"code": -32602, "message": f"unknown tool {name}"}}
             try:
                 arguments = params.get("arguments", {})
+                check_agent_choice(current_modeller(), launch=name == "launch")
                 validate_arguments(TOOLS[name][1], arguments)
                 result = TOOLS[name][2](arguments)
             except (ToolError, ValueError, TypeError, KeyError, OSError) as refusal:
