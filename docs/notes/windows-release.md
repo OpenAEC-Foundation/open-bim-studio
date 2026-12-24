@@ -25,6 +25,39 @@ the build's recorded source commit distinguishes those candidates. A release
 must use the proposed tag or provide its explicitly chosen version. The Linux
 installer already consumes that version through `BIM_VERSION`.
 
+## Verify signatures before distribution
+
+Run `tools/verify_package_signatures.py` on each signed download, and repeat
+on the downloaded files after publication. A nonzero exit means the package
+must be withheld. The tool checks only the files supplied to it. It cannot
+sign files, publish them or enforce a check on a manual GitHub upload.
+Keep the checksums in sync with the final signed bytes.
+
+On Windows use PowerShell 7 and set `OPENAEC_WINDOWS_PUBLISHER` to the full
+certificate subject approved by the organisation. Get that value independently
+of the files under review. Supply the actual paths for this version.
+
+```powershell
+python tools/verify_package_signatures.py --windows-publisher "$env:OPENAEC_WINDOWS_PUBLISHER" Setup.exe Studio.msi Studio-portable.zip
+```
+
+The check requires a valid embedded Authenticode signature, an exact publisher
+match and a timestamp on the installers and the Studio executable in the ZIP.
+The portable ZIP check covers the app executable only. Inspect the remaining
+payload and the signed checksum manifest separately.
+
+On Linux use GnuPG and put each detached signature beside its package with
+`.asc` appended. The [OpenAEC public key](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v0.1.1/openaec-signing-public-key.asc)
+is checked against the primary fingerprint recorded in
+[#39](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/39).
+
+```sh
+python3 tools/verify_package_signatures.py --linux-key openaec-signing-public-key.asc Studio-linux-x64.tar.gz Studio-linux-arm64.tar.gz
+```
+
+Verification uses a disposable keyring and does not fetch keys. A replacement
+release key requires independent confirmation and a reviewed pin update.
+
 ## Run prerequisites
 
 1. Use the consolidated `main` source, which includes the Windows port and current Linux UI.
