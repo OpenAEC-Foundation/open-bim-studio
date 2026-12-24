@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import base64
+import errno
 from contextlib import contextmanager
 from contextvars import ContextVar
 import io
@@ -46,6 +47,21 @@ from pathlib import Path
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "open-bim-studio", "version": "0.1.0"}
 WINDOW_NAMES = ("Open BIM Studio", "BIM slice")
+
+
+def read_transport_text(path: Path, deadline: float) -> str:
+    """On Windows a renamed file can be visible before its handle is released."""
+    while True:
+        try:
+            return path.read_bytes().decode("utf-8")
+        except PermissionError as exc:
+            # The CRT reports a sharing violation as EACCES without a winerror.
+            # Only retry this read, within the original request's time budget.
+            if (sys.platform != "win32" or exc.errno != errno.EACCES
+                    or getattr(exc, "winerror", None) not in (None, 32, 33)
+                    or time.monotonic() + .005 >= deadline):
+                raise
+            time.sleep(.005)
 
 
 @contextmanager
@@ -221,7 +237,7 @@ class Modeller:
         while time.monotonic() < deadline:
             self.check_running()
             if response.exists():
-                text = response.read_text(encoding="utf-8")
+                text = read_transport_text(response, deadline)
                 first, _, body = text.partition("\n")
                 if first.strip() == request_id:
                     response.unlink()
