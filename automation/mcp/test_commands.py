@@ -12,7 +12,7 @@ class CommandTests(unittest.TestCase):
         self.editor = mcp.Modeller()
         self.requests = []
 
-        def request(verb, *args):
+        def request(verb, *args, timeout=None):
             self.requests.append((verb, *args))
             if verb == "undo":
                 raise mcp.ToolError("no undo step")
@@ -147,6 +147,20 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(reply["results"], [])
             self.assertIn("not connected", reply["error"])
             capture.assert_not_called()
+
+    def test_save_rejects_source_and_export_paths_before_contacting_the_editor(self):
+        for path in ("folder/legacy.BIM", "model.ifc", "office.rvt", "untitled", "x.ifcx.bim",
+                     "one.ifcx\ntwo.ifcx", "one.ifcx\x00two.ifcx"):
+            with self.subTest(path=path):
+                result = self.call("save", path=path)
+                self.assertTrue(result.get("isError"), result)
+                self.assertIn(".ifcx", result["content"][0]["text"])
+        self.assertEqual(self.requests, [])
+        self.call("save", path="models/house.IFCX")
+        self.call("save", path="models/house.IfCxB")
+        self.call("save")
+        self.assertEqual(self.requests, [("save", "models/house.IFCX"),
+                                         ("save", "models/house.IfCxB"), ("save",)])
 
     def test_schedule_query_is_a_read_only_command(self):
         descriptor, = mcp.command_catalog("schedule.query")["commands"]

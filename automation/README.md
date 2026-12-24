@@ -287,8 +287,19 @@ and optional `unit_code` (0 mm, 1 cm, 2 m; otherwise the project unit).
 
 `press_button` sends editor commands; window/chrome-only buttons require
 `ui_click`. `elements` lists storeys, walls, floors, systems, openings and
-grids. Direct file open/save/export and full view management are not native
-API verbs yet.
+grids.
+
+### Save a project
+
+Use `save` for an existing IFCX project. For a new model or an older
+`house.bim`, supply a destination such as `save C:/Projects/house.ifcx`
+(MCP tool `save` with `path` set to `C:/Projects/house.ifcx`). The window
+reports the saved path after writing. A request that needs a file dialog
+returns an error so an unattended session can continue.
+
+The native API and MCP accept only `.ifcx` or the explicit binary option
+`.ifcxb` as project destinations. Keep the original `.bim` alongside the
+new project. Use the export commands for exchange formats such as `.ifc`.
 
 ### Sentences: the command line's language
 
@@ -298,8 +309,9 @@ dispatch (`automation/bim_sentences.dl`): each sentence is one row of a table,
 a pattern with slots and an action of native verbs. The answer is
 `{"ok":true,"message":…}`, or `{"ok":false,"error":…}` naming the closest
 sentence when it is not understood. A sentence that needs the window (press,
-open, export, save, a tab, fit) answers at once and takes effect on the
-window's next frame, as `ribbon` and `open` do.
+open, export, a tab, fit) normally answers at once and takes effect on the
+window's next frame, as `ribbon` and `open` do. A save waits for the result
+described above.
 
 Points are `(x, y)` in metres, a coordinate optionally with `mm`, `cm` or `m`;
 property values are in the project's length unit. Articles are optional.

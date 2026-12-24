@@ -871,9 +871,11 @@ def zoom_plan_tool(arguments: dict) -> dict:
 @tool("save", "Save the model to its file, as File > Save (Ctrl+S) does, on the window's next frame. "
       "With `path` it saves to that file instead, which becomes the model's own; no dialog opens. "
       "Answers once the file is written, with the saved `path`; an error ('Could not save ...') when it was not.",
-      {"path": {"type": "string", "description": "Absolute path of the file to save to (.ifcx or .bim)."}}, [])
+      {"path": {"type": "string", "description": "Absolute .ifcx or .ifcxb path. Choose a new .ifcx beside a legacy .bim project."}}, [])
 def save_tool(arguments: dict) -> dict:
     path = arguments.get("path", "")
+    if path and (not path.lower().endswith((".ifcx", ".ifcxb")) or any(c in path for c in "\r\n\0")):
+        raise ToolError("Choose an .ifcx or .ifcxb path. Preserve the original .bim or import file.")
     modeller = current_modeller()
     # A large model takes a while to write; the answer waits for it.
     return text_result(modeller.request("save", path, timeout=120.0) if path else modeller.request("save", timeout=120.0))
