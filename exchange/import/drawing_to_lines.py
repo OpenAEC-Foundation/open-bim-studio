@@ -8,7 +8,7 @@ does the reading the slice cannot do yet:
 - DXF is read directly: LINE, LWPOLYLINE, POLYLINE/VERTEX, ARC and CIRCLE in the
   model space, in the file's units ($INSUNITS; millimetres when unset).
 - DWG goes through LibreDWG's `dwg2dxf` first, when it is installed.
-- PDF goes through Poppler's `pdftocairo -svg` (first page); its paths are read
+- PDF goes through Poppler's `pdftocairo -svg` (first page unless --page is set); its paths are read
   from the SVG, curves flattened, and paper points scaled by `--scale`
   (1:100 by default) into model metres.
 
@@ -213,16 +213,17 @@ def path_segments(data: str):
     return segments
 
 
-def read_pdf(path: Path, scale: float):
+def read_pdf(path: Path, scale: float, page: int = 1):
     converter = shutil.which("pdftocairo")
     if converter is None:
         fail("PDF needs Poppler's pdftocairo (sudo apt install poppler-utils)")
     with tempfile.TemporaryDirectory() as folder:
         target = Path(folder) / "page.svg"
-        subprocess.run([converter, "-svg", "-f", "1", "-l", "1", str(path), str(target)],
-                       capture_output=True, check=False)
-        if not target.exists():
-            fail("pdftocairo could not read the PDF")
+        result = subprocess.run(
+            [converter, "-svg", "-f", str(page), "-l", str(page), str(path), str(target)],
+            capture_output=True, check=False)
+        if result.returncode or not target.is_file():
+            fail(f"pdftocairo could not read page {page} of the PDF")
         svg = target.read_text(errors="replace")
     # A point is 1/72 inch on paper; at 1:scale that is scale * 0.0254 / 72 m.
     metres = scale * 0.0254 / 72.0
@@ -260,21 +261,42 @@ def read_pdf(path: Path, scale: float):
     return segments
 
 
+def drawing_format(path: Path) -> str:
+    """Prefer a recognised header, then let the selected reader validate the file."""
+    with path.open("rb") as stream:
+        head = stream.read(1024)
+    if head.startswith(b"%PDF-"):
+        return ".pdf"
+    if re.match(rb"AC[0-9]{4}", head):
+        return ".dwg"
+    if re.match(rb"[ \t]*0[ \t]*\r?\n[ \t]*SECTION[ \t]*\r?\n", head):
+        return ".dxf"
+    return path.suffix.lower()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("drawing", type=Path)
     parser.add_argument("--scale", type=float, default=100.0, help="a PDF's scale, 1:SCALE")
+    parser.add_argument("--page", type=int, default=1, help="PDF page number, starting at 1")
     arguments = parser.parse_args()
     path = arguments.drawing
-    if not path.exists():
+    if not path.is_file():
         fail(f"no file {path}")
-    suffix = path.suffix.lower()
+    try:
+        suffix = drawing_format(path)
+    except OSError as error:
+        fail(f"could not read drawing: {error}")
     if suffix == ".dxf":
         segments = read_dxf(path)
     elif suffix == ".dwg":
         segments = read_dwg(path)
     elif suffix == ".pdf":
-        segments = read_pdf(path, arguments.scale)
+        if arguments.page < 1:
+            fail("the PDF page number must be positive")
+        if not math.isfinite(arguments.scale) or arguments.scale <= 0:
+            fail("the PDF scale must be finite and positive")
+        segments = read_pdf(path, arguments.scale, arguments.page)
     else:
         fail("only DXF, DWG and PDF drawings are read")
     print("bimlines 1")
