@@ -295,6 +295,84 @@ class ToolError(Exception):
     pass
 
 
+class ModelSession:
+    """One private editor for a batch or the lifetime of a command server."""
+
+    def __init__(self, command=None):
+        self.command = command
+        self.request_lock = threading.RLock()
+        self.process = None
+        self.closed = False
+
+    @staticmethod
+    def native_command():
+        binary = os.environ.get("OPEN_BIM_STUDIO_BINARY") or shutil.which("open-bim-studio")
+        if not binary:
+            raise ToolError("Set OPEN_BIM_STUDIO_BINARY to Studio with --model-stdio support")
+        path = Path(binary).expanduser().resolve()
+        # Older packages ignore unknown flags and may open a desktop window.
+        import mmap
+        with path.open("rb") as stream:
+            if path.stat().st_size:
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                    if image.find(b"--model-stdio") >= 0:
+                        return [str(path), "--model-stdio"]
+        raise ToolError("This Studio binary lacks --model-stdio. Use --app with a running editor.")
+
+    def close(self):
+        with self.request_lock:
+            if self.closed:
+                return
+            self.closed = True
+            if self.process is not None:
+                child = self.process
+                try:
+                    child.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                child.stdout.close()
+
+    def request(self, verb, *arguments, timeout=15):
+        lines = ["0", verb, *map(str, arguments)]
+        if any(c in line for line in lines for c in "\r\n\0\x1a"):
+            raise ToolError("Each argument must be a single line of text")
+        frame = ("\n".join(lines) + "\n").encode("utf-8")
+        if len(frame) > 2**21:
+            raise ToolError("Model request exceeds 2 MiB")
+        with self.request_lock:
+            if self.closed:
+                raise ToolError("The model session is closed. Start a new session.")
+            if self.process is None:
+                self.process = subprocess.Popen(
+                    self.command or self.native_command(),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+            child = self.process
+            timer = threading.Timer(timeout, child.kill)
+            timer.daemon = True
+            timer.start()
+            try:
+                child.stdin.write(frame + b"\0")
+                child.stdin.flush()
+                answer = json.loads(child.stdout.readline())
+                if not isinstance(answer, dict) or type(answer.get("ok")) is not bool:
+                    raise ValueError("invalid reply")
+            except (OSError, ValueError) as exc:
+                self.close()
+                raise ToolError("Model session closed after a timeout, invalid reply or exit") from exc
+            finally:
+                timer.cancel()
+            if not answer["ok"]:
+                raise ToolError(answer.get("error", "the modeller refused"))
+            return answer
+
+
 MODELLER = Modeller()
 ACTIVE_MODELLER = ContextVar("open_bim_studio_modeller", default=None)
 
@@ -944,6 +1022,10 @@ def validate_commands(commands):
 def run_commands(editor, commands):
     """Check all input before the first effect. Stop at a native refusal."""
     validate_commands(commands)
+    if isinstance(editor, ModelSession):
+        for item in commands:
+            if item["command"] in SCREEN_COMMANDS:
+                raise ValueError(f"{item['command']} needs a window. Use --app with an open editor.")
     results = []
     with editor.request_lock:
         token = ACTIVE_MODELLER.set(editor)
@@ -1104,7 +1186,7 @@ def parse_arguments(argv=None):
     return parser.parse_args(argv)
 
 
-def main(argv=None, *, commands_only=False) -> None:
+def main(argv=None, *, commands_only=False, session=None) -> None:
     config = parse_arguments(argv)
     if config.api_folder:
         MODELLER.folder = Path(config.api_folder).expanduser().resolve()
@@ -1124,12 +1206,12 @@ def main(argv=None, *, commands_only=False) -> None:
                 answer = {"jsonrpc": "2.0", "id": None,
                           "error": {"code": -32700, "message": "invalid JSON"}}
             else:
-                answer = command_message(message) if commands_only else handle(message)
+                answer = command_message(message, session) if commands_only else handle(message)
             if answer is not None:
                 sys.stdout.write(json.dumps(answer) + "\n")
                 sys.stdout.flush()
     finally:
-        MODELLER.close()
+        (session or MODELLER).close()
 
 
 if __name__ == "__main__":

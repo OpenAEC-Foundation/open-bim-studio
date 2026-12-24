@@ -29,9 +29,32 @@ python $cli serve --app
 On Linux and macOS use `python3 automation/mcp/bim-cli`. Pass
 `--api-folder /path/to/api` after the subcommand or set
 `OPEN_BIM_STUDIO_API_FOLDER`. Listing commands works offline.
-For now, every operation on a model goes through the running editor.
-The `needs_app` flag identifies screen operations in the command contract.
-Headless model sessions and file access are still pending in #182.
+A private session starts with an empty model in memory. It needs a Studio
+executable with `--model-stdio` support from the new source. Preview
+2026.51.0 predates this option. Set `OPEN_BIM_STUDIO_BINARY` to its path
+or put `open-bim-studio` on PATH. The following example creates a five-metre
+wall, reads the total length, then discards the model when the command ends.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+$env:OPEN_BIM_STUDIO_BINARY = 'C:\path\bin\open-bim-studio.exe'
+$wall = @{ command = 'wall.create'; params = @{ x1 = 0; y1 = 0; x2 = 5; y2 = 0 } }
+$query = @{ command = 'schedule.query'; params = @{ sql = 'SELECT SUM(length) AS metres FROM walls' } }
+@{ commands = @($wall, $query) } | ConvertTo-Json -Depth 4 -Compress | python $cli run
+```
+
+`run` uses one private session per batch. `serve` and `mcp` each keep a
+single model across calls for the lifetime of that server. A new process
+starts fresh. The adapters share the same command table and editor code.
+No window or display server is opened. Use `--app` and the API folder to
+target a running editor. For compatibility `mcp` also attaches when an API
+folder is configured. Clear `OPEN_BIM_STUDIO_API_FOLDER` for private MCP.
+
+A command marked `needs_app` requires a window. A private session rejects
+the entire batch before executing any action if a screen command is present.
+A broken pipe or timeout closes the session. Restart the adapter to create
+a new one. File access is still pending in #182. Do not use a private session
+to keep work between processes.
 
 Run `bim-cli commands --json` for the offline launcher catalogue, including
 English keywords. `bim-cli commands --search "grid spacing"` ranks matching
@@ -88,9 +111,8 @@ one of the two. Neither setting prints the key. Send the original key in
 
 Use `Content-Type: application/json`. The request body limit is 1 MiB.
 One editor operation can run and another can wait. A third receives 503.
-The command service still requires a connected editor. Changes act on its
-current model. Keep the service local. Deployment in SuperCloud and
-headless document sessions are pending.
+All authorised clients of the same server share its current document.
+Keep the service local. SuperCloud deployment is pending.
 
 The following batch routes are also available. Earlier clients that append
 `/commands` or `/run` to the announced URL can continue to do so.
@@ -107,8 +129,8 @@ HTTP adapter described below retains its previous behaviour.
 ## Read a schedule from the active model
 
 Use `schedule.query` in the CLI, MCP or versioned API. Enter one line of
-SQL, up to 1024 UTF-8 bytes. Studio reads a single table from the connected
-editor and returns the number of data rows in `rows` and UTF-8 CSV text
+SQL, up to 1024 UTF-8 bytes. Studio reads one table from the current
+model and returns the number of data rows in `rows` and UTF-8 CSV text
 including the header in `csv`. The command does not write a file or add an
 undo step.
 
