@@ -43,6 +43,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "open-bim-studio", "version": "0.1.0"}
@@ -317,6 +318,7 @@ class ModelSession:
 
     def __init__(self, command=None):
         self.command = command
+        self.folder_limits = {}
         self.request_lock = threading.RLock()
         self.process = None
         self.closed = False
@@ -436,8 +438,8 @@ def validate_agent_choice(choice):
         raise ValueError("invalid folder choice")
 
 
-def agent_choice(root):
-    """Call for every operation. No file means the existing local behaviour."""
+def agent_configuration(root):
+    """Return the effective policy and the launcher managing it, if present."""
     if not root.is_absolute():
         raise ValueError("missing absolute settings path")
     own = read_agent_settings(root / "bim" / "agents.json")
@@ -455,8 +457,13 @@ def agent_choice(root):
             validate_agent_choice(choice)
         # Keep the choice in force during a launcher update.
         if "bim" in apps and (time.time() - path.stat().st_mtime <= 600 or Path(program).exists()):
-            return apps["bim"]
-    return own
+            return apps["bim"], Path(program)
+    return own, None
+
+
+def agent_choice(root):
+    """Call for every operation. No file means the existing local behaviour."""
+    return agent_configuration(root)[0]
 
 
 def check_agent_choice(editor, *, launch=False):
@@ -464,10 +471,23 @@ def check_agent_choice(editor, *, launch=False):
         choice = agent_choice(agent_settings_root())
     except (OSError, KeyError, ValueError, RecursionError) as exc:
         raise ToolError("Automation disabled. Check the OpenAEC agent settings.") from exc
+    if choice is not None and not choice["allow"]:
+        raise ToolError("Automation disabled in the OpenAEC agent settings.")
+    if isinstance(editor, ModelSession) and editor.folder_limits:
+        # A caller may choose temporary roots when there is no policy. With
+        # a policy they can only narrow an existing grant, on every request.
+        scoped = dict(choice) if choice is not None else {"allow": True}
+        for field, root in editor.folder_limits.items():
+            if not root.is_dir() or root.resolve(strict=True) != root:
+                raise ToolError(f"The selected {field} changed.")
+            if choice is not None:
+                granted = configured_folder(choice, field)
+                if granted is None or not root.is_relative_to(granted):
+                    raise ToolError(f"The selected {field} is outside the configured folder.")
+            scoped[field] = str(root)
+        choice = scoped
     if choice is None:
         return None
-    if not choice["allow"]:
-        raise ToolError("Automation disabled in the OpenAEC agent settings.")
     if launch and choice.get("whenAppClosed") == "headless":
         raise ToolError("A private session is configured. Use bim-cli mcp without an API folder.")
     if (launch or isinstance(editor, ModelSession)) and choice.get("whenAppClosed") == "error":
@@ -614,16 +634,34 @@ def open_existing_ifcx(arguments):
     return text_result({"ok": True, "path": str(source)})
 
 
+def write_private_copy(editor, staged):
+    """Keep narrow Windows filenames away from the editor's C file API."""
+    if os.name == "nt" and not str(staged).isascii():
+        # Only the basename enters the export ID. Use a reversible name for
+        # non-ASCII characters, without changing any bytes of an opened file.
+        with tempfile.TemporaryDirectory(prefix="studio-write-") as work:
+            local = Path(work).resolve(strict=True) / quote(staged.name, safe=" .-_")
+            if not str(local).isascii():
+                raise ToolError("On Windows, file.save requires an ASCII temporary directory path.")
+            reply = editor.request("ifcxcopy", local, timeout=120.0)
+            if reply.get("copy") is not True:
+                raise ToolError("Studio did not write the requested IFCX copy.")
+            if Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged:
+                raise ToolError("The staging directory changed during the save.")
+            with local.open("rb") as source, staged.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
+    else:
+        reply = editor.request("ifcxcopy", staged, timeout=120.0)
+        if reply.get("copy") is not True:
+            raise ToolError("Studio did not write the requested IFCX copy.")
+
+
 def save_new_ifcx(arguments):
     """Export a new file from a private editor without replacing an existing entry."""
     editor = current_modeller()
     if not isinstance(editor, ModelSession):
         raise ToolError("file.save currently requires a private model session.")
     target = Path(workspace_output(arguments["path"], (".ifcx",), require_grant=True))
-    # The native writer uses narrow fopen paths. On Windows the active code
-    # page may reinterpret UTF-8 bytes as a different directory or name.
-    if os.name == "nt" and not str(target).isascii():
-        raise ToolError("On Windows, file.save requires an ASCII folder path and file name.")
     if target.exists():
         raise ToolError("Choose a new .ifcx file. The destination already exists.")
     # Keep the real file name for the IFCX header. Put staging on the target
@@ -635,9 +673,8 @@ def save_new_ifcx(arguments):
         if (staged.parent.parent != target.parent
                 or Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged):
             raise ToolError("The staging directory changed before the save.")
-        reply = editor.request("ifcxcopy", staged, timeout=120.0)
-        if (reply.get("copy") is not True
-                or Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged
+        write_private_copy(editor, staged)
+        if (Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged
                 or not staged.is_file() or not staged.stat().st_size):
             raise ToolError("Studio did not write the requested IFCX copy.")
         verified = workspace_output(str(target), (".ifcx",), require_grant=True)
@@ -1221,7 +1258,7 @@ EDIT_COMMANDS = commands_from_tools({
     "wall.create": "create_wall", "floor.create": "create_floor",
     "linear.create": "create_linear", "system.create": "create_building_system",
     "grid.create": "create_grid", "grid.repeat": "repeat_grid",
-    "sheet.place_view": "place_view", "selection.property": "set_property", "type.create": "create_type",
+    "sheet.placeView": "place_view", "selection.property": "set_property", "type.create": "create_type",
     "type.duplicate": "duplicate_type", "type.field": "set_type_field",
     "type.apply": "apply_type", "type.delete": "delete_type",
     "linear.type": "use_linear_type", "linear.profile": "use_profile",
@@ -1249,6 +1286,7 @@ SCREEN_COMMANDS["app.screenshot"] = (
     {"type": "object", "properties": {}}, app_screenshot,
 )
 COMMANDS = {**MODEL_COMMANDS, **EDIT_COMMANDS, **SCREEN_COMMANDS}
+COMMAND_ALIASES = {"sheet.place_view": "sheet.placeView"}
 RESOURCES = {
     "bim://document/preview": ("document.preview", "Current storey plan", "image/svg+xml"),
     "bim://document/elements": ("document.elements", "Model elements", "application/json"),
@@ -1281,7 +1319,7 @@ KEYWORDS = {
     "system.create": "curtain facade cladding",
     "grid.create": "axis axes datum reference",
     "grid.repeat": "spacing spacings array bays",
-    "sheet.place_view": "viewport layout drawing drawings",
+    "sheet.placeView": "viewport layout drawing drawings",
     "selection.property": "edit attribute change",
     "type.create": "define template",
     "type.duplicate": "copy clone",
@@ -1317,10 +1355,13 @@ def search_terms(text):
 def ranked_commands(search):
     """BM25 with extra weight for identifiers and trade keywords."""
     exact = search.strip().lower()
-    if exact in COMMANDS:
-        return [exact]
-    if "." in exact and any(exact in key for key in COMMANDS):
-        return [key for key in COMMANDS if exact in key]
+    if exact in COMMAND_ALIASES:
+        return [COMMAND_ALIASES[exact]]
+    for key in COMMANDS:
+        if exact == key.lower():
+            return [key]
+    if "." in exact and any(exact in key.lower() for key in COMMANDS):
+        return [key for key in COMMANDS if exact in key.lower()]
     wanted = set(search_terms(search))
     counts = {}
     frequency = Counter()
@@ -1350,6 +1391,7 @@ def command_catalog(search="", *, launcher=False):
                  "params": {**schema, "additionalProperties": False},
                  "needs_app": name in SCREEN_COMMANDS, "changes": name in EDIT_COMMANDS}
         if launcher:
+            entry["needsApp"] = entry["needs_app"]
             entry["keywords"] = KEYWORDS.get(name, "").split()
         entries.append(entry)
     if launcher:
@@ -1382,6 +1424,8 @@ def validate_commands(commands):
         if not isinstance(item, dict) or set(item) - {"command", "params"}:
             raise ValueError("each entry accepts command and optional params")
         name, params = item.get("command"), item.get("params", {})
+        if isinstance(name, str):
+            name = COMMAND_ALIASES.get(name, name)
         if not isinstance(name, str) or name not in COMMANDS:
             raise ValueError(f"unknown command {name!r}, see bim_command_search")
         schema = COMMANDS[name][1]
@@ -1414,7 +1458,7 @@ def run_commands(editor, commands):
         token = ACTIVE_MODELLER.set(editor)
         try:
             for item in commands:
-                name = item["command"]
+                name = COMMAND_ALIASES.get(item["command"], item["command"])
                 handler = COMMANDS[name][2]
                 try:
                     check_agent_choice(editor)

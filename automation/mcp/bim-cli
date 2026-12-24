@@ -26,7 +26,7 @@ EXAMPLES = {
     "linear.create": {**SPAN, "x2": 0, "z1": 0, "z2": 3},
     "grid.create": {**SPAN, "name": "A", "low": 0, "high": 6},
     "grid.repeat": {"source": "selected", "pattern": "3x5400", "unit_code": 0},
-    "sheet.place_view": {"sheet": "A-101", "view": "Ground floor", "x": 210, "y": 148},
+    "sheet.placeView": {"sheet": "A-101", "view": "Ground floor", "x": 210, "y": 148},
     "selection.property": {"code": 1, "value": "2.8"},
     "type.create": {"tab": 0},
     "type.duplicate": TYPE,
@@ -64,9 +64,47 @@ def command_reference(catalog):
     return "\n".join(lines)
 
 
+def private_session(args):
+    session = mcp.ModelSession()
+    for field, path in (("readFolder", args.read_root), ("writeFolder", args.write_root)):
+        if path is not None:
+            if not str(path).strip():
+                raise ValueError(f"{field} cannot be empty")
+            session.folder_limits[field] = Path(path).resolve(strict=True)
+    return session
+
+
+def command_line(args):
+    commands = []
+    if any(path is not None and not path.strip() for path in (args.input_file, args.out)):
+        raise ValueError("file paths cannot be empty")
+    if args.input_file:
+        source = Path(args.input_file).absolute()
+        commands.append({"command": "file.open", "params": {"path": str(source)}})
+        if args.read_root is None:
+            args.read_root = source.parent
+    for value in args.cmd:
+        name, sep, payload = value.partition("=")
+        if (args.input_file and name == "file.open") or (args.out and name == "file.save"):
+            raise ValueError("use a file command or its matching --in/--out option, not both")
+        params = json.loads(payload, parse_constant=http.reject_constant,
+                            object_pairs_hook=mcp.unique_agent_fields) if sep else {}
+        commands.append({"command": name, "params": params})
+    if args.out:
+        target = Path(args.out).absolute()
+        commands.append({"command": "file.save", "params": {"path": str(target)}})
+        if args.write_root is None:
+            args.write_root = target.parent
+    mcp.validate_commands(commands)
+    return commands
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
+    connect = sub.add_parser("connect", help="register this MCP server with an assistant")
+    connect.add_argument("client", nargs="?", help="claude, codex, gemini, cursor or claude-desktop")
+    connect.add_argument("--dry-run", action="store_true", help="show the registration without changing settings")
     listing = sub.add_parser("commands")
     listing.add_argument("--search", default="")
     output = listing.add_mutually_exclusive_group()
@@ -77,22 +115,57 @@ def main():
         action.add_argument("--api-folder", default=os.environ.get("OPEN_BIM_STUDIO_API_FOLDER"))
         if mode in ("run", "serve", "mcp"):
             action.add_argument("--app", action="store_true", help="use a running editor")
+            action.add_argument("--read-root", help="limit reads to this folder")
+            action.add_argument("--write-root", help="limit new files to this folder")
+        if mode == "mcp":
+            action.add_argument("--headless", action="store_true", help="require a private session")
+            action.add_argument("--when-closed", choices=("headless",))
+        if mode == "run":
+            action.add_argument("--cmd", action="append", default=[], metavar="NAME[=JSON]")
+            action.add_argument("--in", dest="input_file", metavar="SOURCE.ifcx")
+            action.add_argument("--out", metavar="COPY.ifcx")
         if mode == "serve":
             action.add_argument("--port", type=int, default=0)
     args = parser.parse_args()
+    if args.mode == "connect":
+        from assistant_connection import connect
+        try:
+            return connect(Path(__file__).resolve(), args.client, args.dry_run)
+        except (OSError, ValueError, RecursionError, mcp.ToolError) as error:
+            print(error, file=sys.stderr)
+            return 1
     if args.mode == "commands":
         catalog = mcp.command_catalog(args.search, launcher=args.json)
         if args.markdown and hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8")
-        print(command_reference(catalog) if args.markdown else json.dumps(catalog))
+        if args.markdown:
+            print(command_reference(catalog))
+        elif args.json or args.search:
+            print(json.dumps(catalog))
+        else:
+            for entry in catalog["commands"]:
+                print(entry["id"])
         return 0
+    if args.mode == "run" and (args.cmd or args.input_file is not None or args.out is not None):
+        if args.app and (args.input_file is not None or args.out is not None):
+            parser.error("--in and --out require a private session")
+        try:
+            args.steps = command_line(args)
+        except (ValueError, RecursionError, OverflowError) as error:
+            parser.error(str(error))
+    if args.mode != "send":
+        attached = args.app or (args.mode == "mcp" and args.api_folder)
+        if attached and (args.read_root is not None or args.write_root is not None):
+            parser.error("folder limits require a private session")
     if args.mode == "mcp":
+        if (args.headless or args.when_closed) and (args.app or args.api_folder):
+            parser.error("a private session cannot connect to an editor")
         if args.app or args.api_folder:
             if not args.api_folder:
                 raise ValueError("supply the editor's existing --api-folder")
             mcp.main(["--api-folder", args.api_folder], commands_only=True)
         else:
-            mcp.main([], commands_only=True, session=mcp.ModelSession())
+            mcp.main([], commands_only=True, session=private_session(args))
         return 0
     if args.mode == "send" or args.app:
         if not args.api_folder or not Path(args.api_folder).is_dir():
@@ -100,7 +173,7 @@ def main():
         editor = mcp.Modeller()
         editor.connect(args.api_folder)
     else:
-        editor = mcp.ModelSession()
+        editor = private_session(args)
     try:
         return execute(args, editor)
     finally:
@@ -124,6 +197,14 @@ def execute(args, editor):
             print(json.dumps(address), flush=True)
             listener.serve_forever()
         return 0
+    if hasattr(args, "steps"):
+        result = mcp.run_commands(editor, args.steps)
+        for item in result["results"]:
+            print(json.dumps(item, allow_nan=False))
+        if "error" in result:
+            print(result["error"], file=sys.stderr)
+            return 1
+        return 0
     request = json.load(sys.stdin, parse_constant=http.reject_constant)
     if not isinstance(request, dict) or set(request) != {"commands"}:
         raise ValueError("expected a JSON object with a commands array on stdin")
@@ -136,7 +217,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (ValueError, OSError, mcp.ToolError, OverflowError) as error:
-        print(json.dumps({"error": str(error)}))
+        print(json.dumps({"error": str(error)}), file=sys.stderr if any(
+            flag.split("=", 1)[0] in ("--cmd", "--in", "--out") for flag in sys.argv[1:]) else sys.stdout)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(0)
