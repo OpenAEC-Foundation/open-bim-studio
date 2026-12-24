@@ -232,13 +232,71 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.requests, [("save", "models/house.IFCX"),
                                          ("save", "models/house.IfCxB"), ("save",)])
 
+    def test_schedule_schema_uses_only_the_live_column_headers(self):
+        descriptor, = mcp.command_catalog("schedule.schema")["commands"]
+        self.assertFalse(descriptor["needs_app"])
+        self.assertFalse(descriptor["changes"])
+        self.assertEqual(self.search(search="SQL query")["commands"][0]["id"], "schedule.query")
+        self.assertEqual(self.search(search="SQL column hints")["commands"][0]["id"], "schedule.schema")
+        names = descriptor["params"]["properties"]["table"]["enum"]
+        self.assertCountEqual(names, ["walls", "slabs", "columns", "beams", "openings", "spaces",
+                                     "types", "levels", "groups", "group_members", "properties"])
+        header = {"ok": True, "rows": 0, "csv": "id,future_field\n"}
+        with patch.object(self.editor, "request", return_value=header) as request:
+            reply = self.call("bim_command_run", commands=[{"command": "schedule.schema", "params": {"table": "walls"}}])
+            self.assertEqual(json.loads(reply["content"][0]["text"])["results"],
+                             [{"ok": True, "tables": {"walls": ["id", "future_field"]}}])
+            request.assert_called_once_with("schedule", "SELECT * FROM walls LIMIT 0")
+            request.reset_mock()
+            result = mcp.run_commands(self.editor, [{"command": "schedule.schema"}])
+            self.assertEqual(result["results"][0]["tables"], {name: ["id", "future_field"] for name in names})
+            self.assertEqual([call.args for call in request.call_args_list],
+                             [("schedule", f"SELECT * FROM {name} LIMIT 0") for name in names])
+
+    def test_schedule_schema_via_authenticated_http(self):
+        fetch = self.start_api(command_key="test-key")
+        endpoint = "/v1/tools/schedule.schema"
+        self.assertEqual(fetch(endpoint, {}, key=None)[0], 401)
+        self.assertEqual(fetch(endpoint, {"table": "unknown"})[0], 422)
+        self.assertFalse(self.requests)
+        header = {"ok": True, "rows": 0, "csv": "id,elevation\r\n"}
+        with patch.object(self.editor, "request", return_value=header) as request:
+            self.assertEqual(fetch(endpoint, {"table": "levels"}),
+                             (200, {"ok": True, "tables": {"levels": ["id", "elevation"]}}))
+            request.assert_called_once_with("schedule", "SELECT * FROM levels LIMIT 0")
+
+    def test_schedule_schema_rejects_bad_input_before_any_edits(self):
+        for params in [{"table": ""}, {"table": "unknown"}, {"table": "walls; DELETE"}, {"table": ["walls"]},
+                       {"table": None}, {"sql": "SELECT * FROM walls"}, {"path": "out.csv"}]:
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "schedule.schema"):
+                mcp.run_commands(self.editor, [{"command": "document.redo"},
+                                               {"command": "schedule.schema", "params": params}])
+        self.assertFalse(self.requests)
+
+    def test_schedule_schema_refuses_invalid_headers_and_stops_if_access_changes(self):
+        command = {"command": "schedule.schema"}
+        for row_count, csv in [(1, "id\n"), (False, "id\n"), (0, None), (0, ""), (0, "id,id\n"),
+                               (0, "id,\n"), (0, "id,not a column\n"), (0, "id\nprivate-value\n")]:
+            reply = {"ok": True, "rows": row_count, "csv": csv}
+            with patch.object(self.editor, "request", return_value=reply) as request:
+                result = mcp.run_commands(self.editor, [command])
+                self.assertEqual(result["results"], [])
+                self.assertIn("error", result)
+                self.assertNotIn("private-value", result["error"])
+                self.assertEqual(request.call_count, 1)
+        with patch.object(mcp, "agent_choice", side_effect=[None, {"allow": False}]), \
+                patch.object(self.editor, "request", return_value={"ok": True, "rows": 0, "csv": "id\n"}) as request:
+            result = mcp.run_commands(self.editor, [command])
+            self.assertIn("disabled", result["error"])
+            self.assertFalse(result["results"])
+            self.assertEqual(request.call_count, 1)
+
     def test_schedule_query_is_a_read_only_command(self):
         descriptor, = mcp.command_catalog("schedule.query")["commands"]
         self.assertFalse(descriptor["needs_app"])
         self.assertFalse(descriptor["changes"])
         self.assertEqual(descriptor["params"]["required"], ["sql"])
-        for table in ("walls", "slabs", "columns", "beams", "openings", "spaces", "types", "levels", "groups", "group_members", "properties"):
-            self.assertIn(table + " (", descriptor["description"])
+        self.assertIn("schedule.schema", descriptor["description"])
         for quantity in ("net_area", "volume", "ifc_class", "element_id", "JOIN"):
             self.assertIn(quantity, descriptor["description"])
         sql = "SELECT name, member_count FROM groups"
