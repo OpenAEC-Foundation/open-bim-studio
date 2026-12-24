@@ -69,6 +69,105 @@ class ModelSessionTests(unittest.TestCase):
                 session.request("state")
             self.assertIsNotNone(session.process.poll())
 
+    def test_headless_selection_and_options_use_the_native_model(self):
+        import os
+        if not os.environ.get("OPEN_BIM_STUDIO_BINARY"):
+            self.skipTest("Set OPEN_BIM_STUDIO_BINARY to test the native --model-stdio session")
+        session = mcp.ModelSession()
+        self.addCleanup(session.close)
+
+        def run(name, **params):
+            result = mcp.run_commands(session, [{"command": name, "params": params}])
+            self.assertNotIn("error", result)
+            return result["results"][0]
+
+        for y in (0, 2):
+            run("wall.create", x1=0, y1=y, x2=5, y2=y)
+        first, second = [wall["id"] for wall in run("document.elements")["walls"]]
+        self.assertEqual(run("selection.set", id=first)["selectionId"], first)
+        invalid = {"command": "selection.set", "params": {"id": second, "also": [999999]}}
+        self.assertIn("error", mcp.run_commands(session, [invalid]))
+        self.assertEqual(run("document.inspect")["selectionId"], first)
+        self.assertTrue(run("ribbon.buttons")["buttons"])
+        self.assertEqual(run("tool.options")["lengthUnit"], 2)
+        self.assertIn(1, [row["code"] for row in run("selection.inspect")["rows"]])
+        run("selection.property", code=1, value="2.8")
+        self.assertEqual([wall["height"] for wall in run("document.elements")["walls"]], [2.8, 3])
+        run("document.undo")
+        self.assertEqual([wall["height"] for wall in run("document.elements")["walls"]], [3, 3])
+        self.assertTrue(run("selection.set", id=first, also=[second])["ok"])
+
+    def test_file_new_and_open_keep_edits_and_reject_failed_replacements(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        if not os.environ.get("OPEN_BIM_STUDIO_BINARY"):
+            self.skipTest("Set OPEN_BIM_STUDIO_BINARY to test the native --model-stdio session")
+        session = mcp.ModelSession()
+        author = mcp.ModelSession()
+        self.addCleanup(session.close)
+        self.addCleanup(author.close)
+        new = {"command": "file.new"}
+        inspect = {"command": "document.inspect"}
+        wall = {"command": "wall.create", "params": {"x1": 0, "y1": 0, "x2": 5, "y2": 0}}
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            project = folder / "original.ifcx"
+            broken = folder / "broken.ifcx"
+            grant = {"allow": True, "readFolder": str(folder), "writeFolder": str(folder)}
+            save = {"command": "file.save", "params": {"path": str(project)}}
+            load = {"command": "file.open", "params": {"path": str(project)}}
+            bad = {"command": "file.open", "params": {"path": str(broken)}}
+            with patch.object(mcp, "agent_choice", return_value=grant):
+                self.assertNotIn("error", mcp.run_commands(author, [new, wall, save]))
+                original = project.read_bytes()
+                self.assertIn("error", mcp.run_commands(author, [new]))
+                self.assertEqual(author.request("state")["walls"], 1)
+                created = mcp.run_commands(session, [new, inspect])
+                self.assertEqual(created["results"][0]["walls"], 0)
+                self.assertEqual(created["results"][1]["walls"], 0)
+                first_process = session.process
+                self.assertNotIn("error", mcp.run_commands(session, [load]))
+                self.assertIsNotNone(first_process.poll())
+                self.assertEqual(session.request("state")["walls"], 1)
+                loaded_process = session.process
+                broken.write_bytes(b"damaged")
+                self.assertIn("error", mcp.run_commands(session, [bad]))
+                self.assertIs(session.process, loaded_process)
+                with patch.object(mcp, "agent_choice", side_effect=[grant, {"allow": False}]):
+                    self.assertIn("disabled", mcp.run_commands(session, [new])["error"])
+                self.assertIs(session.process, loaded_process)
+                with patch.object(session, "command", [sys.executable, "-B", "-c", "raise SystemExit(1)"]):
+                    self.assertIn("error", mcp.run_commands(session, [new]))
+                self.assertIs(session.process, loaded_process)
+                self.assertEqual(session.request("state")["walls"], 1)
+                self.assertNotIn("error", mcp.run_commands(session, [new, wall]))
+                edited_process = session.process
+                self.assertIsNotNone(loaded_process.poll())
+                for action in (new, load):
+                    self.assertIn("error", mcp.run_commands(session, [action]))
+                    self.assertIs(session.process, edited_process)
+                self.assertEqual(session.request("state")["walls"], 1)
+                session.request("undo")
+                self.assertIn("error", mcp.run_commands(session, [new]))
+                session.request("redo")
+                self.assertEqual(session.request("state")["walls"], 1)
+                self.assertEqual(project.read_bytes(), original)
+                self.assertEqual(set(folder.iterdir()), {project, broken})
+
+    def test_file_new_never_replaces_a_window_or_bypasses_the_agent_switch(self):
+        from unittest.mock import patch
+        command = {"command": "file.new"}
+        editor = mcp.ModelSession()
+        self.addCleanup(editor.close)
+        with patch.object(mcp, "agent_choice", return_value={"allow": True}):
+            self.assertIn("error", mcp.run_commands(mcp.Modeller(), [command]))
+            with self.assertRaisesRegex(ValueError, "Accepted parameters"):
+                mcp.run_commands(editor, [{"command": "file.new", "params": {"force": True}}])
+        with patch.object(mcp, "agent_choice", return_value={"allow": False}):
+            self.assertIn("error", mcp.run_commands(editor, [command]))
+        self.assertIsNone(editor.process)
+
     def test_native_session_cannot_acknowledge_a_deferred_window_save(self):
         import os
         import tempfile

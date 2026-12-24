@@ -320,6 +320,7 @@ class ModelSession:
         self.request_lock = threading.RLock()
         self.process = None
         self.closed = False
+        self.has_edits = False
 
     @staticmethod
     def native_command():
@@ -388,6 +389,12 @@ class ModelSession:
                 timer.cancel()
             if not answer["ok"]:
                 raise ToolError(answer.get("error", "the modeller refused"))
+            # Track native operations too, including legacy callers. Unknown
+            # verbs conservatively protect the session. Exporting a copy and
+            # undoing an edit must never discard the original undo/redo history.
+            if verb not in {"state", "elements", "properties", "types", "systemtypes", "options",
+                            "buttons", "schedule", "select", "ifcxopen", "ifcxcopy", "ping"}:
+                self.has_edits = True
             return answer
 
 
@@ -531,11 +538,42 @@ def workspace_output(raw, suffixes, *, require_grant=False):
     return workspace_path(raw, suffixes, "writeFolder", require_grant=require_grant)
 
 
-def open_existing_ifcx(arguments):
-    """Adopt a validated copy only in a fresh session with no work to lose."""
+def replaceable_session():
     editor = current_modeller()
-    if not isinstance(editor, ModelSession) or editor.closed or editor.process is not None:
-        raise ToolError("file.open must be the first model command in a fresh private session.")
+    if not isinstance(editor, ModelSession) or editor.closed:
+        raise ToolError("This command requires a private model session.")
+    if editor.has_edits:
+        raise ToolError("This session has edit history. Save a copy and start a fresh private session.")
+    return editor
+
+
+@contextmanager
+def replacement_model(editor):
+    """Keep the original process until the replacement passes every check."""
+    candidate = ModelSession(editor.command)
+    try:
+        yield candidate
+        check_agent_choice(editor)
+        if candidate.process is None or candidate.process.poll() is not None:
+            raise ToolError("The replacement model process is unavailable.")
+        editor.process, candidate.process = candidate.process, editor.process
+    finally:
+        candidate.close()
+
+
+def new_model(_arguments):
+    editor = replaceable_session()
+    with replacement_model(editor) as candidate:
+        state = candidate.request("state")
+        if not state.get("levels") or any(state.get(field) != 0 for field in
+                                          ("walls", "slabs", "systems", "linears", "openings", "grids")):
+            raise ToolError("The editor did not start with a blank model.")
+    return text_result(state)
+
+
+def open_existing_ifcx(arguments):
+    """Adopt a validated copy without discarding existing work."""
+    editor = replaceable_session()
 
     def selected():
         return Path(workspace_path(arguments["path"], (".ifcx",), "readFolder", require_grant=True))
@@ -552,8 +590,7 @@ def open_existing_ifcx(arguments):
     # The window's native opener cleans up stale save files next to its input.
     # Isolate that operation from the read-only folder and use the exact bytes
     # read from a regular file, even if a directory entry changes meanwhile.
-    candidate = ModelSession(editor.command)
-    try:
+    with replacement_model(editor) as candidate:
         with tempfile.TemporaryDirectory(prefix="studio-read-") as folder:
             staged = Path(folder).resolve(strict=True) / "source.ifcx"
             if os.name == "nt" and not str(staged).isascii():
@@ -574,9 +611,6 @@ def open_existing_ifcx(arguments):
             if reply.get("opened") is not True:
                 raise ToolError("The editor could not open this IFCX file.")
         check_source(selected().lstat())
-        editor.process, candidate.process = candidate.process, None
-    finally:
-        candidate.close()
     return text_result({"ok": True, "path": str(source)})
 
 
@@ -827,7 +861,7 @@ def properties_tool(arguments: dict) -> dict:
 
 @tool("set_property", "Type `value` into property `code` of the selection (as typing in the properties panel; "
       "a 'click' property takes no value). Lengths are in the project's length unit, as the panel shows "
-      "them (millimetres by default: a 2.8 m height is 2800).",
+      "them. Check tool.options and selection.inspect first. For a 2.8 m height, enter 2.8 in metres or 2800 in millimetres.",
       {"code": {"type": "integer"}, "value": {"type": "string"}}, ["code"])
 def set_property_tool(arguments: dict) -> dict:
     code = int(arguments["code"])
@@ -1094,7 +1128,8 @@ def commands_from_tools(names):
 # Raw input, program launch and free-form sentences remain separate.
 MODEL_COMMANDS = commands_from_tools({
     "document.inspect": "state", "document.elements": "elements",
-    "selection.inspect": "properties", "type.list": "list_types",
+    "selection.inspect": "properties", "selection.set": "select", "type.list": "list_types",
+    "tool.options": "tool_options", "ribbon.buttons": "buttons",
     "system.types": "system_types",
 })
 MODEL_COMMANDS["app.folders"] = (
@@ -1122,8 +1157,12 @@ EDIT_COMMANDS = commands_from_tools({
     "type.apply": "apply_type", "type.delete": "delete_type",
     "linear.type": "use_linear_type", "linear.profile": "use_profile",
 })
+EDIT_COMMANDS["file.new"] = (
+    "Start a blank model in a private session without edit history. Return the initial document state.",
+    {"type": "object", "properties": {}}, new_model,
+)
 EDIT_COMMANDS["file.open"] = (
-    "Open an existing IFCX from readFolder as the first model command of a fresh private session.",
+    "Open an existing IFCX from readFolder in a private session without edit history.",
     {"type": "object", "properties": {"path": {"type": "string", "description": "Absolute existing .ifcx file path"}},
      "required": ["path"]}, open_existing_ifcx,
 )
@@ -1133,9 +1172,8 @@ EDIT_COMMANDS["file.save"] = (
      "required": ["path"]}, save_new_ifcx,
 )
 SCREEN_COMMANDS = commands_from_tools({
-    "selection.set": "select", "view.fit": "fit_view", "view.open": "open_view",
-    "view.zoom": "zoom_plan", "ribbon.tab": "ribbon_tab", "ribbon.buttons": "buttons",
-    "tool.options": "tool_options", "view.cursor": "set_cursor",
+    "view.fit": "fit_view", "view.open": "open_view",
+    "view.zoom": "zoom_plan", "ribbon.tab": "ribbon_tab", "view.cursor": "set_cursor",
 })
 SCREEN_COMMANDS["app.screenshot"] = (
     "Capture the connected application window as base64 PNG data.",
@@ -1159,6 +1197,7 @@ KEYWORDS = {
     "system.types": "curtain facade recipes",
     "app.folders": "workspace paths directories permissions",
     "schedule.query": "sql report quantities storeys aggregate",
+    "file.new": "create empty project initialize",
     "file.open": "load read project ifcx",
     "file.save": "write persist export model ifcx",
     "document.undo": "revert back restore",
