@@ -172,6 +172,51 @@ int64_t obs_platform_executable_folder(char *buffer, int64_t size) {
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
+/* Studio's optional house style adapter. Discover it once on the drawing
+ * thread, beside this executable only. Plain desktop builds return zero. */
+typedef int64_t (*obs_style_fn)(int64_t, char *, int64_t);
+static obs_style_fn obs_find_style(void) {
+    /* A managed workspace has no desktop user selection. Use the default
+     * style until the workspace supplies its own profile. */
+    const char *managed = getenv("OPENAEC_BEHEERD");
+    if (managed && strcmp(managed, "1") == 0) return NULL;
+
+    char path[32768];
+    int64_t length = obs_platform_executable_folder(path, sizeof path);
+    if (length <= 0 || length + 40 >= (int64_t)sizeof path) return NULL;
+#ifdef _WIN32
+    strcpy(path + length, "/obs_huisstijl.dll");
+    wchar_t *wide = obs_platform_wide(path);
+    if (!wide) return NULL;
+    HMODULE library = LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    free(wide);
+    if (!library) return NULL;
+    obs_style_fn callback = (obs_style_fn)GetProcAddress(library, "obs_style_v1");
+    if (!callback) FreeLibrary(library);
+#else
+#ifdef __APPLE__
+    strcpy(path + length, "/libobs_huisstijl.dylib");
+#else
+    strcpy(path + length, "/libobs_huisstijl.so");
+#endif
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!library) return NULL;
+    obs_style_fn callback = (obs_style_fn)dlsym(library, "obs_style_v1");
+    if (!callback) dlclose(library);
+#endif
+    return callback;
+}
+
+int64_t obs_platform_style(int64_t slot, char *bytes, int64_t capacity) {
+    static int checked;
+    static obs_style_fn style;
+    if (!checked) {
+        style = obs_find_style();
+        checked = 1;
+    }
+    return style ? style(slot, bytes, capacity) : 0;
+}
+
 struct obs_text { const char *bytes; int64_t size; };
 typedef int64_t (*obs_prepare_fn)(const struct obs_text *, int64_t);
 typedef int64_t (*obs_take_fn)(int64_t, char *, int64_t);
