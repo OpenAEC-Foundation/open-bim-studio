@@ -265,22 +265,38 @@ class AgentChoiceTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     @unittest.skipUnless(os.name == "nt", "Windows native file name handling")
-    def test_file_save_checks_the_entire_windows_path_before_staging(self):
+    def test_file_save_keeps_non_ascii_paths_out_of_native_windows_calls(self):
         grant = self.root / "caf\u00e9"
         grant.mkdir()
         self.app.write_text(json.dumps({"allow": True, "writeFolder": str(self.root)}))
         private = mcp.ModelSession()
         self.addCleanup(private.close)
-        with patch.object(private, "request") as native, patch.object(
-                tempfile, "TemporaryDirectory", wraps=tempfile.TemporaryDirectory) as create:
+        def stage(verb, path, timeout):
+            self.assertEqual(verb, "ifcxcopy")
+            self.assertTrue(str(path).isascii())
+            Path(path).write_bytes(b"untouched editor output")
+            return {"ok": True, "copy": True}
+
+        with patch.object(private, "request", side_effect=stage):
             for path in (self.root / "m\u00fcr.ifcx", grant / "wall.ifcx", grant / "\u6771\u4eac.ifcx"):
                 with self.subTest(path=path):
                     command = {"command": "file.save", "params": {"path": str(path)}}
                     result = mcp.run_commands(private, [command])
-                    self.assertIn("ASCII", result["error"])
-                    self.assertFalse(path.exists())
-            create.assert_not_called()
-            native.assert_not_called()
+                    self.assertNotIn("error", result)
+                    self.assertEqual(path.read_bytes(), b"untouched editor output")
+                    self.assertEqual(list(path.parent.glob(".studio-*")), [])
+
+        def revoke(*args, **kwargs):
+            result = stage(*args, **kwargs)
+            self.app.write_text('{"allow":false}')
+            return result
+
+        target = grant / "other.ifcx"
+        with patch.object(private, "request", side_effect=revoke):
+            result = mcp.run_commands(private, [{"command":"file.save","params":{"path":str(target)}}])
+            self.assertIn("error", result)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(grant.glob(".studio-*")), [])
 
     def test_file_save_rechecks_staging_before_calling_the_editor(self):
         grant = self.root / "allowed"

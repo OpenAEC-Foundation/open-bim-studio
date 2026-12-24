@@ -102,7 +102,7 @@ class CommandTests(unittest.TestCase):
             self.assertTrue(self.call("bim_command_search", max=bad)["isError"])
 
     def test_search_common_drawing_and_grid_terms(self):
-        for phrase, target in [("drawings", "sheet.place_view"), ("axes", "grid.create"),
+        for phrase, target in [("drawings", "sheet.placeView"), ("axes", "grid.create"),
                                ("spacings", "grid.repeat"), ("setting", "tool.options")]:
             with self.subTest(search=phrase):
                 result = self.search(search=phrase)
@@ -431,6 +431,15 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(status, 422)
         self.assertIn("no undo step", error["melding"])
         self.assertEqual(self.requests, [("state",), ("undo",)])
+
+    def test_http_still_places_views_by_the_previous_command_id(self):
+        fetch = self.start_api(command_key="test-key")
+        params = {"sheet":"A-101","view":"Ground floor","x":100,"y":110}
+        for name in ("sheet.place_view","sheet.placeView"):
+            self.assertEqual(fetch("/v1/tools/" + name, params)[0], 200)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.requests[0], self.requests[1])
+        self.assertEqual(self.requests[0][0], "placeview")
 
     def test_http_mcp_shares_the_same_editor_and_restricted_tools(self):
         fetch = self.start_api(command_key="test-key")

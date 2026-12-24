@@ -220,6 +220,7 @@ def create_server(modeller=None, port=8765, dispatch=None, *, command_key=None, 
                             return
                         if single:
                             name = self.path[len("/v1/tools/"):]
+                            name = mcp.COMMAND_ALIASES.get(name, name)
                             if name not in mcp.COMMANDS:
                                 self.answer(404, {"error": "unknown command"})
                                 return

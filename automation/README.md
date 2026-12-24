@@ -11,6 +11,67 @@ HTTP client -- 127.0.0.1 --> open_bim_studio_http.py -----------^
                               Windows capture/input --> bound app window
 ```
 
+## Start with the command line
+
+Run these examples from the repository root with Python 3.10 or later.
+On Linux and macOS, use `python3` in place of `python`.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+python $cli commands
+python $cli commands --search wall
+python $cli commands --json
+```
+
+The first command lists one identifier per line. Use `--json` for descriptions,
+parameters, keywords and the launcher's `needsApp` flag. The older
+`needs_app` flag is also returned. The catalogue lists `sheet.placeView`.
+Scripts can still call `sheet.place_view` through the CLI, MCP or HTTP.
+
+With a Studio executable that supports `--model-stdio`, create a project
+and inspect it without opening a window. Set `OPEN_BIM_STUDIO_BINARY`
+to the executable first. Preview 2026.51.0 predates this option.
+
+```powershell
+python $cli run --cmd document.inspect --out 'First model.ifcx'
+python $cli run --in 'First model.ifcx' --cmd document.inspect --out 'Second model.ifcx'
+```
+
+Repeat `--cmd NAME` or `--cmd 'NAME={"key":"value"}'` to work on one model.
+The CLI checks every command before running the first one and prints a
+JSON line for each result, including file actions. Invalid input returns
+exit code 2. A runtime refusal returns 1 and stops the sequence. Without
+these options, `run` still takes a JSON batch on stdin.
+
+`--in` opens an existing project. `--out` creates a new copy. Existing
+destinations are protected. These flags select the corresponding folders
+for this run only. Use `--read-root` and `--write-root` to choose existing
+folders for a private `run`, `serve` or `mcp` session. Configured restrictions
+still apply to every command. With a saved policy, the selected folders
+must fall within its grants. Neither the app nor launcher policy is changed.
+
+## Connect an assistant
+
+Preview a connection without changing settings. Replace `cursor` with
+`claude`, `codex`, `gemini` or `claude-desktop` as appropriate.
+
+```powershell
+python $cli connect cursor --dry-run
+```
+
+Run the same command without `--dry-run` to register the server for your
+user account. Cursor and Claude Desktop use their user settings files.
+Claude Code, Codex and Gemini CLI use their installed registration commands.
+When the launcher manages Studio, it handles registration. If registration
+fails, check the existing connection before retrying.
+
+`connect` without a name detects a single supported assistant from its
+environment. Otherwise it prints the available names and a manual
+`mcpServers` entry. With automation disabled, registration is refused.
+Start a new assistant session and look for `bim_command_search` and
+`bim_command_run`. The client needs access to Studio and the registered
+CLI path. Use `mcp --headless` for a private session without an API folder.
+
 ## Versioned commands for a running editor
 
 Open an example model and enable the native API as described below. Keep its
@@ -64,8 +125,11 @@ $save = @{ command = 'file.save'; params = @{ path = 'C:\Projects\wall-copy.ifcx
 ```
 
 The destination must be an absolute path under the configured write
-folder. Its parent must exist and support hard links. On Windows this
-command currently requires an ASCII path, including the folder names.
+folder. Its parent must exist and support hard links. Windows accepts
+Unicode destination paths when the temporary directory has an ASCII path.
+For a new export, non-ASCII characters in the file identifier are
+percent-encoded. The destination keeps the name you typed. Copying an
+unchanged project preserves the original bytes and file identifier.
 
 Use `file.new` to create a blank project and get its initial state.
 `file.new` and `file.open` can replace an unedited private model. A failed
