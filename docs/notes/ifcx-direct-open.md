@@ -1,49 +1,51 @@
 # Opening IFCX directly in the editor
 
-Design proposal for [#161](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/161).
-The current reader still generates BIM-SLICE text in memory. A saved IFCX
-project contains nodes and attributes. An IFCX document that has only
-contributions from other tools may lack a model Studio can edit.
+[Issue #161](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/161)
+separates model construction from file decoding. The editor, library loader
+and IFC export command now use `the bim file result of ifcx`. An IFCX file
+can contain contributions from many tools. Editing a project requires
+Studio project records. The document inspector can read other IFCX nodes.
 
 ## Reader boundaries
 
-1. Keep file size limits, gzip and file access in the existing transport
-   code. Keep the existing JSON and CBOR decoders. Both already provide a
-   value tree. No format version or schema change is needed for this work.
-2. In [the IFCX reader](../../exchange/ifcx/bim_ifcx_read.dl), introduce
-   `the bim file result of ifcx`. Read the Studio project attributes and
-   their legacy aliases into a candidate model. Collect units and view
-   rules for the existing `bim file result record`. Check required fields,
-   defaults and types at this boundary. Resolve forward references after
-   collecting records. Preserve the opened IFCX bytes separately for
+1. File access and decompression remain at the storage boundary. The JSON
+   and CBOR decoders supply the same value tree.
+2. [The IFCX reader](../../exchange/ifcx/bim_ifcx_read.dl) maps the current
+   Studio attributes and their legacy aliases into ordered records. Each
+   field stays separate. Numbers keep their original spelling until their
+   integer or real validation. IDs are sorted as signed 64-bit integers.
+   Layers, component parts and constraints follow their owning record.
+   Existing V1 payloads and property strings already contain packed values
+   on disk. The reader decodes these fields without writing a native file.
+3. [The shared constructor](../../exchange/ifcx/bim_file.dl),
+   `the bim candidate from`, checks each record, resolves relationships,
+   checks ID ranges, uniqueness, connections and dimension features, and
+   applies type naming. It returns a `bim file result record` with the
+   candidate model, units and view rules. The legacy reader splits text
+   at its own boundary and calls this same constructor. The compatibility
+   text export is only for callers that explicitly request text.
+4. [The editor](../../ui/editor/bim_editor.dl) checks for a level and wall,
+   window and door types before replacing the document. Only successful
+   installation replaces history and the save destination. For text IFCX,
+   the original bytes and the editable projection stay separate for
    [lossless saving](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/181).
-3. Share `the bim reference fault of` and final type naming with the
-   [legacy parser](../../exchange/ifcx/bim_file.dl). Both readers must
-   validate ID ranges, uniqueness, references, connection membership and
-   dimension features. Keep the current checks for section and elevation
-   points, element heights and wall centres when reconciling
-   [the earlier proposal](https://github.com/OpenAEC-Foundation/open-bim-studio/pull/166).
-   Move the required feature identifiers to a model-accessible layer before
-   extracting validation. The model must stay independent of the scene
-   unit and the codecs. Submit that model API separately under the
-   [module ownership rules](../OWNERS.md).
-4. In [the editor](../../ui/editor/bim_editor.dl), split candidate
-   installation from text parsing. Check for a level and wall, window
-   and door types before replacing the document. Install the candidate,
-   settings, history and source snapshot only after success. Keep the
-   current project active if the incoming document has no editable model.
 
-## Acceptance
+The constructor is shared inside the files unit. Changing the public model
+API requires separate coordination under the [module rules](../OWNERS.md).
+Writing binary files still goes through JSON text. A direct CBOR writer is
+a follow-up and does not change the read contract.
 
-- Compare model identities, parameters, units and view settings using
-  `file`, `ifcx_native`, `ifcx_binary` and `view_dimension_strings`.
-- `ifcx_validation` requires the same missing wall type to fail through
-  all three readers while the document, revision, settings and path stay
-  intact. Add duplicate IDs, missing fields and broken dimension references
-  to the parity checks when introducing the shared validator.
-- `ifcx_contributions` checks an unknown node, a foreign attribute and an
-  exact decimal on the edited wall. `ifcx_lossless` covers an old schema
-  and a concurrent conflict. Keep unsupported documents intact.
-- Trace IFCX and IFCXB opening to verify neither calls the text generator
-  nor the legacy parser. The regression tests alone cannot prove this.
-  Removing the JSON text step from binary writing is a separate change.
+## Regression checks
+
+- `ifcx_direct` covers adjacent IDs beyond exact binary64 precision, reversed
+  input order, spaces in names, duplicate IDs and missing fields. A minimal
+  model loads without the editor catalogue.
+- `ifcx_native`, `ifcx_binary`, `view_dimension_strings` and
+  `connection_gallery_binary` check model content, settings and references.
+- `ifcx_validation` checks the same missing wall type in all three formats.
+  An invalid project leaves the active document, revision, view settings
+  and path intact.
+- `ifcx_contributions` checks a foreign node, attribute and precise decimal
+  on the edited wall. `ifcx_lossless` covers schema migration and conflicts.
+- `tools/tests/test_ifcx_boundaries.py` checks that the reader paths use
+  shared construction and records for every Studio attribute the writer emits.
