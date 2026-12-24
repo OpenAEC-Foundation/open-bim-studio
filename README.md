@@ -128,6 +128,28 @@ These are implemented areas, not a claim that every combination is complete or v
 
 Supported IFC elements become editable native objects; other imported geometry stays read-only. DXF entity coverage is incomplete. The application cannot yet rebuild every source drawing or imported object as parametric geometry, so keep your source files when testing round trips. IFC/IFCX support is evolving and is not a certification claim.
 
+### Export IFC without a window
+
+Available from the source on main after the next desktop build. The earlier
+2026.51.0 preview lacks this command. Run the program in the package's
+`bin` folder. Choose a new output file.
+
+```powershell
+.\open-bim-studio.exe --export-ifc "house.ifcx" "house.ifc" --schema IFC4.3 --json
+```
+
+On Linux and macOS use `./open-bim-studio` with the same arguments.
+Input can be a Studio project (`.ifcx`, `.ifcxb`, `.bim`) or a Revit
+`.rvt` file with the [separate rvt-port reader](docs/notes/revit-reader.md).
+Check the reported number of skipped Revit elements. This conversion may
+omit objects. Existing output files are refused.
+
+The default is IFC4. An optional `--config export.txt` accepts one setting per
+line, for example `schema=IFC4.3` and `phase=Construction`. The phase applies
+only to the exported project. An explicit `--schema` takes precedence.
+Omit `--json` for text. Exit codes are 0 for success, 2 for invalid options,
+3 for input or reader errors and 4 for output errors.
+
 ## MCP
 
 The editor serves a local automation API through a folder (`--api FOLDER`, or **Collaborate > Automation > API / MCP**). A stdio MCP adapter and an optional loopback HTTP adapter sit on top of it. An assistant can read the model, create walls, floors, grids and building systems, edit properties and types, press ribbon commands, undo and redo, and take screenshots. Every model change is one undo step in the editor you are looking at, and the API and adapters run only on your own computer. See [automation/README.md](automation/README.md).

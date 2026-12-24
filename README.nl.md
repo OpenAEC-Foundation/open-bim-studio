@@ -128,6 +128,29 @@ Dit zijn onderdelen die gebouwd zijn, geen bewering dat elke combinatie af of ge
 
 Ondersteunde IFC-elementen worden bewerkbare native objecten; andere geïmporteerde geometrie blijft alleen-lezen. DXF ondersteunt nog niet alle entiteiten. De applicatie kan nog niet elke brontekening of elk geïmporteerd object als parametrische geometrie opbouwen; bewaar dus je bronbestanden als je heen-en-terug test. IFC/IFCX-ondersteuning is in ontwikkeling en geen certificering.
 
+### IFC exporteren zonder venster
+
+Deze opdracht zit in de broncode op main en komt beschikbaar bij de
+volgende desktopbuild. De preview van 2026.51.0 kent deze opdracht nog
+niet. Open PowerShell in de map `bin` van de installatie en kies een
+nieuwe bestandsnaam voor de uitvoer.
+
+```powershell
+.\open-bim-studio.exe --export-ifc "huis.ifcx" "huis.ifc" --schema IFC4.3 --json
+```
+
+Gebruik op Linux en macOS `./open-bim-studio` met dezelfde argumenten.
+De invoer mag een Studio-project zijn (`.ifcx`, `.ifcxb`, `.bim`). Voor
+Revit-bestanden (`.rvt`) is de [afzonderlijke lezer rvt-port](docs/notes/revit-reader.md)
+nodig. Controleer het gemelde aantal overgeslagen Revit-elementen.
+De opdracht weigert bestaande uitvoerbestanden.
+
+Standaard schrijft Studio IFC4. Met `--config export.txt` geef je één
+instelling per regel op, bijvoorbeeld `schema=IFC4.3` en `phase=Uitvoering`.
+De fase geldt alleen voor de export. De keuze via `--schema` gaat voor.
+Laat `--json` weg voor gewone tekst. De afsluitcode is 0 bij succes,
+2 bij ongeldige opties, 3 bij een invoer- of leesfout en 4 bij een schrijffout.
+
 ## MCP
 
 De editor biedt een lokale automatiserings-API via een map (`--api MAP`, of **Collaborate > Automation > API / MCP**). Daarop draaien een stdio-MCP-adapter en een optionele HTTP-adapter op loopback. Een assistent kan het model lezen, wanden, vloeren, stramienlijnen en bouwsystemen maken, eigenschappen en types aanpassen, lintopdrachten geven, ongedaan maken en opnieuw doen, en schermafbeeldingen maken. Elke modelwijziging is één ongedaan-maakstap in de editor die je voor je hebt, en de API en adapters draaien alleen op je eigen computer. Zie [automation/README.md](automation/README.md).
