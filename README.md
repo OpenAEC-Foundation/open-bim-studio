@@ -269,7 +269,7 @@ The repository began as a research programme. Its [vision](docs/vision/vision.md
 
 ## License
 
-The application source is MPL-2.0 ([LICENSE](LICENSE)); every source file carries an MPL-2.0 notice. Dependencies and bundled assets have their own terms; the DynLex runtime uses LGPL-3.0. When you redistribute builds, consult each component's source notices, the [installer licence bundle](installer/licenses/README.txt), and the font and icon notices.
+The [application source](LICENSE) is licensed under MPL-2.0. Dependencies and bundled assets have their own terms. The DynLex runtime uses LGPL-3.0. Before redistributing a build, check the [component inventory and outstanding checks](docs/notes/licences.md), the [installer notices](installer/licenses/README.txt) and the font and icon notices.
 
 ## Trademarks
 
