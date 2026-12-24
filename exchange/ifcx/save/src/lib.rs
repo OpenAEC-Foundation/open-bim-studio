@@ -171,6 +171,8 @@ pub unsafe extern "C" fn obs_take_v1(index: i64, dest: *mut u8, capacity: i64) -
 
 #[cfg(test)]
 mod tests {
+    mod peers;
+
     use super::*;
     use serde_json::json;
 

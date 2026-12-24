@@ -41,6 +41,7 @@ structural drawing that the maintainer supplies and that stays outside this repo
 | Building systems | [#22](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/22), #30 | — | regeneration in place approved; eight handles before vertices |
 | Steel connections | [#6](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/6), #77 | — | recipes as schema plus DynLex code; review against Bouwen met Staal and SCI |
 | Large models | [#76](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/76) | — | measure first, then the LOD slice |
+| Local worksharing | [#132](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/132) | [Two-editor pilot](research/local-worksharing.md) | Later. Storage conflicts tested. Session design needs review. |
 | Compiler upstream | — | [`notes/dynlex-upstream.md`](notes/dynlex-upstream.md) | stay on the pin until four patches are upstream |
 
 ### Modules
