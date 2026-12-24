@@ -1,7 +1,7 @@
 # SQL schedule engine
 
 Issue [#129](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/129)
-is **not complete**. `views/schedules/bim_query.dl` implements a SELECT engine
+is **not complete**. `bim/bim_query.dl` implements a SELECT engine
 over columns and cells supplied by its caller. The
 [automation command](../../automation/README.md) runs read-only queries
 against the live editor and returns CSV with a row count. The adapter in
