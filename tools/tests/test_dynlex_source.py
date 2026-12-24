@@ -44,6 +44,20 @@ class DynLexSourceTest(unittest.TestCase):
                 self.assertEqual(facade[0], header)
                 self.assertTrue(any(line.startswith("exposed function ") for line in shim))
 
+    def test_tracked_facades_preserve_short_declarations(self):
+        root = Path(__file__).resolve().parents[2]
+        stale = []
+        for facade in sorted((root / "units").glob("*/facade/**/*.dl")):
+            source = root / Path(*facade.relative_to(root).parts[3:])
+            if not source.is_file():
+                continue
+            short = {d.pattern: d.header.kind for d in definitions_of(source)
+                     if d.header.kind in {"value", "action"}}
+            for wrapper in definitions_of(facade):
+                if wrapper.pattern in short and wrapper.header.kind != short[wrapper.pattern]:
+                    stale.append(f"{facade.relative_to(root)} - {wrapper.pattern}")
+        self.assertEqual(stale, [], "Regenerate the affected unit facades and their callers")
+
     def test_short_value_checks_literal_collisions(self):
         source = "to get the label of {a string:path}:\n    set label to path\n    return label\n"
         self.assertEqual(list(collisions(source)), [(2, "label")])
