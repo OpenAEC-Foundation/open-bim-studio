@@ -115,6 +115,7 @@ class CommandTests(unittest.TestCase):
         resources = self.rpc("resources/list", {})["result"]["resources"]
         self.assertEqual({row["uri"]: row["mimeType"] for row in resources}, {
             "bim://document/elements": "application/json",
+            "bim://document/preview": "image/svg+xml",
             "bim://selection/properties": "application/json",
             "bim://app/screenshot": "image/png",
         })
@@ -137,6 +138,30 @@ class CommandTests(unittest.TestCase):
         for uri in ["file:///tmp/test", "bim://document/undo", "bim://app/screenshot?whole_screen=1"]:
             self.assertEqual(self.rpc("resources/read", {"uri": uri})["error"]["code"], -32002)
         self.assertEqual(self.requests, [])
+
+    def test_preview_requires_private_access_and_never_accepts_an_output_path(self):
+        descriptor, = mcp.command_catalog("document.preview")["commands"]
+        self.assertFalse(descriptor["needs_app"])
+        self.assertFalse(descriptor["changes"])
+        self.assertEqual(descriptor["params"]["properties"], {})
+        request = {"command": "document.preview"}
+        self.assertIn("error", mcp.run_commands(self.editor, [request]))
+        self.assertEqual(self.requests, [])
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        for key in ("save_to", "path", "whole_screen"):
+            with self.assertRaises(ValueError):
+                mcp.run_commands(private, [dict(request, params={key: "x.svg"})])
+        with patch.object(mcp, "agent_choice", return_value={"allow": False}):
+            self.assertIn("error", mcp.run_commands(private, [request]))
+            self.assertIn("error", mcp.handle({"id": 8, "method": "resources/read",
+                                              "params": {"uri": "bim://document/preview"}}, private))
+        self.assertIsNone(private.process)
+        for data in ("", '<svg xmlns="http://www.w3.org/2000/svg"><image href="file:x"/></svg>'):
+            with patch.object(private, "request", return_value={"ok": True, "svg": data}):
+                self.assertIn("error", mcp.run_commands(private, [request]))
+
+    def test_screenshot_is_read_only_and_restricted_to_the_app(self):        self.assertIsNone(private.process)
 
     def test_screenshot_is_read_only_and_restricted_to_the_app(self):
         descriptor, = mcp.command_catalog("app.screenshot")["commands"]

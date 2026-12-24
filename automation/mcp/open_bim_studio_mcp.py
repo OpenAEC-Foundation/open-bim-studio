@@ -393,7 +393,7 @@ class ModelSession:
             # verbs conservatively protect the session. Exporting a copy and
             # undoing an edit must never discard the original undo/redo history.
             if verb not in {"state", "elements", "properties", "types", "systemtypes", "options",
-                            "buttons", "schedule", "select", "ifcxopen", "ifcxcopy", "ping"}:
+                            "preview", "buttons", "schedule", "select", "ifcxopen", "ifcxcopy", "ping"}:
                 self.has_edits = True
             return answer
 
@@ -1115,6 +1115,21 @@ def app_screenshot(_arguments):
     return text_result({"mimeType": image["mimeType"], "data": image["data"]})
 
 
+def document_preview(_arguments):
+    """Return Studio's own vector recording without opening a display or file."""
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession):
+        raise ToolError("A plan preview requires a private model session.")
+    reply = editor.request("preview")
+    svg = reply.get("svg")
+    if not isinstance(svg, str) or not svg.startswith("<svg ") or not svg.rstrip().endswith("</svg>"):
+        raise ToolError("Studio returned no SVG plan.")
+    if "<image " in svg:
+        raise ToolError("This plan includes images that cannot be shared in a vector preview.")
+    return text_result({"mimeType": "image/svg+xml", "storeyId": reply.get("storeyId"),
+                        "data": base64.b64encode(svg.encode("utf-8")).decode("ascii")})
+
+
 def schedule_query(arguments):
     return text_result(current_modeller().request("schedule", arguments["sql"]))
 
@@ -1132,6 +1147,10 @@ MODEL_COMMANDS = commands_from_tools({
     "tool.options": "tool_options", "ribbon.buttons": "buttons",
     "system.types": "system_types",
 })
+MODEL_COMMANDS["document.preview"] = (
+    "Render the active storey's plan as base64 SVG in a private model session. Includes the storeyId.",
+    {"type": "object", "properties": {}}, document_preview,
+)
 MODEL_COMMANDS["app.folders"] = (
     "Show the configured readFolder and writeFolder. Empty values indicate no available grant.",
     {"type": "object", "properties": {}}, app_folders,
@@ -1181,6 +1200,7 @@ SCREEN_COMMANDS["app.screenshot"] = (
 )
 COMMANDS = {**MODEL_COMMANDS, **EDIT_COMMANDS, **SCREEN_COMMANDS}
 RESOURCES = {
+    "bim://document/preview": ("document.preview", "Current storey plan", "image/svg+xml"),
     "bim://document/elements": ("document.elements", "Model elements", "application/json"),
     "bim://selection/properties": ("selection.inspect", "Selected object properties", "application/json"),
     "bim://app/screenshot": ("app.screenshot", "Application window", "image/png"),
@@ -1191,6 +1211,7 @@ RESOURCES = {
 # the compact MCP response. The registry remains the only source of actions.
 KEYWORDS = {
     "document.inspect": "status overview project",
+    "document.preview": "thumbnail vector floorplan",
     "document.elements": "inventory objects entities",
     "selection.inspect": "attributes details values",
     "type.list": "catalogue library templates",
@@ -1422,7 +1443,7 @@ def _handle(message: dict) -> dict | None:
                 return {"jsonrpc": "2.0", "id": identifier,
                         "error": {"code": -32603, "message": reply["error"]}}
             value = reply["results"][0]
-            content = {"blob": value["data"]} if mime == "image/png" else {"text": json.dumps(value)}
+            content = {"blob": value["data"]} if mime.startswith("image/") else {"text": json.dumps(value)}
             result = {"contents": [{"uri": uri, "mimeType": mime, **content}]}
         elif method == "tools/list":
             result = {"tools": [{"name": name, "description": description, "inputSchema": schema}

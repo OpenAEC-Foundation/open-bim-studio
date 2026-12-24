@@ -126,8 +126,17 @@ resources works offline. Reading one requests the current editor state.
 | Resource URI | Command | Result |
 |---|---|---|
 | `bim://document/elements` | `document.elements` | Model elements and their IDs as JSON |
+| `bim://document/preview` | `document.preview` | SVG plan of the current storey in a private session |
 | `bim://selection/properties` | `selection.inspect` | Properties of the current selection as JSON |
 | `bim://app/screenshot` | `app.screenshot` | PNG of the Studio window |
+
+Use `document.preview` with no parameters in a private session to get a
+vector plan of the current storey. Studio records the plan, slab edges and
+symbols using its native drawing code. The result contains `storeyId`,
+`mimeType` (`image/svg+xml`) and base64 `data`. The MCP resource returns
+the same SVG as a `blob`. An empty plan gives a blank SVG. The preview
+does not write a file or capture a desktop. It is limited to vector plans.
+It excludes window controls and 3D views and refuses embedded images.
 
 The screenshot command takes no parameters and returns `mimeType` and
 base64 `data`. An MCP resource read returns the same image as a `blob`.
@@ -258,7 +267,7 @@ their previous behaviour.
 
 These checks cover the Python adapters. Keep the native API directory
 private. Automatic desktop launch from the command adapter, a settings
-panel and a window-free document preview are still pending.
+panel and full desktop command coverage are still pending.
 
 ## Managed desktop sessions
 
