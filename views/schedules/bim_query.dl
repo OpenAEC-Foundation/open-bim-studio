@@ -28,6 +28,7 @@ import kernel/core/topology_list.dl
 import lib/std.dl
 import lib/string.dl
 import lib/text.dl
+import lib/utf8.dl
 
 # A value: nothing (NULL), an amount shown with `decimals` decimals, or words.
 class:
@@ -317,44 +318,51 @@ function the bim query order of {bim query value record:first} against {bim quer
             return 1
         return 0
 
-# Whether `subject` matches the LIKE pattern `pattern` (% any run, _ one
-# character), in either case; iterative, with one backtracking point.
-function bim query text {a string:subject} is like {a string:pattern}:
-    execute:
-        set foldedSubject to the lowercase form of subject
-        set foldedPattern to the lowercase form of pattern
-        set subjectAt to 0
-        set patternAt to 0
-        set starAt to -1
-        set resumeAt to 0
-        set matching to true
-        loop while matching and (subjectAt < (the length of foldedSubject)):
-            set advanced to false
-            if patternAt < (the length of foldedPattern):
-                set patternLetter to the character at patternAt in foldedPattern
-                if patternLetter = 37:
-                    set starAt to patternAt
-                    set resumeAt to subjectAt
-                    set patternAt to patternAt + 1
-                    set advanced to true
-                else if (patternLetter = 95) or (patternLetter = (the character at subjectAt in foldedSubject)):
-                    set patternAt to patternAt + 1
-                    set subjectAt to subjectAt + 1
-                    set advanced to true
-            if advanced = false:
-                if starAt >= 0:
-                    set patternAt to starAt + 1
-                    set resumeAt to resumeAt + 1
-                    set subjectAt to resumeAt
-                else:
-                    set matching to false
-        if matching = false:
+# Token offsets are bytes. Diagnostics and LENGTH count Unicode scalars.
+to get the bim query characters before byte {integer:limit} in {a string:valueText}:
+    set cursor and counted to 0
+    loop while cursor < limit:
+        set decoded to the UTF8 character at cursor in valueText
+        if not decoded's valid:
+            return counted
+        set cursor to decoded's next
+        increment counted
+    return counted
+
+# LIKE: % matches any run, _ one character. Resume after % only on a
+# character boundary, including when a later literal fails to match.
+to get bim query text {a string:subject} is like {a string:pattern}:
+    set foldedSubject to the lowercase form of subject
+    set foldedPattern to the lowercase form of pattern
+    set subjectAt, patternAt and resumeAt to 0
+    set starAt to -1
+    loop while subjectAt < (the length of foldedSubject):
+        set advanced to false
+        if patternAt < (the length of foldedPattern):
+            set patternLetter to the UTF8 character at patternAt in foldedPattern
+            set subjectLetter to the UTF8 character at subjectAt in foldedSubject
+            if (not patternLetter's valid) or (not subjectLetter's valid):
+                return false
+            if patternLetter's code = 37:
+                set starAt to patternAt
+                set resumeAt to subjectAt
+                set advanced to true
+            else if (patternLetter's code = 95) or (patternLetter's code = subjectLetter's code):
+                set subjectAt to subjectLetter's next
+                set advanced to true
+            set patternAt to patternLetter's next
+        if not advanced:
+            if starAt < 0:
+                return false
+            set skipped to the UTF8 character at resumeAt in foldedSubject
+            if not skipped's valid:
+                return false
+            set patternAt to starAt + 1
+            set resumeAt and subjectAt to skipped's next
+    loop cursor from patternAt to the length of foldedPattern:
+        if (the character at cursor in foldedPattern) != 37:
             return false
-        set rest to true
-        loop cursor from patternAt to the length of foldedPattern:
-            if (the character at cursor in foldedPattern) != 37:
-                set rest to false
-        return rest
+    return true
 
 # ---------------------------------------------------------------- tokens
 
@@ -493,7 +501,12 @@ to cut bim query tokens in {a pointer to a bim query state record:state}:
                 add bim query token bim query symbol token spelled symbolText from start to (cursor + width) into state
                 set cursor to cursor + width
             else:
-                fail bim query state at start saying ((the string form of "unexpected character ") + symbolText)
+                set unexpected to the UTF8 character at start in sourceText
+                if unexpected's valid:
+                    set symbolText to the substring of sourceText from start spanning (unexpected's next - start) bytes
+                    fail bim query state at start saying (formatted "unexpected character {symbolText}")
+                else:
+                    fail bim query state at start saying (the string form of "invalid UTF-8")
     add bim query token bim query end token spelled (the string form of "") from sourceLength to sourceLength into state
 
 # ---------------------------------------------------------------- parsing
@@ -783,6 +796,19 @@ to get the bim query reference beginning with {bim query token record:part} in {
         return add bim query name (formatted "{part's spelling}.{fieldName}") quoted false at part's position to state
     return add bim query name part's spelling quoted (part's kind = bim query quoted token) at part's position to state
 
+# Locate the first aggregate in an expression, including inside a scalar
+# function. Validate during parsing so the answer is independent of row count.
+to get the bim query aggregate position under {integer:nodeIndex} in {a pointer to a bim query state record:state}:
+    if nodeIndex < 0:
+        return -1
+    set nodeValue to the item at nodeIndex in (state's nodes's values)
+    if nodeValue's kind = bim query aggregate node:
+        return nodeValue's position
+    set found to the bim query aggregate position under nodeValue's left in state
+    if found >= 0:
+        return found
+    return the bim query aggregate position under nodeValue's right in state
+
 # primary := numeral | 'text' | NULL | TRUE | FALSE | name | "quoted name"
 #          | aggregate ( * | expression ) | function ( expression [, expression] )
 #          | ( expression )
@@ -829,6 +855,9 @@ to get the bim query primary parsed in {a pointer to a bim query state record:st
             else:
                 set argumentIndex to the bim query expression parsed in state
             expect bim query symbol ")" in state
+            set nestedAt to the bim query aggregate position under argumentIndex in state
+            if nestedAt >= 0:
+                fail bim query state at nestedAt saying (the string form of "an aggregate cannot contain another aggregate")
             return add bim query operation foldedWord on argumentIndex and (-1) shaped bim query aggregate node at where to state
         if called and (bim query word foldedWord is a function):
             step bim query past token in state
@@ -944,11 +973,18 @@ to parse bim query statement in {a pointer to a bim query state record:state}:
     parse bim query join in state
     if take bim query keyword "where" in state:
         set state's filter to the bim query expression parsed in state
+        set filterAt to the bim query aggregate position under state's filter in state
+        if filterAt >= 0:
+            fail bim query state at filterAt saying (the string form of "WHERE cannot use COUNT, SUM, AVG, MIN or MAX (use HAVING)")
     if take bim query keyword "group" in state:
         expect bim query keyword "by" in state
         set listing to state's failed = false
         loop while listing:
-            append (the bim query expression parsed in state) to (state's groups's values)
+            set groupIndex to the bim query expression parsed in state
+            set groupAt to the bim query aggregate position under groupIndex in state
+            if groupAt >= 0:
+                fail bim query state at groupAt saying (the string form of "GROUP BY cannot use COUNT, SUM, AVG, MIN or MAX")
+            append groupIndex to (state's groups's values)
             if state's failed:
                 set listing to false
             else if (take bim query symbol "," in state) = false:
@@ -1103,18 +1139,6 @@ to resolve bim query names in {a pointer to a bim query state record:state}:
     set state's headers to spreadHeaders
     set state's named to spreadNamed
 
-# Whether node `nodeIndex` holds an aggregate anywhere below it.
-function bim query node {integer:nodeIndex} aggregates in {a pointer to a bim query state record:state}:
-    execute:
-        if nodeIndex < 0:
-            return false
-        set nodeValue to the item at nodeIndex in (state's nodes's values)
-        if nodeValue's kind = bim query aggregate node:
-            return true
-        if bim query node nodeValue's left aggregates in state:
-            return true
-        return bim query node nodeValue's right aggregates in state
-
 # Rows `first` to `first + count` of the members list form a group; `row`
 # is the one its plain columns read (-1 for an empty group).
 class:
@@ -1158,10 +1182,17 @@ function the bim query result of node {integer:nodeIndex} in group {bim query gr
         set rightValue to the bim query result of node nodeValue's right in group groupValue over state
         if nodeKind = bim query call node:
             return the bim query call operationName of leftValue and rightValue
-        if operationName = "and":
-            return a bim query truth ((bim query value leftValue holds) and (bim query value rightValue holds))
-        if operationName = "or":
-            return a bim query truth ((bim query value leftValue holds) or (bim query value rightValue holds))
+        if operationName is one of "and" and "or":
+            # FALSE decides AND and TRUE decides OR. Otherwise a missing
+            # value stays unknown, including under NOT, IN and BETWEEN.
+            set decisive to operationName = "or"
+            if (leftValue's kind != bim query null kind) and ((bim query value leftValue holds) = decisive):
+                return a bim query truth decisive
+            if (rightValue's kind != bim query null kind) and ((bim query value rightValue holds) = decisive):
+                return a bim query truth decisive
+            if (leftValue's kind = bim query null kind) or (rightValue's kind = bim query null kind):
+                return the bim query null
+            return a bim query truth (not decisive)
         if (leftValue's kind = bim query null kind) or (rightValue's kind = bim query null kind):
             return the bim query null
         if operationName = "||":
@@ -1262,7 +1293,9 @@ function the bim query call {a string:operationName} of {bim query value record:
         if operationName = "lower":
             return a bim query words (the lowercase form of (the bim query text of firstValue))
         if operationName = "length":
-            return a bim query amount ((the length of (the bim query text of firstValue)) as a 64 bit floating-point number) with 0 decimals
+            set valueText to the bim query text of firstValue
+            set counted to the bim query characters before byte (the length of valueText) in valueText
+            return a bim query amount (counted as a 64 bit floating-point number) with 0 decimals
         set firstReading to the bim query amount reading of firstValue
         if firstReading's valid = false:
             return the bim query null
@@ -1317,32 +1350,28 @@ to get the bim query table evaluated from {a pointer to a bim query state record
         resolve bim query names in state
     if state's failed:
         set made's valid to false
-        set made's message to ((the string form of "Error at character ") + (the string form of (state's position + 1))) + ((the string form of ": ") + state's message)
+        set characterNumber to (the bim query characters before byte state's position in state's source) + 1
+        set made's message to formatted "Error at character {characterNumber}: {state's message}"
         return made
     set rowTotal to the bim query row count in state
-    set everyRow to @intrinsic("construct", a bim query group record, 0, 0, -1)
     # WHERE: the rows kept, as members.
     set kept to a cad topology list of an integer
     loop rowCursor from 0 to rowTotal:
         set single to @intrinsic("construct", a bim query group record, 0, 0, rowCursor)
         set passes to true
         if state's filter >= 0:
-            if bim query node state's filter aggregates in state:
-                fail bim query state at 0 saying (the string form of "WHERE cannot use COUNT, SUM, AVG, MIN or MAX (use HAVING)")
-                set passes to false
-            else:
-                set passes to bim query value (the bim query result of node state's filter in group single over state) holds
+            set passes to bim query value (the bim query result of node state's filter in group single over state) holds
         if passes:
             append rowCursor to (kept's values)
     # The groups: GROUP BY, or one group of all rows when an item, HAVING
     # or ORDER BY aggregates, or else one group per row.
     set grouping to (the length of (state's groups's values)) > 0
     set folding to grouping or (state's having >= 0)
-    loop cursor from 0 to the length of (state's items's values):
-        if bim query node (the item at cursor in (state's items's values)) aggregates in state:
+    for each itemIndex in (state's items's values):
+        if (the bim query aggregate position under itemIndex in state) >= 0:
             set folding to true
-    loop cursor from 0 to the length of (state's orders's values):
-        if bim query node (the item at cursor in (state's orders's values)) aggregates in state:
+    for each sortIndex in (state's orders's values):
+        if (the bim query aggregate position under sortIndex in state) >= 0:
             set folding to true
     set groupFirsts to a cad topology list of an integer
     set groupCounts to a cad topology list of an integer
@@ -1425,10 +1454,6 @@ to get the bim query table evaluated from {a pointer to a bim query state record
                 else:
                     append (the bim query result of node orderIndex in group groupValue over state) to (sortKeys's values)
             set outputCount to outputCount + 1
-    if state's failed:
-        set made's valid to false
-        set made's message to ((the string form of "Error at character ") + (the string form of (state's position + 1))) + ((the string form of ": ") + state's message)
-        return made
     # ORDER BY: a stable merge sort of the output rows.
     set sequence to a cad topology list of an integer
     set spare to a cad topology list of an integer

@@ -283,13 +283,13 @@ undo step.
 
 | Table | Columns |
 |---|---|
-| `walls` | `id`, `type`, `level`, `length`, `height`, `type_id`, `level_id` |
-| `slabs` | `id`, `type_id`, `level_id`, `thickness`, `area`, `net_area` |
-| `columns`, `beams` | `id`, `type_id`, `level_id`, `length` |
-| `openings` | `id`, `type_id`, `host_id`, `offset`, `ifc_class`, `width`, `height`, `sill` |
-| `spaces` | `id`, `level_id`, `room_number`, `name`, `area`, `height`, `volume` |
+| `walls` | `id`, `type`, `level`, `length`, `height`, `type_id`, `level_id`, `ifc_class`, `thickness` |
+| `slabs` | `id`, `type_id`, `level_id`, `thickness`, `area`, `net_area`, `ifc_class`, `type`, `level` |
+| `columns`, `beams` | `id`, `type_id`, `level_id`, `length`, `ifc_class`, `type`, `level`, `width`, `depth`, `material` |
+| `openings` | `id`, `type_id`, `host_id`, `offset`, `ifc_class`, `width`, `height`, `sill`, `type`, `level_id`, `level`, `frame` |
+| `spaces` | `id`, `level_id`, `room_number`, `name`, `area`, `height`, `volume`, `ifc_class`, `level` |
 | `types` | `id`, `name`, `ifc_class` |
-| `levels` | `id`, `name`, `elevation` |
+| `levels` | `id`, `name`, `elevation`, `ifc_class` |
 | `properties` | `element_id`, `set_name`, `name`, `value_type`, `value` |
 | `groups` | `id`, `name`, `member_count` |
 | `group_members` | `group_id`, `name`, `member_id` |
@@ -297,7 +297,8 @@ undo step.
 Lengths are in metres, areas in m² and volumes in m³. Walls use centreline
 length and beams and columns use the 3D distance between their ends.
 For floors, `SELECT SUM(net_area) FROM slabs` deducts the holes from the
-plan area. Spaces use the outline area multiplied by the room height.
+plan area. These slab quantities are separate from storey area calculations.
+Spaces use the outline area multiplied by the room height.
 The `openings` table lists hosted windows and doors. The `types` table
 covers planar, linear and opening types and gives the IFC class of their
 instances. IDs are decimal strings.
