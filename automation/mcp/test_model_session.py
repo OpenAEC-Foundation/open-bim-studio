@@ -228,10 +228,15 @@ class ModelSessionTests(unittest.TestCase):
         run("file.new")
         tables = run("schedule.schema")["tables"]
         self.assertFalse(session.has_edits)
-        self.assertEqual(tables["walls"], ["id", "type", "level", "length", "height", "type_id", "level_id"])
+        self.assertEqual(tables["walls"], ["id", "type", "level", "length", "height", "type_id", "level_id",
+                                           "ifc_class", "thickness"])
+        for name in ("walls", "slabs", "columns", "beams", "openings", "spaces"):
+            self.assertTrue({"ifc_class", "level", "level_id"} <= set(tables[name]), name)
+        for name in ("columns", "beams"):
+            self.assertTrue({"type", "width", "depth", "material"} <= set(tables[name]), name)
         self.assertIn("net_area", tables["slabs"])
         self.assertIn("volume", tables["spaces"])
-        self.assertIn("ifc_class", tables["openings"])
+        self.assertIn("frame", tables["openings"])
         self.assertIn("element_id", tables["properties"])
         run("wall.create", x1=1, y1=2, x2=5, y2=2)
         run("floor.create", x1=0, y1=0, x2=5, y2=4)
@@ -242,6 +247,14 @@ class ModelSessionTests(unittest.TestCase):
             self.assertEqual(reply["csv"].splitlines()[0].split(","), columns)
             if name in ("walls", "slabs"):
                 self.assertEqual(reply["rows"], 1)
+        totals = run("schedule.query",
+                     sql="SELECT walls.ifc_class AS klasse, walls.thickness AS dikte, SUM(length) AS meters "
+                         "FROM walls JOIN levels ON walls.level_id = levels.id "
+                         "WHERE levels.ifc_class = 'IfcBuildingStorey' GROUP BY walls.ifc_class, walls.thickness")
+        self.assertEqual(totals["csv"], "klasse,dikte,meters\nIfcWall,0.360,4.000\n")
+        floors = run("schedule.query", sql='SELECT ifc_class, net_area AS "m²" FROM slabs '
+                                          'WHERE type IS NULL AND type_id IS NULL')
+        self.assertEqual(floors["csv"], "ifc_class,m²\nIfcSlab,20.000\n")
         self.assertEqual((run("document.inspect"), run("document.elements")), original)
         run("document.undo")
         self.assertEqual(run("schedule.schema", table="slabs")["tables"], {"slabs": tables["slabs"]})
