@@ -201,10 +201,21 @@ write the choices. When `whenAppClosed` is `error`, open Studio yourself
 and specify `--app` and the private API folder. The `headless` setting
 prevents the legacy MCP tool from launching a window.
 
-These checks cover the Python command, MCP and HTTP adapters. Keep direct
-access to the native API directory private. Automatic desktop launch from
-the command adapter, a settings panel and enforcement of document folder
-permissions are still pending. No new file commands are exposed.
+Use `app.folders` in the CLI, MCP or HTTP API to read the current
+`readFolder` and `writeFolder` without starting Studio. An empty value
+means no available folder was configured. The command never creates folders.
+
+When an agent choice is active, the legacy MCP tools require an existing
+`writeFolder` for file output. Pass an absolute path inside that folder to
+`save` (`.ifcx` or `.ifcxb`) or `screenshot` (`save_to` ending in `.png`).
+The parent directory must exist. Implicit saves, paths outside the folder
+and linked destination files are refused. Capturing a screenshot without
+writing a file is still possible. With no settings, the legacy tools keep
+their previous behaviour.
+
+These checks cover the Python adapters. Keep the native API directory
+private. Automatic desktop launch from the command adapter, a settings
+panel and document commands such as `file.open` are still pending.
 
 ## Managed desktop sessions
 

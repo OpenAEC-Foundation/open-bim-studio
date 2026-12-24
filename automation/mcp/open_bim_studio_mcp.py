@@ -35,6 +35,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -431,7 +432,7 @@ def agent_choice(root):
         # Keep the choice in force during a launcher update.
         if "bim" in apps and (time.time() - path.stat().st_mtime <= 600 or Path(program).exists()):
             return apps["bim"]
-    return own if own is not None else {"allow": True}
+    return own
 
 
 def check_agent_choice(editor, *, launch=False):
@@ -439,12 +440,72 @@ def check_agent_choice(editor, *, launch=False):
         choice = agent_choice(agent_settings_root())
     except (OSError, KeyError, ValueError, RecursionError) as exc:
         raise ToolError("Automation disabled. Check the OpenAEC agent settings.") from exc
+    if choice is None:
+        return None
     if not choice["allow"]:
         raise ToolError("Automation disabled in the OpenAEC agent settings.")
     if launch and choice.get("whenAppClosed") == "headless":
         raise ToolError("A private session is configured. Use bim-cli mcp without an API folder.")
     if (launch or isinstance(editor, ModelSession)) and choice.get("whenAppClosed") == "error":
         raise ToolError("Open Studio and use --app. The settings require a running editor.")
+    return choice
+
+
+def configured_folder(choice, field):
+    """Report only available absolute directories, never an implicit cwd."""
+    raw = (choice or {}).get(field, "")
+    path = Path(raw)
+    if not path.is_absolute() or any(c in raw for c in "\r\n\0"):
+        return None
+    try:
+        folder = path.resolve(strict=True)
+        return folder if folder.is_dir() else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def app_folders(_arguments):
+    choice = check_agent_choice(current_modeller())
+    return text_result({field: str(configured_folder(choice, field) or "")
+                        for field in ("readFolder", "writeFolder")})
+
+
+def workspace_output(raw, suffixes):
+    """Scope explicit legacy file outputs to the active assistant's grant."""
+    choice = check_agent_choice(current_modeller())
+    if choice is None:
+        # Preserve the stand-alone desktop tools when no settings exist.
+        return raw
+    root = configured_folder(choice, "writeFolder")
+    if root is None:
+        raise ToolError("Choose an existing writeFolder in the OpenAEC agent settings.")
+    target = Path(raw)
+    if (not target.is_absolute() or ".." in target.parts or root not in target.parents
+            or target.suffix.lower() not in suffixes or any(c in raw for c in "\r\n\0\x1a")):
+        raise ToolError("Choose an absolute output path inside writeFolder.")
+    if sys.platform == "win32":
+        # Python 3.13 moved reserved-name checks from pathlib to os.path.
+        if hasattr(os.path, "isreserved"):
+            reserved = os.path.isreserved(target)
+        else:
+            reserved = any(":" in part or part.endswith((" ", ".")) or Path(part).is_reserved()
+                           for part in target.parts[1:])
+        if reserved:
+            raise ToolError("Choose a regular file name inside writeFolder.")
+    try:
+        parent = target.parent.resolve(strict=True)
+        if not parent.is_dir() or (parent != root and root not in parent.parents):
+            raise ToolError("The destination directory must be inside writeFolder.")
+        target = parent / target.name
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            return str(target)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ToolError("Choose a regular file without links inside writeFolder.")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ToolError("Choose an accessible destination inside writeFolder.") from exc
+    return str(target)
 
 
 MODELLER = Modeller()
@@ -518,9 +579,14 @@ def close_tool(arguments: dict) -> dict:
       "(including Vulkan), restores/focuses it and refuses an offscreen/covered window. Linux uses X11.",
       {"whole_screen": {"type": "boolean"}, "save_to": {"type": "string", "description": "also save the PNG here"}})
 def screenshot_tool(arguments: dict) -> dict:
+    path = arguments.get("save_to")
+    if path:
+        path = workspace_output(path, (".png",))
     png = current_modeller().screenshot(bool(arguments.get("whole_screen", False)))
-    if arguments.get("save_to"):
-        Path(arguments["save_to"]).expanduser().write_bytes(png)
+    if path:
+        # Capture may take long enough for the user to revoke access.
+        output = workspace_output(path, (".png",))
+        Path(output).expanduser().write_bytes(png)
     return {"content": [{"type": "image", "data": base64.b64encode(png).decode("ascii"), "mimeType": "image/png"}]}
 
 
@@ -877,6 +943,7 @@ def save_tool(arguments: dict) -> dict:
     if path and (not path.lower().endswith((".ifcx", ".ifcxb")) or any(c in path for c in "\r\n\0")):
         raise ToolError("Choose an .ifcx or .ifcxb path. Preserve the original .bim or import file.")
     modeller = current_modeller()
+    path = workspace_output(path, (".ifcx", ".ifcxb"))
     # A large model takes a while to write; the answer waits for it.
     return text_result(modeller.request("save", path, timeout=120.0) if path else modeller.request("save", timeout=120.0))
 
@@ -920,6 +987,10 @@ MODEL_COMMANDS = commands_from_tools({
     "selection.inspect": "properties", "type.list": "list_types",
     "system.types": "system_types",
 })
+MODEL_COMMANDS["app.folders"] = (
+    "Show the configured readFolder and writeFolder. Empty values indicate no available grant.",
+    {"type": "object", "properties": {}}, app_folders,
+)
 MODEL_COMMANDS["schedule.query"] = (
     "Run one read-only SELECT on walls (id, type, level, length, height, type_id, level_id), levels (id, name, elevation), "
     "slabs (id, type_id, level_id, thickness, area, net_area), columns (id, type_id, level_id, length), "
@@ -966,6 +1037,7 @@ KEYWORDS = {
     "selection.inspect": "attributes details values",
     "type.list": "catalogue library templates",
     "system.types": "curtain facade recipes",
+    "app.folders": "workspace paths directories permissions",
     "schedule.query": "sql report quantities storeys aggregate",
     "document.undo": "revert back restore",
     "document.redo": "reapply forward repeat",
