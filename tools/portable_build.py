@@ -162,6 +162,24 @@ def check_windows(stage, compiler, binary, link, libraries, *, full=True):
             print('PASS', name, flush=True)
 
 
+def desktop_link(link, target):
+    """Use the Windows GUI subsystem only for the desktop executable."""
+    return [*link, "-mwindows"] if target == "win32" else link
+
+
+def check_windows_desktop(program):
+    """Reject a console-subsystem binary before copying it into any release."""
+    # PE32+ optional header starts after the signature and 20-byte COFF
+    # header. Subsystem is a two-byte field at offset 68 in that header.
+    with program.open("rb") as stream:
+        dos = stream.read(64)
+        stream.seek(int.from_bytes(dos[60:64], "little"))
+        pe = stream.read(94)
+    if (dos[:2] != b"MZ" or pe[:4] != b"PE\0\0" or pe[24:26] != b"\x0b\x02"
+            or pe[92:94] != b"\x02\0"):
+        raise RuntimeError(f"Expected a Windows GUI executable in {program}")
+
+
 def link_and_package(stage, compiler, objects, target, windows_checks=False):
     package = stage / 'package'
     binary = package / 'bin'
@@ -233,7 +251,9 @@ def link_and_package(stage, compiler, objects, target, windows_checks=False):
     link = [*cc, '-std=c11', '-O2', *sources]
     libs = [obj for obj in objects if obj.stem != 'app']
     check_windows(stage, compiler, binary, link, [*libs, runtime, *flags], full=windows and windows_checks)
-    subprocess.run([*link, *objects, runtime, *flags, '-o', program], check=True)
+    subprocess.run([*desktop_link(link, target), *objects, runtime, *flags, '-o', program], check=True)
+    if windows:
+        check_windows_desktop(program)
     for folder in ['fonts', 'icons']:
         shutil.copytree(ROOT / 'ui/shell' / folder, package / folder, dirs_exist_ok=True)
     copy_catalogues(package)

@@ -136,8 +136,14 @@ niet. Open PowerShell in de map `bin` van de installatie en kies een
 nieuwe bestandsnaam voor de uitvoer.
 
 ```powershell
-.\open-bim-studio.exe --export-ifc "huis.ifcx" "huis.ifc" --schema IFC4.3 --json
+.\open-bim-studio.exe --export-ifc "huis.ifcx" "huis.ifc" --schema IFC4.3 --json | ConvertFrom-Json
 ```
+
+Het volgende Windows-pakket opent direct het Studio-venster via het
+startmenu of een dubbelklik op de toepassing. Bij preview 2026.51.0 kan
+nog een terminal verschijnen. Gebruik in PowerShell de pijp naar
+`ConvertFrom-Json` zoals hierboven, of naar `Out-Host` voor gewone tekst.
+Zo wacht PowerShell op de uitvoer en kun je `$LASTEXITCODE` uitlezen.
 
 Gebruik op Linux en macOS `./open-bim-studio` met dezelfde argumenten.
 De invoer mag een Studio-project zijn (`.ifcx`, `.ifcxb`, `.bim`). Voor

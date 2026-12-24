@@ -135,8 +135,14 @@ Available from the source on main after the next desktop build. The earlier
 `bin` folder. Choose a new output file.
 
 ```powershell
-.\open-bim-studio.exe --export-ifc "house.ifcx" "house.ifc" --schema IFC4.3 --json
+.\open-bim-studio.exe --export-ifc "house.ifcx" "house.ifc" --schema IFC4.3 --json | ConvertFrom-Json
 ```
+
+The next Windows package starts directly in the Studio window when you
+use the Start menu or double-click the executable. The 2026.51.0 preview
+can still open a console. In PowerShell, pipe a command to `ConvertFrom-Json`
+as shown above, or to `Out-Host` for plain text, so the shell waits and
+captures `$LASTEXITCODE`.
 
 On Linux and macOS use `./open-bim-studio` with the same arguments.
 Input can be a Studio project (`.ifcx`, `.ifcxb`, `.bim`) or a Revit
