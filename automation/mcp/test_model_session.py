@@ -69,6 +69,27 @@ class ModelSessionTests(unittest.TestCase):
                 session.request("state")
             self.assertIsNotNone(session.process.poll())
 
+    def test_native_session_cannot_acknowledge_a_deferred_window_save(self):
+        import os
+        import tempfile
+        if not os.environ.get("OPEN_BIM_STUDIO_BINARY"):
+            self.skipTest("Set OPEN_BIM_STUDIO_BINARY to test the native --model-stdio session")
+        with tempfile.TemporaryDirectory() as work:
+            existing = Path(work) / "existing.ifcx"
+            absent = Path(work) / "new.ifcxb"
+            existing.write_bytes(b"keep this document")
+            session = mcp.ModelSession()
+            self.addCleanup(session.close)
+            session.request("wall", 0, 0, 5, 0)
+            for verb, args in [("save", ()), ("save", (existing,)), ("SaVe", (absent,))]:
+                with self.subTest(verb=verb, args=args), self.assertRaisesRegex(mcp.ToolError, "save"):
+                    session.request(verb, *args)
+            self.assertEqual(existing.read_bytes(), b"keep this document")
+            self.assertFalse(absent.exists())
+            self.assertEqual(session.request("state")["walls"], 1)
+            session.request("undo")
+            self.assertEqual(session.request("state")["walls"], 0)
+
     def test_run_rejects_non_supporting_binary_without_launch(self):
         import os
         cli = Path(__file__).with_name("bim-cli")
