@@ -86,3 +86,18 @@ facade import inside a unit and a below import outside its unit. The panels,
 the plan panel, the view panel, the automation and the shell became five
 more units (panels, plan, viewpanel, automation, shell), which removed five
 more edges (35 to 30); `units/app/UNIT` lists the program's own files.
+
+## Plan grid extents and schedule queries
+
+The view-specific grid offsets in `views/common/bim_plan_grid.dl` belong
+to the model unit alongside the common grid heights. They read and update
+model properties. The editor owns the transaction and the sheet reads the
+same offsets through its generated interface. The model unit imports no
+view rendering code. Regenerate the model interface and its callers with
+`tools/unit_seam.py` when these patterns change.
+
+`bim/bim_query.dl` evaluates read-only queries over caller-supplied values.
+It imports only the kernel and standard library. The automation adapter
+provides model rows. The former schedule import still forwards to this
+implementation for compatibility. Changes to the query language should
+run both `schedule_query_engine` and `api_schedule`.
