@@ -37,6 +37,29 @@ class CommandTests(unittest.TestCase):
                          {"results": [{"ok": True, "verb": "select"}]})
         self.assertEqual(self.requests, [("select", 8)])
 
+    def test_ifc_export_is_a_read_only_command_without_paths(self):
+        descriptor, = mcp.command_catalog("ifc.export")["commands"]
+        self.assertFalse(descriptor["needs_app"])
+        self.assertFalse(descriptor["changes"])
+        self.assertEqual(set(descriptor["params"]["properties"]), {"schema"})
+        command = {"command": "ifc.export"}
+        self.assertIn("error", mcp.run_commands(self.editor, [command]))
+        self.assertFalse(self.requests)
+        private = mcp.ModelSession()
+        self.addCleanup(private.close)
+        for params in ({"schema": "IFC2X3"}, {"schema": 4}, {"path": "target.ifc"}, {"config": "file"}):
+            with self.assertRaisesRegex(ValueError, "Accepted parameters"):
+                mcp.run_commands(private, [{"command": "document.undo"}, dict(command, params=params)])
+        with patch.object(mcp, "agent_choice", return_value={"allow": False}):
+            self.assertIn("error", mcp.run_commands(private, [command]))
+        self.assertIsNone(private.process)
+        for reply in ({"ok": True}, {"ok": True, "schema": "IFC4", "step": "ISO-10303-21;"},
+                      {"ok": True, "schema": "IFC4X3_ADD2", "step": "ISO-10303-21;"}):
+            with patch.object(private, "request", return_value=reply):
+                self.assertIn("error", mcp.run_commands(private, [command]))
+
+    def test_discovery_and_search(self):        self.assertIsNone(private.process)
+
     def test_discovery_and_search(self):
         payload = self.call("bim_command_list", search="DOCUMENT.INSPECT")
         commands = json.loads(payload["content"][0]["text"])["commands"]

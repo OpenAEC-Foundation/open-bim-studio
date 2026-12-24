@@ -393,7 +393,7 @@ class ModelSession:
             # verbs conservatively protect the session. Exporting a copy and
             # undoing an edit must never discard the original undo/redo history.
             if verb not in {"state", "elements", "properties", "types", "systemtypes", "options",
-                            "preview", "buttons", "schedule", "select", "ifcxopen", "ifcxcopy", "ping"}:
+                            "ifcexport", "preview", "buttons", "schedule", "select", "ifcxopen", "ifcxcopy", "ping"}:
                 self.has_edits = True
             return answer
 
@@ -1130,6 +1130,21 @@ def document_preview(_arguments):
                         "data": base64.b64encode(svg.encode("utf-8")).decode("ascii")})
 
 
+def export_ifc(arguments):
+    """Return a STEP exchange document without writing a file on the server."""
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession):
+        raise ToolError("IFC export requires a private model session.")
+    requested = arguments.get("schema", "IFC4")
+    result = editor.request("ifcexport", requested, timeout=120.0)
+    schema = "IFC4X3_ADD2" if requested == "IFC4.3" else requested
+    step = result.get("step")
+    if (result.get("schema") != schema or not isinstance(step, str) or not step.startswith("ISO-10303-21;")
+            or f"FILE_SCHEMA(('{schema}'));" not in step or not step.rstrip().endswith("END-ISO-10303-21;")):
+        raise ToolError("Studio returned an incomplete or mismatched IFC exchange document.")
+    return text_result(result)
+
+
 def schedule_query(arguments):
     return text_result(current_modeller().request("schedule", arguments["sql"]))
 
@@ -1150,6 +1165,11 @@ MODEL_COMMANDS = commands_from_tools({
 MODEL_COMMANDS["document.preview"] = (
     "Render the active storey's plan as base64 SVG in a private model session. Includes the storeyId.",
     {"type": "object", "properties": {}}, document_preview,
+)
+MODEL_COMMANDS["ifc.export"] = (
+    "Export the current private model as IFC STEP text in the response. No file is written.",
+    {"type": "object", "properties": {"schema": {"type": "string", "default": "IFC4",
+         "enum": ["IFC4", "IFC4.3", "IFC4X3_ADD2"], "description": "IFC release (default IFC4)"}}}, export_ifc,
 )
 MODEL_COMMANDS["app.folders"] = (
     "Show the configured readFolder and writeFolder. Empty values indicate no available grant.",
@@ -1218,6 +1238,7 @@ KEYWORDS = {
     "system.types": "curtain facade recipes",
     "app.folders": "workspace paths directories permissions",
     "schedule.query": "sql report quantities storeys aggregate",
+    "ifc.export": "exchange buildingsmart coordination ifc4 ifc43",
     "file.new": "create empty project initialize",
     "file.open": "load read project ifcx",
     "file.save": "write persist export model ifcx",
