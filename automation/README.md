@@ -33,7 +33,15 @@ For now, every operation on a model goes through the running editor.
 The `needs_app` flag identifies screen operations in the command contract.
 Headless model sessions and file access are still pending in #182.
 
-Use `bim-cli mcp` to expose just `bim_command_list` and `bim_command_run`
+Run `bim-cli commands --json` for the offline launcher catalogue, including
+English keywords. `bim-cli commands --search "grid spacing"` ranks matching
+commands using names, keywords and descriptions. An exact ID selects one
+command. Calling `bim_command_search` without arguments returns names only.
+Supply `search` for descriptions and parameters. Use `max` to set a positive
+limit (default 20). A truncated response includes `total`. If nothing
+matches, the response lists the available groups.
+
+Use `bim-cli mcp` to advertise `bim_command_search` and `bim_command_run`
 over stdio. The existing MCP adapter still provides its original tools.
 The new command list deliberately excludes program launch, raw keyboard
 input, unrestricted file paths and free-form sentences.
