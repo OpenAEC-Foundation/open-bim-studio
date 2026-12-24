@@ -12,10 +12,10 @@ objects, types, materials, properties, IFC entities or saved files.
 
 Copy `messages/en.json`, change `locale` and the language's own `name`, then
 translate the values in `messages`. Keep the stable keys unchanged. Literal UTF-8
-and JSON Unicode escapes are both accepted. The initial 36 keys cover selected
-interface controls and ribbon actions, not the whole application. Dutch and Lao
-catalogues are starter translations; Lao terminology needs native-speaker review.
-Further interface strings should receive explicit keys as they are migrated.
+and JSON Unicode escapes are both accepted. The Dutch and English catalogues
+cover the ribbon, selection controls, property labels, project window and
+context menus. Lao terminology needs native-speaker review. Give further
+interface strings explicit keys as they are migrated.
 Complete Dutch interface and domain terminology remain tracked in #104.
 
 Missing or empty messages fall back to the English text supplied at the call site.
@@ -39,8 +39,13 @@ For example, `Cable tray` uses `ribbon.Cable_tray`. Add both translations
 when adding a button. Run the catalogue check with
 `python -m unittest discover -s tools/tests -p test_ribbon_localisation.py`.
 The type manager translates role filters and headings at display time.
-User-entered names, profile series, IFC identifiers and saved values stay
-unchanged.
+`bim_property_labels.dl` also handles captions shared across panels. Use
+`property.*` for context-specific meanings such as the end of a grid line
+and `recipe.*` for the built-in stair and railing library. Keep translations
+of menu entries and fixed property options in the display copy used for
+measurement and drawing. The original codes, group keys and option indices
+drive editing and selection. Leave user-entered names, imported properties,
+profile series, IFC identifiers and saved values unchanged.
 
 ## Lao rendering
 
@@ -68,7 +73,7 @@ instead of showing unreadable Lao labels.
 
 ```sh
 ./build.sh bundle text_glyphs lao_shaping text_atlas_paths
-./build.sh bundle catalogues interface_language app_files
+./build.sh bundle catalogues interface_language property_language app_files
 python3 tools/check_lao_shaping.py
 ./build.sh dev-test catalogues lao_shaping app_files
 ```

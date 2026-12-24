@@ -1589,6 +1589,89 @@ function bim level {a 64 bit integer:levelId} is unlocked in {bim model record:m
     execute:
         return ((the bim setting (bim level unlocked setting) of levelId in modelValue)'s value) = (1 as a 64 bit integer)
 
+# Native IfcText on the level. "Outline" belongs to the unlocked level,
+# "View <id>" to one model view or elevation. Values are signed x y pairs
+# in millimetres. Reads never migrate or repair someone else's document.
+bim level outline set means: the string form of "OpenBIM_LevelExtents"
+bim level corner limit means: 256
+
+class:
+    patterns:
+        [a|] bim level outline record
+    members:
+        levelId as a 64 bit integer
+        viewId as a 64 bit integer
+        custom as a boolean
+        overridden as a boolean
+        count as an integer
+        # Corners first, then one grip per edge.
+        grips as the type of (a cad topology list of a cad vector2)
+
+to get decoded storey contour {a string:encoded}:
+    set empty to a cad topology list of a cad vector2
+    set size to the length of encoded
+    if (size < 11) or (size > (28 * bim level corner limit)):
+        return empty
+    set corners to a cad topology list of a cad vector2
+    set number and across to 0.0
+    set hasDigit, negative and haveX to false
+    loop cursor from 0 to (size + 1):
+        set letter to 32
+        if cursor < size:
+            set letter to the character at cursor in encoded
+        if letter from 48 through 57:
+            set number to (number * 10.0) + ((letter - 48) as a 64 bit floating-point number)
+            if number > 100000000000.0:
+                return empty
+            set hasDigit to true
+        else if (letter = 45) and (not hasDigit) and (not negative):
+            set negative to true
+        else if (letter = 32) and hasDigit:
+            set metres to number / 1000.0
+            if negative:
+                set metres to 0.0 - metres
+            if haveX:
+                if (the length of (corners's values)) >= bim level corner limit:
+                    return empty
+                append (a cad vector2 with x across and y metres) to (corners's values)
+            else:
+                set across to metres
+            set haveX to not haveX
+            set number to 0.0
+            set hasDigit and negative to false
+        else:
+            return empty
+    if haveX or (not (bim outline (corners's values) is simple)):
+        return empty
+    return corners
+
+# Resolve both the line and its grips once. A corrupt override falls back
+# to the level, then to the old rectangular or automatic extent.
+to get the bim level outline of {a 64 bit integer:levelId} in view {a 64 bit integer:viewId} of {bim model record:modelValue} around {bim plan extent record:automatic}:
+    set grips to a cad topology list of a cad vector2
+    if viewId > (0 as a 64 bit integer):
+        set viewKey to the bim level outline key for viewId
+        set viewText to the bim property value viewKey of set (bim level outline set) of levelId in modelValue
+        set grips to decoded storey contour viewText
+    set overridden to (the length of (grips's values)) > 0
+    if (not overridden) and (bim level levelId is unlocked in modelValue):
+        set modelText to the bim property value (the string form of "Outline") of set (bim level outline set) of levelId in modelValue
+        set grips to decoded storey contour modelText
+    set count to the length of (grips's values)
+    set custom to count > 0
+    if custom:
+        loop edge from 0 to count:
+            set first to the item at edge in (grips's values)
+            set last to the item at ((edge + 1) mod count) in (grips's values)
+            append (a cad vector2 with x ((first's x + last's x) * 0.5) and y ((first's y + last's y) * 0.5)) to (grips's values)
+    else:
+        set extent to the bim level extent of levelId in modelValue around automatic
+        if extent's valid:
+            set count to 4
+            loop handleIndex from 0 to 8:
+                append (the bim level handle handleIndex of extent) to (grips's values)
+    return @intrinsic("construct", a bim level outline record, levelId, viewId, custom, overridden, count, grips)
+
 # The extent of level `levelId` in plan: its own when it is unlocked and has
 # one, else the one the locked levels share when set, else `automatic`.
 function the bim level extent of {a 64 bit integer:levelId} in {bim model record:modelValue} around {bim plan extent record:automatic}:
@@ -1608,6 +1691,68 @@ function the bim level extent of {a 64 bit integer:levelId} in {bim model record
         free sideValues
         return @intrinsic("construct", a bim plan extent record, true, extentLow, extentHigh)
 
+to get the bim level outline key for {a 64 bit integer:viewId}:
+    if viewId > (0 as a 64 bit integer):
+        return formatted "View {viewId}"
+    return the string form of "Outline"
+
+to get clear bim level outline of {a 64 bit integer:levelId} in view {a 64 bit integer:viewId} in {a pointer to a bim model record:target}:
+    set keyText to the bim level outline key for viewId
+    loop slot from 0 to the length of (target's properties's values):
+        set entry to the item at slot in (target's properties's values)
+        if (entry's elementId = levelId) and (entry's setName = bim level outline set) and (entry's name = keyText):
+            remove item slot from (target's properties's values)
+            note bim change of levelId in target
+            return true
+    return false
+
+# Empty corners clear just this override. A model edit detaches the level
+# and keeps its bounding box in the old settings for rectangular readers.
+# Validate the rounded coordinates before touching any document state.
+to get keep bim level outline {the type of (a cad topology list of a cad vector2):corners} of {a 64 bit integer:levelId} in view {a 64 bit integer:viewId} in {a pointer to a bim model record:target}:
+    if not (the bim level index of levelId in (@intrinsic("dereference", target)))'s valid:
+        return false
+    if viewId != (0 as a 64 bit integer):
+        set found to the bim view index of viewId in (@intrinsic("dereference", target))
+        if not found's valid:
+            return false
+        if (the item at found's position in (target's views's values))'s kind != bim model view:
+            return false
+    set count to the length of (corners's values)
+    if count = 0:
+        return clear bim level outline of levelId in view viewId in target
+    if (count < 3) or (count > bim level corner limit):
+        return false
+    set encoded to the string form of ""
+    set rounded to an empty list of a cad vector2
+    set lowX and lowY to 1e300
+    set highX and highY to -1e300
+    for each point in (corners's values):
+        if not ((point's x from -100000000.0 through 100000000.0) and (point's y from -100000000.0 through 100000000.0)):
+            free rounded
+            return false
+        set x to (the rounded value of (point's x * 1000.0)) as a 64 bit integer
+        set y to (the rounded value of (point's y * 1000.0)) as a 64 bit integer
+        if (the length of rounded) > 0:
+            set encoded to encoded + (the string form of " ")
+        set encoded to encoded + (formatted "{x} {y}")
+        set snapped to a cad vector2 with x ((x as a 64 bit floating-point number) / 1000.0) and y ((y as a 64 bit floating-point number) / 1000.0)
+        append snapped to rounded
+        set lowX to the minimum of lowX and snapped's x
+        set lowY to the minimum of lowY and snapped's y
+        set highX to the maximum of highX and snapped's x
+        set highY to the maximum of highY and snapped's y
+    set valid to bim outline rounded is simple
+    free rounded
+    if (not valid) or ((highX - lowX) < 0.1) or ((highY - lowY) < 0.1):
+        return false
+    if viewId = (0 as a 64 bit integer):
+        set box to @intrinsic("construct", a bim plan extent record, true, (a cad vector2 with x lowX and y lowY), (a cad vector2 with x highX and y highY))
+        set bim level levelId unlocked true from box in target
+    set keyText to the bim level outline key for viewId
+    set bim property keyText of set (bim level outline set) of levelId to encoded typed (the string form of "IfcText") in target
+    return true
+
 # Sets level `levelId`'s extent: its own when unlocked, else the one every
 # locked level shares, which they all follow. Refused when it has no area.
 function set bim level extent of {a 64 bit integer:levelId} from {cad vector2:extentLow} to {cad vector2:extentHigh} in {a pointer to a bim model record:target}:
@@ -1617,6 +1762,7 @@ function set bim level extent of {a 64 bit integer:levelId} from {cad vector2:ex
         set owner to 0 as a 64 bit integer
         if bim level levelId is unlocked in (@intrinsic("dereference", target)):
             set owner to levelId
+            ignore clear bim level outline of levelId in view (0 as a 64 bit integer) in target
         set bim setting (bim level extent setting) of owner to ((the rounded value of (extentLow's x * 1000.0)) as a 64 bit integer) keeping true in target
         set bim setting ((bim level extent setting) + 1) of owner to ((the rounded value of (extentLow's y * 1000.0)) as a 64 bit integer) keeping true in target
         set bim setting ((bim level extent setting) + 2) of owner to ((the rounded value of (extentHigh's x * 1000.0)) as a 64 bit integer) keeping true in target
@@ -1632,6 +1778,7 @@ function set bim level {a 64 bit integer:levelId} unlocked {boolean:isUnlocked} 
             ignore (set bim level extent of levelId from shown's low to shown's high in target)
         else:
             set bim setting (bim level unlocked setting) of levelId to (0 as a 64 bit integer) keeping false in target
+            ignore clear bim level outline of levelId in view (0 as a 64 bit integer) in target
 
 # A level extent's handle `handleIndex` in plan: 0 to 3 its corners
 # anticlockwise from the low one, 4 to 7 the middles of its sides (low x,
