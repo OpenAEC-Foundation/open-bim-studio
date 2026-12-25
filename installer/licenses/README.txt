@@ -7,5 +7,7 @@ Font and icon notices are in the fonts/ and icons/ directories.
 
 Application source: https://github.com/OpenAEC-Foundation/open-bim-studio
 DynLex source: https://github.com/OpenAEC-Foundation/dynlex
-The v0.1 release includes a source snapshot of the local DynLex fork and the
-staged application/library sources used to build this preview.
+The IFCX save adapter links ifcx-save and Rust dependencies.
+Their source versions and declared terms are listed in docs/notes/licences.md
+in the application repository. The fixed ifcx-save source is available at
+https://github.com/OpenAEC-Foundation/ifcx/tree/c7c8ce4fc96405b897003f0a31a3a7bf5fd5d09f

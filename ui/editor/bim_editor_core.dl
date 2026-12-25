@@ -3,6 +3,7 @@
 # a gesture, transactions and incremental evaluation, driven by abstract
 # location and key events so it runs without a window. Commands are verb first:
 # choose a tool, gesture, optionally type a number, confirm.
+import views/common/bim_plan_grid.dl
 import units/editcore/below/ui/editor/bim_editor_base.dl
 import units/editcore/below/ui/editor/bim_editor_middle.dl
 import units/editcore/below/views/drawings/bim_drawing.dl
@@ -662,1114 +663,1196 @@ function add bim editor slab under the selection in {a pointer to a bim editor r
 
 # ---------------------------------------------------------------- events
 
-function move bim editor pointer to {cad vector2:location} within {a 64 bit floating-point number:tolerance} in {a pointer to a bim editor record:editor}:
-    execute:
-        set editor's pointerLocation to location
-        set editor's pickTolerance to tolerance
-        set editor's sketchInView to false
-        set previousSnap to editor's snap
-        # A grid end dragged by its handle: the snap is sought for the end.
-        set snapLocation to location
-        if editor's dragging and (editor's gridDragId != the bim refused id):
-            set snapLocation to a cad vector2 with x (location's x - editor's gridDragOffset's x) and y (location's y - editor's gridDragOffset's y)
-        set snapLocation to the bim grip arrow pointer of snapLocation in (@intrinsic("dereference", editor))
-        # The window's pick tolerance stands for `bim grid pick pixels`; the
-        # snap reaches as far as the editor's aperture says.
-        set snapReach to tolerance * ((editor's snapAperture as a 64 bit floating-point number) / (bim grid pick pixels))
-        set editor's snap to the bim snap of snapLocation in (@intrinsic("dereference", editor)) within snapReach
-        # Typed text, or a field locked in the panel beside the cursor.
-        set typedPoint to editor's modify's typed and ((the length of editor's numeric) > 0)
-        if (typedPoint or ((the bim cursor lock mask of (@intrinsic("dereference", editor))) != 0)) and (bim editor accepts point input (@intrinsic("dereference", editor))):
-            if (update bim editor numeric point in editor) = false:
-                set editor's snap to previousSnap
-                return nothing
-        if (editor's modify's axis != 0) and (bim editor accepts point input (@intrinsic("dereference", editor))):
-            set base to the bim modify input base of (@intrinsic("dereference", editor))
-            if editor's modify's axis = 1:
-                set editor's snap's point's y to base's y
-            else:
-                set editor's snap's point's x to base's x
-        keep bim editor snap on grip axis in editor
-        set editor's hoverWall to the bim wall near location in (@intrinsic("dereference", editor)) within tolerance
-        # A grab follows the pointer from where it began, unless a distance
-        # is being typed.
-        if editor's grabbing and ((the length of editor's numeric) = 0):
-            set dx to editor's snap's point's x - editor's grabBase's x
-            set dy to editor's snap's point's y - editor's grabBase's y
-            if editor's grabAxis = 1:
-                set dy to 0.0
-            if editor's grabAxis = 2:
-                set dx to 0.0
-            set lift to 0.0
-            if editor's grabAxis = 3:
-                set lift to location's y - editor's grabBase's y
-                set dx to 0.0
-                set dy to 0.0
-            apply bim editor grab by (a cad vector2 with x dx and y dy) lifting lift in editor
-        # Push/pull follows the pointer up the plan; a move follows it from
-        # its base point.
-        if (editor's tool = bim push tool) and (((editor's pushId != the bim refused id) and (editor's pushEdge >= 0)) and ((the length of editor's numeric) = 0)):
-            set normal to the bim push normal of (@intrinsic("dereference", editor))
-            push bim editor side by (((location's x - editor's pushOrigin's x) * normal's x) + ((location's y - editor's pushOrigin's y) * normal's y)) in editor
-        if (editor's tool = bim push tool) and (((editor's pushId != the bim refused id) and (editor's pushFace >= 0)) and ((the length of editor's numeric) = 0)):
-            push bim editor mesh face by (location's y - editor's pushOrigin's y) in editor
-        if (editor's tool = bim push tool) and ((((editor's pushId != the bim refused id) and (editor's pushEdge < 0)) and (editor's pushFace < 0)) and ((the length of editor's numeric) = 0)):
-            set rise to the maximum of 0.0 and (editor's pushBase + (location's y - editor's pushOrigin's y))
-            if set bim face editor's pushId height to rise in (the address of (editor's documentValue's current)):
-                show bim editor preview in editor
-        if (((editor's tool = bim rotate tool) and (editor's moveStage = 3)) and (editor's modify's copyMode = false)) and ((the length of editor's numeric) = 0):
-            set turned to @intrinsic("atan2", editor's snap's point's y - editor's moveBase's y, editor's snap's point's x - editor's moveBase's x) - editor's turnStart
-            reposition bim editor selection by (the bim turn transform about editor's moveBase by turned) in editor
+# The centre grip of a grid plane slides it across its own direction.
+# Use the press point throughout a drag, not the last preview position.
+to get the bim transverse grip result for {bim snap record:chosenSnap} near {cad vector2:pointerSpot} within {a 64 bit floating-point number:reach} in {bim editor record:editor}:
+    set modelValue to editor's documentValue's current
+    set found to the bim grid index of editor's selectionId in modelValue
+    if found's valid = false:
+        return chosenSnap
+    set gridValue to the item at found's position in (modelValue's grids's values)
+    set alongUnit to the bim grid outward direction of gridValue at end true
+    set base to editor's moveBase
+    set distanceAcross to ((chosenSnap's point's y - base's y) * alongUnit's x) - ((chosenSnap's point's x - base's x) * alongUnit's y)
+    set centre to a cad vector2 with x (base's x - (distanceAcross * alongUnit's y)) and y (base's y + (distanceAcross * alongUnit's x))
+    set projected to the bim snap centre labelled chosenSnap's label from chosenSnap's origin
+    if editor's snapOff or ((editor's snapRefused bitwise and (the bim snap bit of 5)) != 0):
+        return projected
+    # Compare signed distances normal to the line. Two neighbours on the
+    # same side give the next pitch, opposite sides give the centre of a
+    # gap. Ignore coincident axes and the moving line's own preview.
+    set wanted to ((pointerSpot's y - base's y) * alongUnit's x) - ((pointerSpot's x - base's x) * alongUnit's y)
+    if (editor's dragMoved = false) and ((the absolute value of wanted) < (editor's pickTolerance * 0.5)):
+        return the bim snap base labelled "Free"
+    set nearestAt to 0.0
+    set secondAt to 0.0
+    set nearestGap to 1e30
+    set secondGap to 1e30
+    loop cursor from 0 to the length of (modelValue's grids's values):
+        set neighbour to the item at cursor in (modelValue's grids's values)
+        if (neighbour's id != gridValue's id) and ((bim editor hides (neighbour's id) in plan of editor) = false):
+            set otherUnit to the bim grid outward direction of neighbour at end true
+            set sine to (alongUnit's x * otherUnit's y) - (alongUnit's y * otherUnit's x)
+            if (the absolute value of sine) < 1e-6:
+                set station to ((neighbour's start's y - base's y) * alongUnit's x) - ((neighbour's start's x - base's x) * alongUnit's y)
+                set gap to the absolute value of (station - wanted)
+                if (nearestGap = 1e30) or ((the absolute value of (station - nearestAt)) > 1e-6):
+                    if gap < nearestGap:
+                        set secondAt to nearestAt
+                        set secondGap to nearestGap
+                        set nearestAt to station
+                        set nearestGap to gap
+                    else if gap < secondGap:
+                        set secondAt to station
+                        set secondGap to gap
+    if secondGap = 1e30:
+        return projected
+    set aligned to (2.0 * nearestAt) - secondAt
+    if ((nearestAt - wanted) * (secondAt - wanted)) < 0.0:
+        set aligned to (nearestAt + secondAt) * 0.5
+    if (the absolute value of (aligned - wanted)) > reach:
+        return projected
+    set pitch to the absolute value of (aligned - nearestAt)
+    set distanceText to the string form of ((the floor of ((pitch * 1000.0) + 0.5)) as an integer)
+    set guideText to ((the string form of "Grid spacing ") + distanceText) + (the string form of " mm")
+    set guideStart to a cad vector2 with x (base's x - (nearestAt * alongUnit's y)) and y (base's y + (nearestAt * alongUnit's x))
+    set snappedCentre to a cad vector2 with x (base's x - (aligned * alongUnit's y)) and y (base's y + (aligned * alongUnit's x))
+    return the bim snap snappedCentre labelled guideText from guideStart
+
+to move bim editor pointer to {cad vector2:location} within {a 64 bit floating-point number:tolerance} in {a pointer to a bim editor record:editor}:
+    set editor's pointerLocation to location
+    set editor's pickTolerance to tolerance
+    set editor's sketchInView to false
+    set previousSnap to editor's snap
+    # A grid end dragged by its handle: the snap is sought for the end.
+    set snapLocation to location
+    if editor's dragging and (editor's gridDragId != the bim refused id):
+        set snapLocation to a cad vector2 with x (location's x - editor's gridDragOffset's x) and y (location's y - editor's gridDragOffset's y)
+    set snapLocation to the bim grip arrow pointer of snapLocation in (@intrinsic("dereference", editor))
+    # The window's pick tolerance stands for `bim grid pick pixels`; the
+    # snap reaches as far as the editor's aperture says.
+    set snapReach to tolerance * ((editor's snapAperture as a 64 bit floating-point number) / (bim grid pick pixels))
+    set editor's snap to the bim snap of snapLocation in (@intrinsic("dereference", editor)) within snapReach
+    if (editor's dragging and (editor's handleDrag = bim whole drag)) and (editor's selectionKind = bim grid picked):
+        set editor's snap to the bim transverse grip result for (editor's snap) near snapLocation within snapReach in (@intrinsic("dereference", editor))
+    # Typed text, or a field locked in the panel beside the cursor.
+    set typedPoint to editor's modify's typed and ((the length of editor's numeric) > 0)
+    if (typedPoint or ((the bim cursor lock mask of (@intrinsic("dereference", editor))) != 0)) and (bim editor accepts point input (@intrinsic("dereference", editor))):
+        if (update bim editor numeric point in editor) = false:
+            set editor's snap to previousSnap
+            return nothing
+    if (editor's modify's axis != 0) and (bim editor accepts point input (@intrinsic("dereference", editor))):
+        set base to the bim modify input base of (@intrinsic("dereference", editor))
+        if editor's modify's axis = 1:
+            set editor's snap's point's y to base's y
+        else:
+            set editor's snap's point's x to base's x
+    keep bim editor snap on grip axis in editor
+    set editor's hoverWall to the bim wall near location in (@intrinsic("dereference", editor)) within tolerance
+    # A grab follows the pointer from where it began, unless a distance
+    # is being typed.
+    if editor's grabbing and ((the length of editor's numeric) = 0):
+        set dx to editor's snap's point's x - editor's grabBase's x
+        set dy to editor's snap's point's y - editor's grabBase's y
+        if editor's grabAxis = 1:
+            set dy to 0.0
+        if editor's grabAxis = 2:
+            set dx to 0.0
+        set lift to 0.0
+        if editor's grabAxis = 3:
+            set lift to location's y - editor's grabBase's y
+            set dx to 0.0
+            set dy to 0.0
+        apply bim editor grab by (a cad vector2 with x dx and y dy) lifting lift in editor
+    # Push/pull follows the pointer up the plan; a move follows it from
+    # its base point.
+    if (editor's tool = bim push tool) and (((editor's pushId != the bim refused id) and (editor's pushEdge >= 0)) and ((the length of editor's numeric) = 0)):
+        set normal to the bim push normal of (@intrinsic("dereference", editor))
+        push bim editor side by (((location's x - editor's pushOrigin's x) * normal's x) + ((location's y - editor's pushOrigin's y) * normal's y)) in editor
+    if (editor's tool = bim push tool) and (((editor's pushId != the bim refused id) and (editor's pushFace >= 0)) and ((the length of editor's numeric) = 0)):
+        push bim editor mesh face by (location's y - editor's pushOrigin's y) in editor
+    if (editor's tool = bim push tool) and ((((editor's pushId != the bim refused id) and (editor's pushEdge < 0)) and (editor's pushFace < 0)) and ((the length of editor's numeric) = 0)):
+        set rise to the maximum of 0.0 and (editor's pushBase + (location's y - editor's pushOrigin's y))
+        if set bim face editor's pushId height to rise in (the address of (editor's documentValue's current)):
             show bim editor preview in editor
-        if ((editor's tool = bim move tool) and (editor's moveStage = 2)) and (editor's modify's copyMode = false):
-            apply bim editor move by (a cad vector2 with x (editor's snap's point's x - editor's moveBase's x) and y (editor's snap's point's y - editor's moveBase's y)) in editor
-            show bim editor preview in editor
-        if (editor's tool = bim array tool) and (editor's moveStage = 2):
-            set editor's message to the bim array prompt of (@intrinsic("dereference", editor))
-        if editor's dragging = false:
-            return nothing
-        # A locked selection keeps its place: the drag moves nothing.
-        if bim editor selection is locked (@intrinsic("dereference", editor)):
-            set editor's message to the string form of "Locked: UP unlocks the selection"
-            return nothing
-        set target to editor's snap's point
-        # A press that has not yet travelled half the pick tolerance from
-        # where it began is a click, not a drag: no handle moves, so that a
-        # snap shifting under a pointer that trembles a pixel never nudges
-        # a bend, a shape handle, a grid end or a slab's corner or edge.
-        set pressRunX to target's x - editor's dragOrigin's x
-        set pressRunY to target's y - editor's dragOrigin's y
-        # A grid end's handle measures the pointer itself: a snap may round
-        # a tremble of the end past the threshold.
-        if editor's gridDragId != the bim refused id:
-            set pressRunX to (location's x - editor's gridDragOffset's x) - editor's dragOrigin's x
-            set pressRunY to (location's y - editor's gridDragOffset's y) - editor's dragOrigin's y
-        if (editor's dragMoved = false) and (((pressRunX * pressRunX) + (pressRunY * pressRunY)) < ((editor's pickTolerance * 0.5) * (editor's pickTolerance * 0.5))):
-            return nothing
-        if editor's bendWallId != the bim refused id:
-            # The arc follows the pointer: its middle lies over the pointer.
-            set found to the bim wall index of editor's bendWallId in editor's documentValue's current
-            if found's valid:
-                set wallValue to the item at found's position in (editor's documentValue's current's walls's values)
-                if bend bim wall editor's bendWallId keeping its joins by (the bim bulge of wallValue toward location) in (the address of (editor's documentValue's current)):
-                    set editor's dragMoved to true
-            return nothing
-        if editor's handleDrag = bim whole drag:
-            set wholeX to target's x - editor's moveBase's x
-            set wholeY to target's y - editor's moveBase's y
-            if editor's dragMoved or (((wholeX * wholeX) + (wholeY * wholeY)) >= ((editor's pickTolerance * 0.5) * (editor's pickTolerance * 0.5))):
-                if editor's selectionKind = bim opening picked:
-                    ignore (slide bim editor opening by (a cad vector2 with x wholeX and y wholeY) in editor)
-                else:
-                    apply bim editor move by (a cad vector2 with x wholeX and y wholeY) in editor
+    if (((editor's tool = bim rotate tool) and (editor's moveStage = 3)) and (editor's modify's copyMode = false)) and ((the length of editor's numeric) = 0):
+        set turned to @intrinsic("atan2", editor's snap's point's y - editor's moveBase's y, editor's snap's point's x - editor's moveBase's x) - editor's turnStart
+        reposition bim editor selection by (the bim turn transform about editor's moveBase by turned) in editor
+        show bim editor preview in editor
+    if ((editor's tool = bim move tool) and (editor's moveStage = 2)) and (editor's modify's copyMode = false):
+        apply bim editor move by (a cad vector2 with x (editor's snap's point's x - editor's moveBase's x) and y (editor's snap's point's y - editor's moveBase's y)) in editor
+        show bim editor preview in editor
+    if (editor's tool = bim array tool) and (editor's moveStage = 2):
+        set editor's message to the bim array prompt of (@intrinsic("dereference", editor))
+    if editor's dragging = false:
+        return nothing
+    # A locked selection keeps its place: the drag moves nothing.
+    if bim editor selection is locked (@intrinsic("dereference", editor)):
+        set editor's message to the string form of "Locked: UP unlocks the selection"
+        return nothing
+    set target to editor's snap's point
+    # A press that has not yet travelled half the pick tolerance from
+    # where it began is a click, not a drag: no handle moves, so that a
+    # snap shifting under a pointer that trembles a pixel never nudges
+    # a bend, a shape handle, a grid end or a slab's corner or edge.
+    set pressRunX to target's x - editor's dragOrigin's x
+    set pressRunY to target's y - editor's dragOrigin's y
+    # A grid end's handle measures the pointer itself: a snap may round
+    # a tremble of the end past the threshold.
+    if editor's gridDragId != the bim refused id:
+        set pressRunX to (location's x - editor's gridDragOffset's x) - editor's dragOrigin's x
+        set pressRunY to (location's y - editor's gridDragOffset's y) - editor's dragOrigin's y
+    if (editor's dragMoved = false) and (((pressRunX * pressRunX) + (pressRunY * pressRunY)) < ((editor's pickTolerance * 0.5) * (editor's pickTolerance * 0.5))):
+        return nothing
+    if editor's bendWallId != the bim refused id:
+        # The arc follows the pointer: its middle lies over the pointer.
+        set found to the bim wall index of editor's bendWallId in editor's documentValue's current
+        if found's valid:
+            set wallValue to the item at found's position in (editor's documentValue's current's walls's values)
+            if bend bim wall editor's bendWallId keeping its joins by (the bim bulge of wallValue toward location) in (the address of (editor's documentValue's current)):
                 set editor's dragMoved to true
-            return nothing
-        if (editor's handleDrag >= 0) and (editor's selectionKind = bim dimension picked):
-            set stack to editor's documentValue's undoStack's values
-            if (the length of stack) > 0:
-                if drag bim editor dimension handle to target from (the item at ((the length of stack) - 1) in stack) in editor:
-                    set editor's dragMoved to true
-            return nothing
-        if editor's handleDrag >= 0:
-            # A shape handle: that control point follows the pointer across
-            # the plan, keeping its height.
-            set stack to editor's documentValue's undoStack's values
-            if (the length of stack) > 0:
-                set original to the item at ((the length of stack) - 1) in stack
-                set before to the bim handles of editor's selectionKind numbered editor's selectionId in original
-                set moved to an empty list of a cad vector3
-                loop cursor from 0 to the length of (before's values):
-                    set controlPoint to the item at cursor in (before's values)
-                    if cursor = editor's handleDrag:
-                        set controlPoint to a cad vector3 with x target's x, y target's y and z controlPoint's z
-                    append controlPoint to moved
-                # The handles are the system's as the drag began: so it
-                # stands again before they are set, also once its bays
-                # changed in the drag (`bim_plate_handles.dl`).
-                restore bim system editor's selectionId of kind editor's selectionKind from original in (the address of (editor's documentValue's current))
-                if set bim handles of editor's selectionKind numbered editor's selectionId to moved in (the address of (editor's documentValue's current)):
-                    set editor's dragMoved to true
-                free moved
-            return nothing
-        if editor's sectionDragId != the bim refused id:
-            set stack to editor's documentValue's undoStack's values
-            if (the length of stack) > 0:
-                set original to the item at ((the length of stack) - 1) in stack
-                if drag bim section editor's sectionDragId end at finish editor's sectionDragAtFinish to target from original in editor:
-                    set editor's dragMoved to true
-            return nothing
-        if editor's gridDragId != the bim refused id:
-            set found to the bim grid index of editor's gridDragId in editor's documentValue's current
-            if found's valid:
-                set gridValue to the item at found's position in (editor's documentValue's current's grids's values)
-                set newStart to gridValue's start
-                set newFinish to gridValue's finish
+        return nothing
+    if editor's handleDrag = bim whole drag:
+        set wholeX to target's x - editor's moveBase's x
+        set wholeY to target's y - editor's moveBase's y
+        if editor's dragMoved or (((wholeX * wholeX) + (wholeY * wholeY)) >= ((editor's pickTolerance * 0.5) * (editor's pickTolerance * 0.5))):
+            if editor's selectionKind = bim opening picked:
+                ignore (slide bim editor opening by (a cad vector2 with x wholeX and y wholeY) in editor)
+            else:
+                apply bim editor move by (a cad vector2 with x wholeX and y wholeY) in editor
+            set editor's dragMoved to true
+        return nothing
+    if (editor's handleDrag >= 0) and (editor's selectionKind = bim dimension picked):
+        set stack to editor's documentValue's undoStack's values
+        if (the length of stack) > 0:
+            if drag bim editor dimension handle to target from (the item at ((the length of stack) - 1) in stack) in editor:
+                set editor's dragMoved to true
+        return nothing
+    if editor's handleDrag >= 0:
+        # A shape handle: that control point follows the pointer across
+        # the plan, keeping its height.
+        set stack to editor's documentValue's undoStack's values
+        if (the length of stack) > 0:
+            set original to the item at ((the length of stack) - 1) in stack
+            set before to the bim handles of editor's selectionKind numbered editor's selectionId in original
+            set moved to an empty list of a cad vector3
+            loop cursor from 0 to the length of (before's values):
+                set controlPoint to the item at cursor in (before's values)
+                if cursor = editor's handleDrag:
+                    set controlPoint to a cad vector3 with x target's x, y target's y and z controlPoint's z
+                append controlPoint to moved
+            # The handles are the system's as the drag began: so it
+            # stands again before they are set, also once its bays
+            # changed in the drag (`bim_plate_handles.dl`).
+            restore bim system editor's selectionId of kind editor's selectionKind from original in (the address of (editor's documentValue's current))
+            if set bim handles of editor's selectionKind numbered editor's selectionId to moved in (the address of (editor's documentValue's current)):
+                set editor's dragMoved to true
+            free moved
+        return nothing
+    if editor's sectionDragId != the bim refused id:
+        set stack to editor's documentValue's undoStack's values
+        if (the length of stack) > 0:
+            set original to the item at ((the length of stack) - 1) in stack
+            if drag bim section editor's sectionDragId end at finish editor's sectionDragAtFinish to target from original in editor:
+                set editor's dragMoved to true
+        return nothing
+    if editor's gridDragId != the bim refused id:
+        set found to the bim grid index of editor's gridDragId in editor's documentValue's current
+        if found's valid:
+            set gridValue to the item at found's position in (editor's documentValue's current's grids's values)
+            if editor's handleDrag = bim plan grid drag:
+                set shown to the bim plan grid gridValue in view editor's planViewId of editor's documentValue's current
+                set fromPoint to shown's start
+                set toPoint to shown's finish
                 if editor's gridDragAtFinish:
-                    set newFinish to target
+                    set toPoint to target
                 else:
-                    set newStart to target
-                if (editor's dragMoved or ((the cad distance from target to editor's dragOrigin) >= (editor's pickTolerance * 0.5))) and (move bim grid editor's gridDragId to newStart and newFinish in (the address of (editor's documentValue's current))):
+                    set fromPoint to target
+                set planTarget to the address of (editor's documentValue's current)
+                if set bim plan extent of gridValue from fromPoint to toPoint in view editor's planViewId of planTarget:
+                    note bim change of editor's planViewId in planTarget
                     set editor's dragMoved to true
-                    # The ends of the parallel lines in one row with the
-                    # dragged end, as they stood when the drag began, go
-                    # along by as much along their lines (#61).
-                    set stack to editor's documentValue's undoStack's values
-                    if (editor's gridEndsAlone = false) and ((the length of stack) > 0):
-                        set original to the item at ((the length of stack) - 1) in stack
-                        set originalFound to the bim grid index of editor's gridDragId in original
-                        if originalFound's valid:
-                            set originalGrid to the item at originalFound's position in (original's grids's values)
-                            set originalEnd to originalGrid's start
-                            if editor's gridDragAtFinish:
-                                set originalEnd to originalGrid's finish
-                            set outwardUnit to the bim grid outward direction of originalGrid at end editor's gridDragAtFinish
-                            set rowIds to the bim grid ends in row with editor's gridDragId at end editor's gridDragAtFinish in original
-                            set rowShift to ((target's x - originalEnd's x) * outwardUnit's x) + ((target's y - originalEnd's y) * outwardUnit's y)
-                            shift bim grid ends rowIds of original along outwardUnit by rowShift in (the address of (editor's documentValue's current))
-                            free rowIds
-            return nothing
-        if editor's slabCorner != -1:
-            drag bim editor plate handle to target in editor
-            return nothing
-        # Every dragged wall end moves by the pointer's displacement from where
-        # the drag began; along the selected wall's axis when one of its end
-        # handles is dragged (`axisDragWallId`), which keeps it at least
-        # 0.1 m long.
-        set dx to target's x - editor's dragOrigin's x
-        set dy to target's y - editor's dragOrigin's y
-        if editor's axisDragWallId != the bim refused id:
-            set axisStack to editor's documentValue's undoStack's values
-            if (the length of axisStack) > 0:
-                set axisOriginal to the item at ((the length of axisStack) - 1) in axisStack
-                set axisFound to the bim wall index of editor's axisDragWallId in axisOriginal
-                if axisFound's valid:
-                    set axisWall to the item at axisFound's position in (axisOriginal's walls's values)
-                    set axisRun to the cad distance from axisWall's start to axisWall's finish
-                    if axisRun > 1e-9:
-                        set ux to (axisWall's finish's x - axisWall's start's x) / axisRun
-                        set uy to (axisWall's finish's y - axisWall's start's y) / axisRun
-                        set axisShift to (dx * ux) + (dy * uy)
-                        if editor's axisDragAtFinish:
-                            set axisShift to the maximum of axisShift and (0.1 - axisRun)
-                        else:
-                            set axisShift to the minimum of axisShift and (axisRun - 0.1)
-                        set dx to ux * axisShift
-                        set dy to uy * axisShift
-                        set newLength to axisRun + axisShift
-                        if editor's axisDragAtFinish = false:
-                            set newLength to axisRun - axisShift
-                        set editor's message to (the string form of "Wall length: ") + (the bim length newLength in units editor's lengthUnit)
-        # The model as the drag found it: a wall whose start moves keeps its
-        # openings where they stood (`keep bim openings of wall`).
-        set heldStack to editor's documentValue's undoStack's values
-        # A press that has not yet travelled half the pick tolerance is a
-        # click, not a drag: it moves nothing (a snap shifting under the
-        # pointer would otherwise nudge the wall).
-        if (editor's dragMoved = false) and (((dx * dx) + (dy * dy)) < ((editor's pickTolerance * 0.5) * (editor's pickTolerance * 0.5))):
-            return nothing
-        loop cursor from 0 to the length of (editor's dragEnds's values):
-            set endValue to the item at cursor in (editor's dragEnds's values)
-            set found to the bim wall index of endValue's wallId in editor's documentValue's current
-            if found's valid:
-                set wallValue to the item at found's position in (editor's documentValue's current's walls's values)
-                set placed to a cad vector2 with x (endValue's origin's x + dx) and y (endValue's origin's y + dy)
-                set newStart to wallValue's start
-                set newFinish to wallValue's finish
-                if endValue's atFinish:
-                    set newFinish to placed
-                else:
-                    set newStart to placed
-                if move bim wall endValue's wallId to newStart and newFinish in (the address of (editor's documentValue's current)):
-                    set editor's dragMoved to true
-                    if (endValue's atFinish = false) and ((the length of heldStack) > 0):
-                        keep bim openings of wall endValue's wallId from its finish as (the item at ((the length of heldStack) - 1) in heldStack) had them in (the address of (editor's documentValue's current))
+                return nothing
+            set newStart to gridValue's start
+            set newFinish to gridValue's finish
+            if editor's gridDragAtFinish:
+                set newFinish to target
+            else:
+                set newStart to target
+            if (editor's dragMoved or ((the cad distance from target to editor's dragOrigin) >= (editor's pickTolerance * 0.5))) and (move bim grid editor's gridDragId to newStart and newFinish in (the address of (editor's documentValue's current))):
+                set editor's dragMoved to true
+                # The ends of the parallel lines in one row with the
+                # dragged end, as they stood when the drag began, go
+                # along by as much along their lines (#61).
+                set stack to editor's documentValue's undoStack's values
+                if (editor's gridEndsAlone = false) and ((the length of stack) > 0):
+                    set original to the item at ((the length of stack) - 1) in stack
+                    set originalFound to the bim grid index of editor's gridDragId in original
+                    if originalFound's valid:
+                        set originalGrid to the item at originalFound's position in (original's grids's values)
+                        set originalEnd to originalGrid's start
+                        if editor's gridDragAtFinish:
+                            set originalEnd to originalGrid's finish
+                        set outwardUnit to the bim grid outward direction of originalGrid at end editor's gridDragAtFinish
+                        set rowIds to the bim grid ends in row with editor's gridDragId at end editor's gridDragAtFinish in original
+                        set rowShift to ((target's x - originalEnd's x) * outwardUnit's x) + ((target's y - originalEnd's y) * outwardUnit's y)
+                        shift bim grid ends rowIds of original along outwardUnit by rowShift in (the address of (editor's documentValue's current))
+                        free rowIds
+        return nothing
+    if editor's slabCorner != -1:
+        drag bim editor plate handle to target in editor
+        return nothing
+    # Every dragged wall end moves by the pointer's displacement from where
+    # the drag began; along the selected wall's axis when one of its end
+    # handles is dragged (`axisDragWallId`), which keeps it at least
+    # 0.1 m long.
+    set dx to target's x - editor's dragOrigin's x
+    set dy to target's y - editor's dragOrigin's y
+    if editor's axisDragWallId != the bim refused id:
+        set axisStack to editor's documentValue's undoStack's values
+        if (the length of axisStack) > 0:
+            set axisOriginal to the item at ((the length of axisStack) - 1) in axisStack
+            set axisFound to the bim wall index of editor's axisDragWallId in axisOriginal
+            if axisFound's valid:
+                set axisWall to the item at axisFound's position in (axisOriginal's walls's values)
+                set axisRun to the cad distance from axisWall's start to axisWall's finish
+                if axisRun > 1e-9:
+                    set ux to (axisWall's finish's x - axisWall's start's x) / axisRun
+                    set uy to (axisWall's finish's y - axisWall's start's y) / axisRun
+                    set axisShift to (dx * ux) + (dy * uy)
+                    if editor's axisDragAtFinish:
+                        set axisShift to the maximum of axisShift and (0.1 - axisRun)
+                    else:
+                        set axisShift to the minimum of axisShift and (axisRun - 0.1)
+                    set dx to ux * axisShift
+                    set dy to uy * axisShift
+                    set newLength to axisRun + axisShift
+                    if editor's axisDragAtFinish = false:
+                        set newLength to axisRun - axisShift
+                    set editor's message to (the string form of "Wall length: ") + (the bim length newLength in units editor's lengthUnit)
+    # The model as the drag found it: a wall whose start moves keeps its
+    # openings where they stood (`keep bim openings of wall`).
+    set heldStack to editor's documentValue's undoStack's values
+    # A press that has not yet travelled half the pick tolerance is a
+    # click, not a drag: it moves nothing (a snap shifting under the
+    # pointer would otherwise nudge the wall).
+    if (editor's dragMoved = false) and (((dx * dx) + (dy * dy)) < ((editor's pickTolerance * 0.5) * (editor's pickTolerance * 0.5))):
+        return nothing
+    loop cursor from 0 to the length of (editor's dragEnds's values):
+        set endValue to the item at cursor in (editor's dragEnds's values)
+        set found to the bim wall index of endValue's wallId in editor's documentValue's current
+        if found's valid:
+            set wallValue to the item at found's position in (editor's documentValue's current's walls's values)
+            set placed to a cad vector2 with x (endValue's origin's x + dx) and y (endValue's origin's y + dy)
+            set newStart to wallValue's start
+            set newFinish to wallValue's finish
+            if endValue's atFinish:
+                set newFinish to placed
+            else:
+                set newStart to placed
+            if move bim wall endValue's wallId to newStart and newFinish in (the address of (editor's documentValue's current)):
+                set editor's dragMoved to true
+                if (endValue's atFinish = false) and ((the length of heldStack) > 0):
+                    keep bim openings of wall endValue's wallId from its finish as (the item at ((the length of heldStack) - 1) in heldStack) had them in (the address of (editor's documentValue's current))
 
 
-function press bim editor pointer in {a pointer to a bim editor record:editor}:
-    execute:
-        set editor's planPress to editor's pointerLocation
-        set editor's planPressed to true
-        if editor's modify's typed and ((the length of editor's numeric) > 0):
-            if bim editor accepts point input (@intrinsic("dereference", editor)):
-                if (update bim editor numeric point in editor) = false:
-                    return nothing
-            else if bim editor accepts modify number (@intrinsic("dereference", editor)):
-                set scalarReading to the bim scalar input of editor's numeric
-                if (scalarReading's valid = false) or ((bim modify scalar scalarReading's value is valid for (@intrinsic("dereference", editor))) = false):
-                    set editor's message to the string form of "Complete the numeric input before placing geometry"
-                    if editor's tool = bim array tool:
-                        set editor's message to the bim array input refusal of (@intrinsic("dereference", editor))
-                    return nothing
-                update bim editor modify numeric preview in editor
-        set point to editor's snap's point
-        # Match properties picks what lies under the pointer
-        # (`bim_match_properties.dl`).
-        if press bim editor match at editor's pointerLocation in editor:
-            return nothing
-        if press bim editor modify pointer in editor:
-            return nothing
-        if press bim editor wall shape at point in editor:
-            return nothing
-        if editor's tool = bim arc wall tool:
-            if editor's moveStage = 0:
-                set editor's solidCorner to point
-                set editor's moveStage to 1
-                set editor's message to the string form of "Arc wall: click the end point"
+to press bim editor pointer in {a pointer to a bim editor record:editor}:
+    set editor's planPress to editor's pointerLocation
+    set editor's planPressed to true
+    if editor's modify's typed and ((the length of editor's numeric) > 0):
+        if bim editor accepts point input (@intrinsic("dereference", editor)):
+            if (update bim editor numeric point in editor) = false:
                 return nothing
-            if editor's moveStage = 1:
-                if (the cad distance from editor's solidCorner to point) <= 1e-6:
-                    return nothing
-                set editor's solidReach to point
-                set editor's moveStage to 2
-                set editor's message to the string form of "Arc wall: click a point on the arc"
+        else if bim editor accepts modify number (@intrinsic("dereference", editor)):
+            set scalarReading to the bim scalar input of editor's numeric
+            if (scalarReading's valid = false) or ((bim modify scalar scalarReading's value is valid for (@intrinsic("dereference", editor))) = false):
+                set editor's message to the string form of "Complete the numeric input before placing geometry"
+                if editor's tool = bim array tool:
+                    set editor's message to the bim array input refusal of (@intrinsic("dereference", editor))
                 return nothing
-            set bulgeValue to the bim boundary bulge from editor's solidCorner to editor's solidReach through point
-            set chordLength to the cad distance from editor's solidCorner to editor's solidReach
-            if ((the absolute value of bulgeValue) <= 1e-7) or ((the absolute value of bulgeValue) > ((chordLength * 0.5) + 1e-7)):
-                set editor's message to the string form of "Arc wall: choose a non-collinear point within a half-circle"
+            update bim editor modify numeric preview in editor
+    set point to editor's snap's point
+    # Match properties picks what lies under the pointer
+    # (`bim_match_properties.dl`).
+    if press bim editor match at editor's pointerLocation in editor:
+        return nothing
+    if press bim editor modify pointer in editor:
+        return nothing
+    if press bim editor wall shape at point in editor:
+        return nothing
+    if editor's tool = bim arc wall tool:
+        if editor's moveStage = 0:
+            set editor's solidCorner to point
+            set editor's moveStage to 1
+            set editor's message to the string form of "Arc wall: click the end point"
+            return nothing
+        if editor's moveStage = 1:
+            if (the cad distance from editor's solidCorner to point) <= 1e-6:
                 return nothing
-            set curve to the bim arc of boundary segment (the bim boundary arc from editor's solidCorner to editor's solidReach bulging bulgeValue)
-            set chosenType to the bim wall type index of editor's wallTypeId in editor's documentValue's current
-            if chosenType's valid:
-                set wallBreadth to the bim thickness of (the item at chosenType's position in (editor's documentValue's current's wallTypes's values))
-                if curve's radius <= ((wallBreadth * 0.5) + 1e-7):
-                    set editor's message to the string form of "Arc wall: radius is too small for this wall thickness"
-                    return nothing
-            set target to the address of (editor's documentValue's current)
+            set editor's solidReach to point
+            set editor's moveStage to 2
+            set editor's message to the string form of "Arc wall: click a point on the arc"
+            return nothing
+        set bulgeValue to the bim boundary bulge from editor's solidCorner to editor's solidReach through point
+        set chordLength to the cad distance from editor's solidCorner to editor's solidReach
+        if ((the absolute value of bulgeValue) <= 1e-7) or ((the absolute value of bulgeValue) > ((chordLength * 0.5) + 1e-7)):
+            set editor's message to the string form of "Arc wall: choose a non-collinear point within a half-circle"
+            return nothing
+        set curve to the bim arc of boundary segment (the bim boundary arc from editor's solidCorner to editor's solidReach bulging bulgeValue)
+        set chosenType to the bim wall type index of editor's wallTypeId in editor's documentValue's current
+        if chosenType's valid:
+            set wallBreadth to the bim thickness of (the item at chosenType's position in (editor's documentValue's current's wallTypes's values))
+            if curve's radius <= ((wallBreadth * 0.5) + 1e-7):
+                set editor's message to the string form of "Arc wall: radius is too small for this wall thickness"
+                return nothing
+        set target to the address of (editor's documentValue's current)
+        begin bim transaction in (the address of (editor's documentValue))
+        set made to add bim wall typed editor's wallTypeId on editor's levelId from editor's solidCorner to editor's solidReach to target
+        if made = the bim refused id:
+            roll back bim transaction in (the address of (editor's documentValue))
+            return nothing
+        ignore hold bim wall made top at the level above in target
+        ignore bend bim wall made by bulgeValue in target
+        give bim editor wall made its similar settings in editor
+        commit bim transaction in (the address of (editor's documentValue))
+        set editor's moveStage to 0
+        select bim editor bim wall picked numbered made in editor
+        set editor's message to the string form of "Arc wall created; click the start of another arc"
+        return nothing
+    if editor's tool = bim vertical opening tool:
+        if editor's moveStage = 0:
+            set editor's moveBase to point
+            set editor's moveStage to 1
+            set editor's message to the string form of "Floor/roof opening: click the opposite corner"
+        else if ((the absolute value of (point's x - editor's moveBase's x)) < 0.001) or ((the absolute value of (point's y - editor's moveBase's y)) < 0.001):
+            # Two corners on one line span no rectangle: ask again.
+            set editor's message to the string form of "Floor/roof opening: the opposite corner must lie diagonally across; click it again"
+        else:
+            set corners to an empty list of a cad vector2
+            append editor's moveBase to corners
+            append (a cad vector2 with x point's x and y editor's moveBase's y) to corners
+            append point to corners
+            append (a cad vector2 with x editor's moveBase's x and y point's y) to corners
             begin bim transaction in (the address of (editor's documentValue))
-            set made to add bim wall typed editor's wallTypeId on editor's levelId from editor's solidCorner to editor's solidReach to target
-            if made = the bim refused id:
-                roll back bim transaction in (the address of (editor's documentValue))
-                return nothing
-            ignore hold bim wall made top at the level above in target
-            ignore bend bim wall made by bulgeValue in target
-            give bim editor wall made its similar settings in editor
-            commit bim transaction in (the address of (editor's documentValue))
-            set editor's moveStage to 0
-            select bim editor bim wall picked numbered made in editor
-            set editor's message to the string form of "Arc wall created; click the start of another arc"
-            return nothing
-        if editor's tool = bim vertical opening tool:
-            if editor's moveStage = 0:
-                set editor's moveBase to point
-                set editor's moveStage to 1
-                set editor's message to the string form of "Floor/roof opening: click the opposite corner"
-            else if ((the absolute value of (point's x - editor's moveBase's x)) < 0.001) or ((the absolute value of (point's y - editor's moveBase's y)) < 0.001):
-                # Two corners on one line span no rectangle: ask again.
-                set editor's message to the string form of "Floor/roof opening: the opposite corner must lie diagonally across; click it again"
+            # A floor system lying level is cut through, and the
+            # topping on it with it (`bim_system_cuts.dl`).
+            set systemCut to (the bim curtain index of editor's boundaryId in editor's documentValue's current)'s valid
+            set openingId to -1
+            set toppingsCut to 0
+            if systemCut:
+                set cutNumber to add bim system cut on editor's boundaryId from editor's moveBase to point in (the address of (editor's documentValue's current))
+                if cutNumber >= 0:
+                    set openingId to cutNumber + 1
+                    set toppingsCut to cut bim slabs on system editor's boundaryId from editor's moveBase to point in (the address of (editor's documentValue's current))
             else:
-                set corners to an empty list of a cad vector2
-                append editor's moveBase to corners
-                append (a cad vector2 with x point's x and y editor's moveBase's y) to corners
-                append point to corners
-                append (a cad vector2 with x editor's moveBase's x and y point's y) to corners
-                begin bim transaction in (the address of (editor's documentValue))
-                # A floor system lying level is cut through, and the
-                # topping on it with it (`bim_system_cuts.dl`).
-                set systemCut to (the bim curtain index of editor's boundaryId in editor's documentValue's current)'s valid
-                set openingId to -1
-                set toppingsCut to 0
-                if systemCut:
-                    set cutNumber to add bim system cut on editor's boundaryId from editor's moveBase to point in (the address of (editor's documentValue's current))
-                    if cutNumber >= 0:
-                        set openingId to cutNumber + 1
-                        set toppingsCut to cut bim slabs on system editor's boundaryId from editor's moveBase to point in (the address of (editor's documentValue's current))
-                else:
-                    set openingId to add bim plate opening on editor's boundaryId around corners in (the address of (editor's documentValue's current))
-                free corners
-                if openingId > 0:
-                    commit bim transaction in (the address of (editor's documentValue))
-                    set editor's message to the string form of "Floor/roof opening added; click to draw another, Esc to finish"
-                    if systemCut:
-                        set editor's message to ((the string form of "Floor opening cut through the floor system and ") + (the string form of toppingsCut)) + (the string form of " slab(s) on it; click to draw another, Esc to finish")
-                else:
-                    roll back bim transaction in (the address of (editor's documentValue))
-                    set editor's message to the string form of "Opening must fit inside every layer and not overlap another opening"
-                set editor's moveStage to 0
-            return nothing
-        # Dormer, Gutter and Downpipe (`bim_roof_tools.dl`).
-        if press bim editor roof tool at point in editor:
-            return nothing
-        if (editor's tool >= 30) and (editor's tool <= 35):
-            place bim editor reinforcement at point in editor
-            return nothing
-        if editor's tool = bim pile tip level tool:
-            place bim editor pile tip level at point in editor
-            return nothing
-        if editor's tool = bim system grid tool:
-            place bim editor system grid line at point in editor
-            return nothing
-        if bim editor sketches a boundary (@intrinsic("dereference", editor)):
-            set sketchBefore to the bim sketch state of (@intrinsic("dereference", editor))
-            press bim editor boundary sketch in editor
-            keep bim sketch step from sketchBefore in editor
-            return nothing
-        if editor's editMode:
-            if editor's grabbing:
-                finish bim editor grab in editor
-            else:
-                pick bim editor points at editor's pointerLocation in editor
-            return nothing
-        if editor's tool = bim split tool:
-            press bim editor split at point in editor
-            return nothing
-        if editor's tool = bim line tool:
-            if (the length of (editor's sketchChain's values)) = 0:
-                append point to (editor's sketchChain's values)
-                set editor's message to the string form of "Line: click the next point; back on the first closes a face"
-            else:
-                add bim editor sketch line to point in editor
-            return nothing
-        if editor's tool = bim room separator tool:
-            if (the length of (editor's sketchChain's values)) = 0:
-                append point to (editor's sketchChain's values)
-                set editor's message to the string form of "Room separator: click the next point; Esc ends"
-            else:
-                add bim editor sketch line to point in editor
-            return nothing
-        if editor's tool = bim rectangle tool:
-            if (the length of (editor's sketchChain's values)) = 0:
-                append point to (editor's sketchChain's values)
-                set editor's message to the string form of "Rectangle: click the opposite corner"
-            else:
-                add bim editor rectangle from (the item at 0 in (editor's sketchChain's values)) to point in editor
-                set editor's sketchChain to a cad topology list of a cad vector2
-            return nothing
-        if editor's tool = bim push tool:
-            if editor's pushId = the bim refused id:
-                set faceId to the bim face at editor's pointerLocation in (@intrinsic("dereference", editor))
-                if faceId = the bim refused id:
-                    # Seen from above, a mesh is pushed by its face on top.
-                    set meshId to the bim mesh at editor's pointerLocation in (@intrinsic("dereference", editor)) within 0.0
-                    if meshId != the bim refused id:
-                        set meshValue to the item at (the bim mesh index of meshId in editor's documentValue's current)'s position in (editor's documentValue's current's meshes's values)
-                        set topFace to the bim top face of mesh meshValue at editor's pointerLocation
-                        if topFace >= 0:
-                            start bim editor push of mesh meshId face topFace in editor
-                            return nothing
-                    set editor's message to the string form of "Push/pull: click a face"
-                    return nothing
-                set found to the bim sketch index of faceId in editor's documentValue's current
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's pushId to faceId
-                set editor's pushOrigin to editor's pointerLocation
-                set editor's pushBase to (the item at found's position in (editor's documentValue's current's sketches's values))'s height
-                set editor's numeric to the string form of ""
-                set editor's message to the string form of "Push/pull: move up the plan or type a height, then click or Enter"
-                if editor's pushEdge >= 0:
-                    set editor's message to the string form of "Push/pull the side: move out or in, or type a distance, then click or Enter"
-            else:
-                finish bim editor push in editor
-            return nothing
-        if editor's tool = bim linear tool:
-            place bim editor linear at point in editor
-            return nothing
-        if editor's tool = bim pad footing tool:
-            place bim editor pad footing at point in editor
-            return nothing
-        if editor's tool = bim solid tool:
-            place bim editor solid at point in editor
-            return nothing
-        if bim tool editor's tool places dimensions:
-            place bim editor dimension at point in editor
-            return nothing
-        if editor's tool = bim tag tool:
-            place bim editor tag at point in editor
-            return nothing
-        if editor's tool = bim crop tool:
-            place bim editor crop at point in editor
-            return nothing
-        if editor's tool = bim callout tool:
-            place bim editor callout at point in editor
-            return nothing
-        if editor's tool = bim stair tool:
-            place bim editor stair at point in editor
-            return nothing
-        if editor's tool = bim ramp tool:
-            place bim editor ramp at point in editor
-            return nothing
-        if editor's tool = bim spiral stair tool:
-            place bim editor spiral stair at point in editor
-            return nothing
-        if editor's tool = bim railing tool:
-            place bim editor railing point at point in editor
-            return nothing
-        if editor's tool = bim curtain tool:
-            place bim editor curtain at point in editor
-            return nothing
-        if editor's tool = bim place tool:
-            begin bim transaction in (the address of (editor's documentValue))
-            # Equipment goes against its wall where it hangs on one
-            # (`mep/common/bim_equipment.dl`), and joins the systems of the
-            # ducts and pipes already at its ports.
-            set equipmentKind to the bim equipment kind of component editor's placeComponentId in editor's documentValue's current
-            set placed to the bim refused id
-            if equipmentKind != bim no equipment:
-                set placed to place bim equipment editor's placeComponentId at point on editor's levelId in (the address of (editor's documentValue's current))
-                if placed != the bim refused id:
-                    ignore join bim equipment to systems in (the address of (editor's documentValue's current))
-            else:
-                set placed to place bim component editor's placeComponentId on editor's levelId at point turned 0.0 to (the address of (editor's documentValue's current))
-            if placed = the bim refused id:
-                roll back bim transaction in (the address of (editor's documentValue))
-                set editor's message to the string form of "Place: make a component first (Ctrl+G)"
-                if equipmentKind = bim roof light equipment:
-                    set editor's message to the string form of "Roof light: click on a roof, where the opening fits clear of its edge and other openings"
-            else:
+                set openingId to add bim plate opening on editor's boundaryId around corners in (the address of (editor's documentValue's current))
+            free corners
+            if openingId > 0:
                 commit bim transaction in (the address of (editor's documentValue))
-                set editor's message to (the string form of "Instance ") + (the string form of placed)
-                if equipmentKind != bim no equipment:
-                    set editor's message to ((the bim name of equipment equipmentKind) + (the string form of " ")) + ((the string form of placed) + (the string form of " placed; click for the next, Esc ends"))
-            return nothing
-        if editor's tool = bim text tool:
-            # A click while a note is typed finishes it (a click outside,
-            # as in Revit); the next click starts a new note there. A click
-            # on the lettering of the note opened for typing keeps it open:
-            # the second click of the double click that opened it.
-            if editor's textActive:
-                set openNote to the bim edited text note of (@intrinsic("dereference", editor))
-                if openNote != the bim refused id:
-                    if (the bim sketch at editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance) = openNote:
+                set editor's message to the string form of "Floor/roof opening added; click to draw another, Esc to finish"
+                if systemCut:
+                    set editor's message to ((the string form of "Floor opening cut through the floor system and ") + (the string form of toppingsCut)) + (the string form of " slab(s) on it; click to draw another, Esc to finish")
+            else:
+                roll back bim transaction in (the address of (editor's documentValue))
+                set editor's message to the string form of "Opening must fit inside every layer and not overlap another opening"
+            set editor's moveStage to 0
+        return nothing
+    # Dormer, Gutter and Downpipe (`bim_roof_tools.dl`).
+    if press bim editor roof tool at point in editor:
+        return nothing
+    if (editor's tool >= 30) and (editor's tool <= 35):
+        place bim editor reinforcement at point in editor
+        return nothing
+    if editor's tool = bim pile tip level tool:
+        place bim editor pile tip level at point in editor
+        return nothing
+    if editor's tool = bim system grid tool:
+        place bim editor system grid line at point in editor
+        return nothing
+    if bim editor sketches a boundary (@intrinsic("dereference", editor)):
+        set sketchBefore to the bim sketch state of (@intrinsic("dereference", editor))
+        press bim editor boundary sketch in editor
+        keep bim sketch step from sketchBefore in editor
+        return nothing
+    if editor's editMode:
+        if editor's grabbing:
+            finish bim editor grab in editor
+        else:
+            pick bim editor points at editor's pointerLocation in editor
+        return nothing
+    if editor's tool = bim split tool:
+        press bim editor split at point in editor
+        return nothing
+    if editor's tool = bim line tool:
+        if (the length of (editor's sketchChain's values)) = 0:
+            append point to (editor's sketchChain's values)
+            set editor's message to the string form of "Line: click the next point; back on the first closes a face"
+        else:
+            add bim editor sketch line to point in editor
+        return nothing
+    if editor's tool = bim room separator tool:
+        if (the length of (editor's sketchChain's values)) = 0:
+            append point to (editor's sketchChain's values)
+            set editor's message to the string form of "Room separator: click the next point; Esc ends"
+        else:
+            add bim editor sketch line to point in editor
+        return nothing
+    if editor's tool = bim rectangle tool:
+        if (the length of (editor's sketchChain's values)) = 0:
+            append point to (editor's sketchChain's values)
+            set editor's message to the string form of "Rectangle: click the opposite corner"
+        else:
+            add bim editor rectangle from (the item at 0 in (editor's sketchChain's values)) to point in editor
+            set editor's sketchChain to a cad topology list of a cad vector2
+        return nothing
+    if editor's tool = bim push tool:
+        if editor's pushId = the bim refused id:
+            set faceId to the bim face at editor's pointerLocation in (@intrinsic("dereference", editor))
+            if faceId = the bim refused id:
+                # Seen from above, a mesh is pushed by its face on top.
+                set meshId to the bim mesh at editor's pointerLocation in (@intrinsic("dereference", editor)) within 0.0
+                if meshId != the bim refused id:
+                    set meshValue to the item at (the bim mesh index of meshId in editor's documentValue's current)'s position in (editor's documentValue's current's meshes's values)
+                    set topFace to the bim top face of mesh meshValue at editor's pointerLocation
+                    if topFace >= 0:
+                        start bim editor push of mesh meshId face topFace in editor
                         return nothing
-                finish bim editor text in editor
+                set editor's message to the string form of "Push/pull: click a face"
                 return nothing
-            set editor's selectionKind to bim nothing picked
-            set editor's selectionId to the bim refused id
-            set editor's textActive to true
-            set editor's textAnchor to point
-            set editor's textBuffer to the string form of ""
-            set editor's message to the string form of "Text: type; Enter starts a new line, a click outside or Esc finishes"
+            set found to the bim sketch index of faceId in editor's documentValue's current
+            begin bim transaction in (the address of (editor's documentValue))
+            set editor's pushId to faceId
+            set editor's pushOrigin to editor's pointerLocation
+            set editor's pushBase to (the item at found's position in (editor's documentValue's current's sketches's values))'s height
+            set editor's numeric to the string form of ""
+            set editor's message to the string form of "Push/pull: move up the plan or type a height, then click or Enter"
+            if editor's pushEdge >= 0:
+                set editor's message to the string form of "Push/pull the side: move out or in, or type a distance, then click or Enter"
+        else:
+            finish bim editor push in editor
+        return nothing
+    if editor's tool = bim linear tool:
+        place bim editor linear at point in editor
+        return nothing
+    if editor's tool = bim pad footing tool:
+        place bim editor pad footing at point in editor
+        return nothing
+    if editor's tool = bim solid tool:
+        place bim editor solid at point in editor
+        return nothing
+    if bim tool editor's tool places dimensions:
+        place bim editor dimension at point in editor
+        return nothing
+    if editor's tool = bim tag tool:
+        place bim editor tag at point in editor
+        return nothing
+    if editor's tool = bim crop tool:
+        place bim editor crop at point in editor
+        return nothing
+    if editor's tool = bim callout tool:
+        place bim editor callout at point in editor
+        return nothing
+    if editor's tool = bim stair tool:
+        place bim editor stair at point in editor
+        return nothing
+    if editor's tool = bim ramp tool:
+        place bim editor ramp at point in editor
+        return nothing
+    if editor's tool = bim spiral stair tool:
+        place bim editor spiral stair at point in editor
+        return nothing
+    if editor's tool = bim railing tool:
+        place bim editor railing point at point in editor
+        return nothing
+    if editor's tool = bim curtain tool:
+        place bim editor curtain at point in editor
+        return nothing
+    if editor's tool = bim place tool:
+        begin bim transaction in (the address of (editor's documentValue))
+        # Equipment goes against its wall where it hangs on one
+        # (`mep/common/bim_equipment.dl`), and joins the systems of the
+        # ducts and pipes already at its ports.
+        set equipmentKind to the bim equipment kind of component editor's placeComponentId in editor's documentValue's current
+        set placed to the bim refused id
+        if equipmentKind != bim no equipment:
+            set placed to place bim equipment editor's placeComponentId at point on editor's levelId in (the address of (editor's documentValue's current))
+            if placed != the bim refused id:
+                ignore join bim equipment to systems in (the address of (editor's documentValue's current))
+        else:
+            set placed to place bim component editor's placeComponentId on editor's levelId at point turned 0.0 to (the address of (editor's documentValue's current))
+        if placed = the bim refused id:
+            roll back bim transaction in (the address of (editor's documentValue))
+            set editor's message to the string form of "Place: make a component first (Ctrl+G)"
+            if equipmentKind = bim roof light equipment:
+                set editor's message to the string form of "Roof light: click on a roof, where the opening fits clear of its edge and other openings"
+        else:
+            commit bim transaction in (the address of (editor's documentValue))
+            set editor's message to (the string form of "Instance ") + (the string form of placed)
+            if equipmentKind != bim no equipment:
+                set editor's message to ((the bim name of equipment equipmentKind) + (the string form of " ")) + ((the string form of placed) + (the string form of " placed; click for the next, Esc ends"))
+        return nothing
+    if editor's tool = bim text tool:
+        # A click while a note is typed finishes it (a click outside,
+        # as in Revit); the next click starts a new note there. A click
+        # on the lettering of the note opened for typing keeps it open:
+        # the second click of the double click that opened it.
+        if editor's textActive:
+            set openNote to the bim edited text note of (@intrinsic("dereference", editor))
+            if openNote != the bim refused id:
+                if (the bim sketch at editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance) = openNote:
+                    return nothing
+            finish bim editor text in editor
             return nothing
-        if (editor's tool = bim rotate tool) or (editor's tool = bim mirror tool):
-            set verb to the string form of "Rotate"
-            if editor's tool = bim mirror tool:
-                set verb to the string form of "Mirror"
-            if editor's moveStage = 0:
-                select bim editor element at editor's pointerLocation in editor
-                if (editor's selectionKind = bim nothing picked) or ((editor's selectionKind = bim space picked) or (editor's selectionKind = bim opening picked)):
-                    set editor's message to verb + (the string form of ": click a wall, slab, grid, sketch element or instance")
-                    return nothing
-                set editor's moveStage to 1
-                if editor's tool = bim rotate tool:
-                    set editor's message to the string form of "Rotate: click the centre (Enter: the 3D cursor)"
-                else:
-                    set editor's message to the string form of "Mirror: click the first point of the mirror line"
+        set editor's selectionKind to bim nothing picked
+        set editor's selectionId to the bim refused id
+        set editor's textActive to true
+        set editor's textAnchor to point
+        set editor's textBuffer to the string form of ""
+        set editor's message to the string form of "Text: type; Enter starts a new line, a click outside or Esc finishes"
+        return nothing
+    if (editor's tool = bim rotate tool) or (editor's tool = bim mirror tool):
+        set verb to the string form of "Rotate"
+        if editor's tool = bim mirror tool:
+            set verb to the string form of "Mirror"
+        if editor's moveStage = 0:
+            select bim editor element at editor's pointerLocation in editor
+            if (editor's selectionKind = bim nothing picked) or ((editor's selectionKind = bim space picked) or (editor's selectionKind = bim opening picked)):
+                set editor's message to verb + (the string form of ": click a wall, slab, grid, sketch element or instance")
                 return nothing
-            if editor's moveStage = 1:
-                if editor's selectionKind = bim nothing picked:
-                    set editor's moveStage to 0
-                    return nothing
-                set editor's moveBase to point
-                set editor's moveStage to 2
-                set editor's numeric to the string form of ""
-                if editor's tool = bim rotate tool:
-                    set editor's message to the string form of "Rotate: click a reference direction, or type degrees and Enter"
-                else:
-                    set editor's message to the string form of "Mirror: click the second point of the mirror line"
-                return nothing
-            if editor's tool = bim mirror tool:
-                if bim editor selection contains a component instance (@intrinsic("dereference", editor)):
-                    set editor's message to the string form of "Mirror refused: component instances cannot store reflected geometry"
-                    return nothing
-                if (the cad distance from point to editor's moveBase) <= 1e-6:
-                    return nothing
-                set firstId to editor's documentValue's current's nextId
-                set made to 0
-                if editor's modify's copyMode:
-                    set made to copy bim editor selection changed by (the bim mirror transform from editor's moveBase through point) in editor
-                    if made > 0:
-                        select bim editor copies since firstId in editor
-                else:
-                    if bim modify selection is supported by (@intrinsic("dereference", editor)) scaling false:
-                        begin bim transaction in (the address of (editor's documentValue))
-                        if (place bim editor selection by (the bim mirror transform from editor's moveBase through point) in editor) = false:
-                            roll back bim transaction in (the address of (editor's documentValue))
-                            set editor's message to the string form of "Mirror refused; the complete selection must remain valid"
-                            return nothing
-                        commit bim transaction in (the address of (editor's documentValue))
-                        set made to 1
-                set editor's message to (the string form of "Mirrored ") + (the string form of made)
+            set editor's moveStage to 1
+            if editor's tool = bim rotate tool:
+                set editor's message to the string form of "Rotate: click the centre (Enter: the 3D cursor)"
+            else:
+                set editor's message to the string form of "Mirror: click the first point of the mirror line"
+            return nothing
+        if editor's moveStage = 1:
+            if editor's selectionKind = bim nothing picked:
                 set editor's moveStage to 0
-                set editor's tool to bim select tool
                 return nothing
-            if editor's moveStage = 2:
-                if (the cad distance from point to editor's moveBase) <= 1e-6:
-                    return nothing
-                set editor's turnStart to @intrinsic("atan2", point's y - editor's moveBase's y, point's x - editor's moveBase's x)
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's moveStage to 3
-                set editor's message to the string form of "Rotate: click the new direction"
-                return nothing
-            set turned to @intrinsic("atan2", point's y - editor's moveBase's y, point's x - editor's moveBase's x) - editor's turnStart
-            if editor's modify's typed and ((the length of editor's numeric) > 0):
-                set angleReading to the bim scalar input of editor's numeric
-                if angleReading's valid:
-                    set turned to angleReading's value * (3.141592653589793 / 180.0)
-            set firstId to editor's documentValue's current's nextId
-            if editor's modify's copyMode:
-                set copyMembers to the bim selection members of (@intrinsic("dereference", editor))
-                set expectedCopies to the length of copyMembers
-                free copyMembers
-                if (copy bim editor selection changed by (the bim turn transform about editor's moveBase by turned) committing false in editor) != expectedCopies:
-                    roll back bim transaction in (the address of (editor's documentValue))
-                    set editor's moveStage to 2
-                    set editor's message to the string form of "Copy refused; the complete selection must remain valid"
-                    return nothing
-            else:
-                reposition bim editor selection by (the bim turn transform about editor's moveBase by turned) in editor
-            commit bim transaction in (the address of (editor's documentValue))
-            if editor's modify's copyMode:
-                select bim editor copies since firstId in editor
-            set editor's moveStage to 0
-            set editor's tool to bim select tool
-            set editor's message to (the string form of "Rotated ") + ((the bim metres text of (turned * (180.0 / 3.141592653589793))) + (the string form of " degrees"))
-            return nothing
-        if editor's tool = bim offset tool:
-            if editor's moveStage = 0:
-                select bim editor element at editor's pointerLocation in editor
-                set usable to (editor's selectionKind = bim wall picked) or (editor's selectionKind = bim sketch picked)
-                if usable:
-                    set usable to (the bim segment of editor's selectionId in editor's documentValue's current)'s valid
-                if usable = false:
-                    set editor's message to the string form of "Offset: click a straight wall or a line"
-                    return nothing
-                set editor's moveStage to 1
-                set editor's message to ((the string form of "Offset ") + (the bim length editor's offsetDistance in units editor's lengthUnit)) + (the string form of ": click the side")
-                return nothing
-            set piece to the bim segment of editor's selectionId in editor's documentValue's current
-            set run to the cad distance from piece's start to piece's finish
-            if run > 1e-9:
-                set nx to (0.0 - (piece's finish's y - piece's start's y)) / run
-                set ny to (piece's finish's x - piece's start's x) / run
-                set side to ((point's x - piece's start's x) * nx) + ((point's y - piece's start's y) * ny)
-                if side < 0.0:
-                    set nx to 0.0 - nx
-                    set ny to 0.0 - ny
-                ignore copy bim editor selection changed by (the bim shift transform by (a cad vector2 with x (nx * editor's offsetDistance) and y (ny * editor's offsetDistance))) in editor
-                set editor's message to (the string form of "Offset ") + ((the bim length editor's offsetDistance in units editor's lengthUnit) + (the string form of "; click the next, or type a distance"))
-            set editor's moveStage to 0
-            return nothing
-        # TR trims or extends two walls or lines to the corner where they
-        # meet, keeping the parts that were clicked (Revit's Trim/Extend to
-        # Corner).
-        if editor's tool = bim trim tool:
-            set cornerPick to editor's pointerLocation
-            # Only straight walls and lines count, the nearest under the
-            # click (a window in the wall, a room's tag or a building
-            # system beside it do not get in the way).
-            set trimmedId to the bim trim candidate at cornerPick for (@intrinsic("dereference", editor))
-            if trimmedId = the bim refused id:
-                set editor's message to the string form of "Trim to corner: click a straight wall, beam or line, on the part to keep"
-                return nothing
-            select bim editor (the bim kind of trim candidate trimmedId in editor's documentValue's current) numbered trimmedId in editor
-            if (editor's moveStage = 0) or (editor's selectionId = editor's boundaryId):
-                set editor's boundaryId to editor's selectionId
-                set editor's moveBase to cornerPick
-                set editor's moveStage to 1
-                set editor's message to the string form of "Trim to corner: click the second wall, beam or line, on the part to keep"
-                return nothing
-            set editor's message to trim bim editor corner of editor's boundaryId at editor's moveBase and editor's selectionId at cornerPick in editor
-            set editor's moveStage to 0
-            return nothing
-        # ZR: the first click a corner, the second the opposite one; the
-        # window then zooms the plan onto the region.
-        if editor's tool = bim zoom region tool:
-            if editor's moveStage = 0:
-                set editor's zoomFrom to point
-                set editor's moveStage to 1
-                set editor's message to the string form of "Zoom region: click the opposite corner"
-                return nothing
-            set editor's zoomTo to point
-            set editor's zoomReady to ((the absolute value of (point's x - editor's zoomFrom's x)) > 0.01) and ((the absolute value of (point's y - editor's zoomFrom's y)) > 0.01)
-            set editor's moveStage to 0
-            set editor's tool to bim select tool
-            set editor's message to the string form of "Zoomed to the region"
-            return nothing
-        # AL: the first click picks the reference face line, each later one
-        # a parallel face line whose element moves onto it
-        # (`ui/editor/bim_align_faces.dl`).
-        if editor's tool = bim align tool:
-            click bim editor align at editor's pointerLocation in editor
-            return nothing
-        if editor's tool = bim extend tool:
-            set extending to true
-            if editor's moveStage = 0:
-                # A straight wall or line under the click first, as Trim
-                # picks (a window in the wall does not get in the way); else
-                # whatever is there, a grid say.
-                set boundaryPick to the bim trim candidate at editor's pointerLocation for (@intrinsic("dereference", editor))
-                if boundaryPick != the bim refused id:
-                    select bim editor (the bim kind of trim candidate boundaryPick in editor's documentValue's current) numbered boundaryPick in editor
-                else:
-                    select bim editor element at editor's pointerLocation in editor
-                if (editor's selectionKind = bim nothing picked) or (((the bim segment of editor's selectionId in editor's documentValue's current)'s valid) = false):
-                    set editor's message to the string form of "Trim/extend: click the boundary: a straight wall, a line or a grid"
-                    return nothing
-                set editor's boundaryId to editor's selectionId
-                set editor's moveStage to 1
-                set editor's message to the string form of "Click the walls or lines to trim or extend; Esc ends"
-                return nothing
-            set pick to editor's pointerLocation
-            set previousKind to editor's selectionKind
-            set previousId to editor's selectionId
-            # The wall or line under the click, as Trim picks: a grid on the
-            # wall's axis or a window in it does not get in the way.
-            set extendedPick to the bim trim candidate at pick for (@intrinsic("dereference", editor))
-            if extendedPick != the bim refused id:
-                select bim editor (the bim kind of trim candidate extendedPick in editor's documentValue's current) numbered extendedPick in editor
-            else:
-                select bim editor element at pick in editor
-            if (editor's selectionKind != bim wall picked) and (editor's selectionKind != bim sketch picked):
-                set editor's message to the string form of "Click a wall or a line"
-                return nothing
-            set outcome to trim bim editor element editor's selectionId at pick extending extending in editor
-            select bim editor previousKind numbered previousId in editor
-            set editor's message to outcome
-            return nothing
-        if editor's tool = bim copy tool:
-            if editor's moveStage = 0:
-                select bim editor element at editor's pointerLocation in editor
-                if (editor's selectionKind = bim nothing picked) or ((editor's selectionKind = bim space picked) or (editor's selectionKind = bim opening picked)):
-                    set editor's message to the string form of "Copy: click a wall, slab, building system, grid, sketch element or instance"
-                    return nothing
-                set editor's moveBase to point
-                set editor's moveStage to 2
-                set editor's message to the string form of "Copy: click where the copy goes"
-                return nothing
-            if editor's moveStage = 1:
-                set editor's moveBase to point
-                set editor's moveStage to 2
-                set editor's message to the string form of "Copy: click where the copy goes"
-                return nothing
-            set copyShift to a cad vector2 with x (point's x - editor's moveBase's x) and y (point's y - editor's moveBase's y)
-            if (the cad distance from editor's moveBase to point) < 1e-9:
-                set editor's message to the string form of "Copy: click away from the base point"
-                return nothing
-            # Multiple keeps the original selected and the base point, so
-            # that each click places another copy of it; without it the
-            # copies are selected and the tool ends.
-            set copyFirst to editor's documentValue's current's nextId
-            set copiedCount to copy bim editor selection changed by (the bim shift transform by copyShift) in editor
-            if copiedCount = 0:
-                set editor's message to the string form of "Copy: nothing here can be copied (floors with openings are not supported yet)"
-                return nothing
-            if editor's modify's multiple:
-                set editor's message to (the string form of "Copied ") + ((the string form of copiedCount) + (the string form of "; click where the next copy goes, right-click or Esc ends"))
-                return nothing
-            select bim editor copies since copyFirst in editor
-            set editor's tool to bim select tool
-            set editor's moveStage to 0
+            set editor's moveBase to point
+            set editor's moveStage to 2
             set editor's numeric to the string form of ""
-            set editor's message to (the string form of "Copied ") + (the string form of copiedCount)
+            if editor's tool = bim rotate tool:
+                set editor's message to the string form of "Rotate: click a reference direction, or type degrees and Enter"
+            else:
+                set editor's message to the string form of "Mirror: click the second point of the mirror line"
             return nothing
-        if editor's tool = bim move tool:
-            if editor's moveStage = 0:
-                select bim editor element at editor's pointerLocation in editor
-                if editor's selectionKind = bim nothing picked:
-                    set editor's message to the string form of "Move: click an element"
-                    return nothing
-                if editor's selectionKind = bim space picked:
-                    set editor's message to the string form of "Move: spaces follow their walls"
-                    return nothing
-                set editor's moveStage to 1
-                set editor's message to the string form of "Move: click the base point"
-                ignore start bim editor move from the cursor in editor
+        if editor's tool = bim mirror tool:
+            if bim editor selection contains a component instance (@intrinsic("dereference", editor)):
+                set editor's message to the string form of "Mirror refused: component instances cannot store reflected geometry"
                 return nothing
-            if editor's moveStage = 1:
-                set editor's moveBase to point
-                set editor's moveStage to 2
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's message to the string form of "Move: click the destination"
+            if (the cad distance from point to editor's moveBase) <= 1e-6:
                 return nothing
             set firstId to editor's documentValue's current's nextId
+            set made to 0
             if editor's modify's copyMode:
-                set copyMembers to the bim selection members of (@intrinsic("dereference", editor))
-                set expectedCopies to the length of copyMembers
-                free copyMembers
-                if (copy bim editor selection changed by (the bim shift transform by (a cad vector2 with x (point's x - editor's moveBase's x) and y (point's y - editor's moveBase's y))) committing false in editor) != expectedCopies:
-                    roll back bim transaction in (the address of (editor's documentValue))
-                    set editor's moveStage to 1
-                    set editor's message to the string form of "Copy refused; the complete selection must remain valid"
-                    return nothing
+                set made to copy bim editor selection changed by (the bim mirror transform from editor's moveBase through point) in editor
+                if made > 0:
+                    select bim editor copies since firstId in editor
             else:
-                apply bim editor move by (a cad vector2 with x (point's x - editor's moveBase's x) and y (point's y - editor's moveBase's y)) in editor
-            commit bim transaction in (the address of (editor's documentValue))
-            if editor's modify's copyMode:
-                select bim editor copies since firstId in editor
-            set editor's moveStage to 0
-            set editor's tool to bim select tool
-            # A grid line's move said where it went, or why it stayed.
-            if (bim editor has a grid line chosen (@intrinsic("dereference", editor))) = false:
-                set editor's message to the string form of "Moved"
-            return nothing
-        if editor's tool = bim wall tool:
-            # A click on the chain's first point closes the loop and ends
-            # the chain, as C does (`close bim wall chain`).
-            set closesLoop to false
-            if editor's chainActive and ((the length of (editor's modify's chainWalls's values)) >= 2):
-                set closesLoop to (the cad distance from point to editor's modify's chainFirst) <= 1e-6
-            if closesLoop:
-                ignore close bim wall chain in editor
-            else if editor's chainActive:
-                add bim editor wall to point in editor
-            else:
-                set editor's chainActive to true
-                set editor's chainStart to point
-                set editor's chainWallId to the bim refused id
-                begin bim wall chain at point in editor
-            set editor's numeric to the string form of ""
-            return nothing
-        if editor's tool = bim opening tool:
-            # A wall that lies wholly below its storey's floor (a footing)
-            # gives way to a building system standing over it there (a
-            # timber frame wall on its footing).
-            set underFooting to false
-            if editor's hoverWall != the bim refused id:
-                set hoveredFound to the bim wall index of editor's hoverWall in editor's documentValue's current
-                if hoveredFound's valid:
-                    set hoveredWall to the item at hoveredFound's position in (editor's documentValue's current's walls's values)
-                    if (hoveredWall's baseOffset + hoveredWall's height) <= 0.001:
-                        set underFooting to (the bim curtain at point in (@intrinsic("dereference", editor)) within (editor's pickTolerance * 2.0)) != the bim refused id
-            if (editor's hoverWall = the bim refused id) or underFooting:
-                # A building system hosts it too, by its opening rule.
-                set systemId to the bim curtain at point in (@intrinsic("dereference", editor)) within (editor's pickTolerance * 2.0)
-                # A layer of a stud wall (its sheathing, battens or lining)
-                # hands the opening to the wall it is laid on, whose
-                # openings pass through its layers (`the bim openings in
-                # system`): one in the layer alone would cut no stud.
-                if systemId != the bim refused id:
-                    set layerHostReading to the bim setting (bim layer host setting) of systemId in editor's documentValue's current
-                    if layerHostReading's found:
-                        if (the bim curtain index of layerHostReading's value in editor's documentValue's current)'s valid:
-                            set systemId to layerHostReading's value
-                if systemId != the bim refused id:
-                    set hostSystem to the item at (the bim curtain index of systemId in editor's documentValue's current)'s position in (editor's documentValue's current's curtains's values)
-                    set systemAlong to (the bim system station of point on hostSystem)'s x
+                if bim modify selection is supported by (@intrinsic("dereference", editor)) scaling false:
                     begin bim transaction in (the address of (editor's documentValue))
-                    set fresh to add bim opening typed editor's openingTypeId in systemId at systemAlong to (the address of (editor's documentValue's current))
-                    if fresh = the bim refused id:
+                    if (place bim editor selection by (the bim mirror transform from editor's moveBase through point) in editor) = false:
                         roll back bim transaction in (the address of (editor's documentValue))
-                        set editor's message to the string form of "Refused: no opening type"
+                        set editor's message to the string form of "Mirror refused; the complete selection must remain valid"
                         return nothing
                     commit bim transaction in (the address of (editor's documentValue))
-                    set editor's message to (the string form of "Opening in the building system: ") + (the bim name of opening rule (the bim opening rule of system systemId in editor's documentValue's current))
-                    return nothing
-                set editor's message to the string form of "Openings are hosted: point at a wall or a building system"
-                return nothing
-            set found to the bim wall index of editor's hoverWall in editor's documentValue's current
-            set host to the item at found's position in (editor's documentValue's current's walls's values)
-            set along to the bim offset along host nearest point
-            # The swing and hand, or frame side, the pointer's side and
-            # Space chose (`ui/editor/bim_opening_placing.dl`).
-            set placingChosen to the bim opening placing of (@intrinsic("dereference", editor))
-            refresh bim editor editor
-            begin bim transaction in (the address of (editor's documentValue))
-            set fresh to add bim opening typed editor's openingTypeId in editor's hoverWall at along to (the address of (editor's documentValue's current))
-            if fresh = the bim refused id:
-                roll back bim transaction in (the address of (editor's documentValue))
-                set editor's message to the string form of "Refused: no opening type"
-                return nothing
-            apply bim opening placing placingChosen to fresh in (the address of (editor's documentValue's current))
-            # Named as what is placed: a door or a window.
-            set placedNoun to the string form of "window"
-            set placedType to the bim opening type index of editor's openingTypeId in editor's documentValue's current
-            if placedType's valid:
-                if (the item at placedType's position in (editor's documentValue's current's openingTypes's values))'s isDoor:
-                    set placedNoun to the string form of "door"
-            ignore settle bim editor change in editor described ((the string form of "Opening ") + (the string form of fresh)) or refused as ((the string form of "the ") + (placedNoun + (the string form of " does not fit there")))
-            return nothing
-        if editor's tool = bim grid tool:
-            if editor's gridActive = false:
-                set editor's gridActive to true
-                set editor's gridStart to point
-                set editor's message to the string form of "Grid: click its end"
-                return nothing
-            set reach to the bim grid reach of editor's documentValue's current
-            set gridName to the next free bim grid name from editor's gridStart to point in editor's documentValue's current
-            begin bim transaction in (the address of (editor's documentValue))
-            set fresh to add bim grid named gridName from editor's gridStart to point reaching reach's x to reach's y to (the address of (editor's documentValue's current))
-            if fresh != the bim refused id:
-                ignore set bim grid fresh height from reach's x to reach's y sharing common true in (the address of (editor's documentValue's current))
-            if fresh = the bim refused id:
-                roll back bim transaction in (the address of (editor's documentValue))
-                set editor's message to the string form of "Refused: a grid needs a length"
-                return nothing
-            commit bim transaction in (the address of (editor's documentValue))
-            set editor's gridActive to false
-            select bim editor bim grid picked numbered fresh in editor
+                    set made to 1
+            set editor's message to (the string form of "Mirrored ") + (the string form of made)
+            set editor's moveStage to 0
             set editor's tool to bim select tool
-            set editor's message to (the string form of "Grid ") + gridName
             return nothing
-        if editor's tool = bim section tool:
-            if editor's sectionActive = false:
-                set editor's sectionActive to true
-                set editor's sectionStart to point
-                set editor's message to the string form of "Section: click the second point"
+        if editor's moveStage = 2:
+            if (the cad distance from point to editor's moveBase) <= 1e-6:
                 return nothing
-            if (the cad distance from editor's sectionStart to point) <= the bim join tolerance:
-                return nothing
-            set editor's sectionActive to false
+            set editor's turnStart to @intrinsic("atan2", point's y - editor's moveBase's y, point's x - editor's moveBase's x)
             begin bim transaction in (the address of (editor's documentValue))
-            set made to add bim section view from editor's sectionStart to point to (the address of (editor's documentValue's current))
-            commit bim transaction in (the address of (editor's documentValue))
-            # The plan stays in front with the new section selected, as a
-            # grid drawn is; its tab waits behind (`sectionInBackground`),
-            # and a double click on it (or its row) opens it.
-            show bim editor section view made in editor
-            set editor's modify's sectionInBackground to true
-            set editor's tool to bim select tool
-            select bim editor section made in editor
-            set editor's message to the string form of "Section placed and selected: double-click it, or its row, to open it"
+            set editor's moveStage to 3
+            set editor's message to the string form of "Rotate: click the new direction"
             return nothing
-        # Select tool. On the selected slab, pressing on a corner drags it and
-        # pressing on an edge's middle pushes that side across itself.
-        # Pressing on a wall end point of the active storey drags that end of
-        # one wall (the selected one, else the wall under the pointer); the
-        # walls joined there stay, unless two or more of them are selected:
-        # their shared corner then moves as one. Pressing elsewhere selects what lies under
-        # the pointer; pressing on a wall drags the whole wall, with the ends
-        # of the walls joined to it.
-        # The value of a temporary dimension of the selection opens for
-        # typing (`ui/editor/bim_temporary_dimensions.dl`).
-        if press bim editor temporary dimension in editor:
-            return nothing
-        # The candidate Tab highlighted (`ui/editor/bim_tab_cycling.dl`).
-        if press bim editor tab highlight in editor:
-            return nothing
-        set editor's dragOrigin to point
-        set editor's slabCorner to -1
-        set editor's gridDragId to the bim refused id
-        set editor's sectionDragId to the bim refused id
-        set editor's bendWallId to the bim refused id
-        set editor's textHeldId to the bim refused id
-        # An axis arrow on a grip of the selection drags that point along X
-        # or Y only (`ui/editor/bim_grip_arrows.dl`), before the grips.
-        if press bim editor grip arrow in editor:
-            return nothing
-        # Shift or Ctrl with a click toggles what lies under the pointer, on
-        # a grip of the selection too (a wall's middle or end): no grip is
-        # dragged then.
-        if editor's extending and (editor's tool = bim select tool):
+        set turned to @intrinsic("atan2", point's y - editor's moveBase's y, point's x - editor's moveBase's x) - editor's turnStart
+        if editor's modify's typed and ((the length of editor's numeric) > 0):
+            set angleReading to the bim scalar input of editor's numeric
+            if angleReading's valid:
+                set turned to angleReading's value * (3.141592653589793 / 180.0)
+        set firstId to editor's documentValue's current's nextId
+        if editor's modify's copyMode:
+            set copyMembers to the bim selection members of (@intrinsic("dereference", editor))
+            set expectedCopies to the length of copyMembers
+            free copyMembers
+            if (copy bim editor selection changed by (the bim turn transform about editor's moveBase by turned) committing false in editor) != expectedCopies:
+                roll back bim transaction in (the address of (editor's documentValue))
+                set editor's moveStage to 2
+                set editor's message to the string form of "Copy refused; the complete selection must remain valid"
+                return nothing
+        else:
+            reposition bim editor selection by (the bim turn transform about editor's moveBase by turned) in editor
+        commit bim transaction in (the address of (editor's documentValue))
+        if editor's modify's copyMode:
+            select bim editor copies since firstId in editor
+        set editor's moveStage to 0
+        set editor's tool to bim select tool
+        set editor's message to (the string form of "Rotated ") + ((the bim metres text of (turned * (180.0 / 3.141592653589793))) + (the string form of " degrees"))
+        return nothing
+    if editor's tool = bim offset tool:
+        if editor's moveStage = 0:
             select bim editor element at editor's pointerLocation in editor
+            set usable to (editor's selectionKind = bim wall picked) or (editor's selectionKind = bim sketch picked)
+            if usable:
+                set usable to (the bim segment of editor's selectionId in editor's documentValue's current)'s valid
+            if usable = false:
+                set editor's message to the string form of "Offset: click a straight wall or a line"
+                return nothing
+            set editor's moveStage to 1
+            set editor's message to ((the string form of "Offset ") + (the bim length editor's offsetDistance in units editor's lengthUnit)) + (the string form of ": click the side")
             return nothing
-        # The selected elevation's mark under the pointer drags the mark.
-        if (editor's selectionKind = bim nothing picked) and (editor's extending = false):
-            set markUnder to the bim elevation mark at editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
-            if (markUnder != the bim refused id) and (markUnder = editor's propertiesViewId):
-                set editor's sectionDragId to markUnder
-                set editor's dragOrigin to editor's pointerLocation
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's dragging to true
-                set editor's dragMoved to false
+        set piece to the bim segment of editor's selectionId in editor's documentValue's current
+        set run to the cad distance from piece's start to piece's finish
+        if run > 1e-9:
+            set nx to (0.0 - (piece's finish's y - piece's start's y)) / run
+            set ny to (piece's finish's x - piece's start's x) / run
+            set side to ((point's x - piece's start's x) * nx) + ((point's y - piece's start's y) * ny)
+            if side < 0.0:
+                set nx to 0.0 - nx
+                set ny to 0.0 - ny
+            ignore copy bim editor selection changed by (the bim shift transform by (a cad vector2 with x (nx * editor's offsetDistance) and y (ny * editor's offsetDistance))) in editor
+            set editor's message to (the string form of "Offset ") + ((the bim length editor's offsetDistance in units editor's lengthUnit) + (the string form of "; click the next, or type a distance"))
+        set editor's moveStage to 0
+        return nothing
+    # TR trims or extends two walls or lines to the corner where they
+    # meet, keeping the parts that were clicked (Revit's Trim/Extend to
+    # Corner).
+    if editor's tool = bim trim tool:
+        set cornerPick to editor's pointerLocation
+        # Only straight walls and lines count, the nearest under the
+        # click (a window in the wall, a room's tag or a building
+        # system beside it do not get in the way).
+        set trimmedId to the bim trim candidate at cornerPick for (@intrinsic("dereference", editor))
+        if trimmedId = the bim refused id:
+            set editor's message to the string form of "Trim to corner: click a straight wall, beam or line, on the part to keep"
+            return nothing
+        select bim editor (the bim kind of trim candidate trimmedId in editor's documentValue's current) numbered trimmedId in editor
+        if (editor's moveStage = 0) or (editor's selectionId = editor's boundaryId):
+            set editor's boundaryId to editor's selectionId
+            set editor's moveBase to cornerPick
+            set editor's moveStage to 1
+            set editor's message to the string form of "Trim to corner: click the second wall, beam or line, on the part to keep"
+            return nothing
+        set editor's message to trim bim editor corner of editor's boundaryId at editor's moveBase and editor's selectionId at cornerPick in editor
+        set editor's moveStage to 0
+        return nothing
+    # ZR: the first click a corner, the second the opposite one; the
+    # window then zooms the plan onto the region.
+    if editor's tool = bim zoom region tool:
+        if editor's moveStage = 0:
+            set editor's zoomFrom to point
+            set editor's moveStage to 1
+            set editor's message to the string form of "Zoom region: click the opposite corner"
+            return nothing
+        set editor's zoomTo to point
+        set editor's zoomReady to ((the absolute value of (point's x - editor's zoomFrom's x)) > 0.01) and ((the absolute value of (point's y - editor's zoomFrom's y)) > 0.01)
+        set editor's moveStage to 0
+        set editor's tool to bim select tool
+        set editor's message to the string form of "Zoomed to the region"
+        return nothing
+    # AL: the first click picks the reference face line, each later one
+    # a parallel face line whose element moves onto it
+    # (`ui/editor/bim_align_faces.dl`).
+    if editor's tool = bim align tool:
+        click bim editor align at editor's pointerLocation in editor
+        return nothing
+    if editor's tool = bim extend tool:
+        set extending to true
+        if editor's moveStage = 0:
+            # A straight wall or line under the click first, as Trim
+            # picks (a window in the wall does not get in the way); else
+            # whatever is there, a grid say.
+            set boundaryPick to the bim trim candidate at editor's pointerLocation for (@intrinsic("dereference", editor))
+            if boundaryPick != the bim refused id:
+                select bim editor (the bim kind of trim candidate boundaryPick in editor's documentValue's current) numbered boundaryPick in editor
+            else:
+                select bim editor element at editor's pointerLocation in editor
+            if (editor's selectionKind = bim nothing picked) or (((the bim segment of editor's selectionId in editor's documentValue's current)'s valid) = false):
+                set editor's message to the string form of "Trim/extend: click the boundary: a straight wall, a line or a grid"
                 return nothing
-        # An end of the selected section's line under the pointer drags
-        # that end along the line: the section grows or shrinks.
-        set chosenSection to the bim selected section of (@intrinsic("dereference", editor))
-        if chosenSection != the bim refused id:
-            set sectionFound to the bim view index of chosenSection in editor's documentValue's current
-            set chosenView to the item at sectionFound's position in (editor's documentValue's current's views's values)
-            set nearLineStart to (the cad distance from editor's pointerLocation to chosenView's lineStart) <= editor's pickTolerance
-            set nearLineFinish to (the cad distance from editor's pointerLocation to chosenView's lineFinish) <= editor's pickTolerance
-            if nearLineStart or nearLineFinish:
-                set editor's sectionDragId to chosenSection
-                set editor's sectionDragAtFinish to nearLineFinish and (nearLineStart = false)
-                set editor's dragOrigin to chosenView's lineStart
-                if editor's sectionDragAtFinish:
-                    set editor's dragOrigin to chosenView's lineFinish
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's dragging to true
-                set editor's dragMoved to false
+            set editor's boundaryId to editor's selectionId
+            set editor's moveStage to 1
+            set editor's message to the string form of "Click the walls or lines to trim or extend; Esc ends"
+            return nothing
+        set pick to editor's pointerLocation
+        set previousKind to editor's selectionKind
+        set previousId to editor's selectionId
+        # The wall or line under the click, as Trim picks: a grid on the
+        # wall's axis or a window in it does not get in the way.
+        set extendedPick to the bim trim candidate at pick for (@intrinsic("dereference", editor))
+        if extendedPick != the bim refused id:
+            select bim editor (the bim kind of trim candidate extendedPick in editor's documentValue's current) numbered extendedPick in editor
+        else:
+            select bim editor element at pick in editor
+        if (editor's selectionKind != bim wall picked) and (editor's selectionKind != bim sketch picked):
+            set editor's message to the string form of "Click a wall or a line"
+            return nothing
+        set outcome to trim bim editor element editor's selectionId at pick extending extending in editor
+        select bim editor previousKind numbered previousId in editor
+        set editor's message to outcome
+        return nothing
+    if editor's tool = bim copy tool:
+        if editor's moveStage = 0:
+            select bim editor element at editor's pointerLocation in editor
+            if (editor's selectionKind = bim nothing picked) or ((editor's selectionKind = bim space picked) or (editor's selectionKind = bim opening picked)):
+                set editor's message to the string form of "Copy: click a wall, slab, building system, grid, sketch element or instance"
                 return nothing
-        # The handle of the selected grid under the pointer drags that end
-        # (#61): it stands on the line's end with the head extension past it
-        # (`the bim grid end handle of`), beyond the bubble only when the
-        # extension is too short for it, so a press on the bubble selects.
-        if (bim category bim grid category is visible in editor's planRules) and (editor's selectionKind = bim grid picked):
-            set handleReach to the bim grid handle reach drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current)
-            loop cursor from 0 to the length of (editor's documentValue's current's grids's values):
-                set gridValue to the item at cursor in (editor's documentValue's current's grids's values)
-                set headedValue to the bim headed grid gridValue drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current) in editor's documentValue's current
-                set startHandle to the bim grid end handle of gridValue headed headedValue at end false drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current)
-                set finishHandle to the bim grid end handle of gridValue headed headedValue at end true drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current)
-                set nearStart to (the cad distance from editor's pointerLocation to startHandle) <= editor's pickTolerance
-                set nearFinish to (the cad distance from editor's pointerLocation to finishHandle) <= editor's pickTolerance
-                if ((nearStart or nearFinish) and (gridValue's id = editor's selectionId)) and (editor's gridDragId = the bim refused id):
-                    set editor's gridDragId to gridValue's id
-                    set editor's gridDragAtFinish to nearFinish
-                    set draggedEnd to gridValue's start
-                    if nearFinish:
-                        set draggedEnd to gridValue's finish
-                    set editor's gridDragOffset to a cad vector2 with x (editor's pointerLocation's x - draggedEnd's x) and y (editor's pointerLocation's y - draggedEnd's y)
-                    set editor's dragOrigin to draggedEnd
-            if editor's gridDragId != the bim refused id:
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's dragging to true
-                set editor's dragMoved to false
-                select bim editor bim grid picked numbered editor's gridDragId in editor
+            set editor's moveBase to point
+            set editor's moveStage to 2
+            set editor's message to the string form of "Copy: click where the copy goes"
+            return nothing
+        if editor's moveStage = 1:
+            set editor's moveBase to point
+            set editor's moveStage to 2
+            set editor's message to the string form of "Copy: click where the copy goes"
+            return nothing
+        set copyShift to a cad vector2 with x (point's x - editor's moveBase's x) and y (point's y - editor's moveBase's y)
+        if (the cad distance from editor's moveBase to point) < 1e-9:
+            set editor's message to the string form of "Copy: click away from the base point"
+            return nothing
+        # Multiple keeps the original selected and the base point, so
+        # that each click places another copy of it; without it the
+        # copies are selected and the tool ends.
+        set copyFirst to editor's documentValue's current's nextId
+        set copiedCount to copy bim editor selection changed by (the bim shift transform by copyShift) in editor
+        if copiedCount = 0:
+            set editor's message to the string form of "Copy: nothing here can be copied (floors with openings are not supported yet)"
+            return nothing
+        if editor's modify's multiple:
+            set editor's message to (the string form of "Copied ") + ((the string form of copiedCount) + (the string form of "; click where the next copy goes, right-click or Esc ends"))
+            return nothing
+        select bim editor copies since copyFirst in editor
+        set editor's tool to bim select tool
+        set editor's moveStage to 0
+        set editor's numeric to the string form of ""
+        set editor's message to (the string form of "Copied ") + (the string form of copiedCount)
+        return nothing
+    if editor's tool = bim move tool:
+        if editor's moveStage = 0:
+            select bim editor element at editor's pointerLocation in editor
+            if editor's selectionKind = bim nothing picked:
+                set editor's message to the string form of "Move: click an element"
                 return nothing
-        # A handle of the selected dimension: its line's middle drags the
-        # line, an end drags that end onto another feature.
-        set editor's handleDrag to the bim dimension handle near editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
+            if editor's selectionKind = bim space picked:
+                set editor's message to the string form of "Move: spaces follow their walls"
+                return nothing
+            set editor's moveStage to 1
+            set editor's message to the string form of "Move: click the base point"
+            ignore start bim editor move from the cursor in editor
+            return nothing
+        if editor's moveStage = 1:
+            set editor's moveBase to point
+            set editor's moveStage to 2
+            begin bim transaction in (the address of (editor's documentValue))
+            set editor's message to the string form of "Move: click the destination"
+            return nothing
+        set firstId to editor's documentValue's current's nextId
+        if editor's modify's copyMode:
+            set copyMembers to the bim selection members of (@intrinsic("dereference", editor))
+            set expectedCopies to the length of copyMembers
+            free copyMembers
+            if (copy bim editor selection changed by (the bim shift transform by (a cad vector2 with x (point's x - editor's moveBase's x) and y (point's y - editor's moveBase's y))) committing false in editor) != expectedCopies:
+                roll back bim transaction in (the address of (editor's documentValue))
+                set editor's moveStage to 1
+                set editor's message to the string form of "Copy refused; the complete selection must remain valid"
+                return nothing
+        else:
+            apply bim editor move by (a cad vector2 with x (point's x - editor's moveBase's x) and y (point's y - editor's moveBase's y)) in editor
+        commit bim transaction in (the address of (editor's documentValue))
+        if editor's modify's copyMode:
+            select bim editor copies since firstId in editor
+        set editor's moveStage to 0
+        set editor's tool to bim select tool
+        # A grid line's move said where it went, or why it stayed.
+        if (bim editor has a grid line chosen (@intrinsic("dereference", editor))) = false:
+            set editor's message to the string form of "Moved"
+        return nothing
+    if editor's tool = bim wall tool:
+        # A click on the chain's first point closes the loop and ends
+        # the chain, as C does (`close bim wall chain`).
+        set closesLoop to false
+        if editor's chainActive and ((the length of (editor's modify's chainWalls's values)) >= 2):
+            set closesLoop to (the cad distance from point to editor's modify's chainFirst) <= 1e-6
+        if closesLoop:
+            ignore close bim wall chain in editor
+        else if editor's chainActive:
+            add bim editor wall to point in editor
+        else:
+            set editor's chainActive to true
+            set editor's chainStart to point
+            set editor's chainWallId to the bim refused id
+            begin bim wall chain at point in editor
+        set editor's numeric to the string form of ""
+        return nothing
+    if editor's tool = bim opening tool:
+        # A wall that lies wholly below its storey's floor (a footing)
+        # gives way to a building system standing over it there (a
+        # timber frame wall on its footing).
+        set underFooting to false
+        if editor's hoverWall != the bim refused id:
+            set hoveredFound to the bim wall index of editor's hoverWall in editor's documentValue's current
+            if hoveredFound's valid:
+                set hoveredWall to the item at hoveredFound's position in (editor's documentValue's current's walls's values)
+                if (hoveredWall's baseOffset + hoveredWall's height) <= 0.001:
+                    set underFooting to (the bim curtain at point in (@intrinsic("dereference", editor)) within (editor's pickTolerance * 2.0)) != the bim refused id
+        if (editor's hoverWall = the bim refused id) or underFooting:
+            # A building system hosts it too, by its opening rule.
+            set systemId to the bim curtain at point in (@intrinsic("dereference", editor)) within (editor's pickTolerance * 2.0)
+            # A layer of a stud wall (its sheathing, battens or lining)
+            # hands the opening to the wall it is laid on, whose
+            # openings pass through its layers (`the bim openings in
+            # system`): one in the layer alone would cut no stud.
+            if systemId != the bim refused id:
+                set layerHostReading to the bim setting (bim layer host setting) of systemId in editor's documentValue's current
+                if layerHostReading's found:
+                    if (the bim curtain index of layerHostReading's value in editor's documentValue's current)'s valid:
+                        set systemId to layerHostReading's value
+            if systemId != the bim refused id:
+                set hostSystem to the item at (the bim curtain index of systemId in editor's documentValue's current)'s position in (editor's documentValue's current's curtains's values)
+                set systemAlong to (the bim system station of point on hostSystem)'s x
+                begin bim transaction in (the address of (editor's documentValue))
+                set fresh to add bim opening typed editor's openingTypeId in systemId at systemAlong to (the address of (editor's documentValue's current))
+                if fresh = the bim refused id:
+                    roll back bim transaction in (the address of (editor's documentValue))
+                    set editor's message to the string form of "Refused: no opening type"
+                    return nothing
+                commit bim transaction in (the address of (editor's documentValue))
+                set editor's message to (the string form of "Opening in the building system: ") + (the bim name of opening rule (the bim opening rule of system systemId in editor's documentValue's current))
+                return nothing
+            set editor's message to the string form of "Openings are hosted: point at a wall or a building system"
+            return nothing
+        set found to the bim wall index of editor's hoverWall in editor's documentValue's current
+        set host to the item at found's position in (editor's documentValue's current's walls's values)
+        set along to the bim offset along host nearest point
+        # The swing and hand, or frame side, the pointer's side and
+        # Space chose (`ui/editor/bim_opening_placing.dl`).
+        set placingChosen to the bim opening placing of (@intrinsic("dereference", editor))
+        refresh bim editor editor
+        begin bim transaction in (the address of (editor's documentValue))
+        set fresh to add bim opening typed editor's openingTypeId in editor's hoverWall at along to (the address of (editor's documentValue's current))
+        if fresh = the bim refused id:
+            roll back bim transaction in (the address of (editor's documentValue))
+            set editor's message to the string form of "Refused: no opening type"
+            return nothing
+        apply bim opening placing placingChosen to fresh in (the address of (editor's documentValue's current))
+        # Named as what is placed: a door or a window.
+        set placedNoun to the string form of "window"
+        set placedType to the bim opening type index of editor's openingTypeId in editor's documentValue's current
+        if placedType's valid:
+            if (the item at placedType's position in (editor's documentValue's current's openingTypes's values))'s isDoor:
+                set placedNoun to the string form of "door"
+        ignore settle bim editor change in editor described ((the string form of "Opening ") + (the string form of fresh)) or refused as ((the string form of "the ") + (placedNoun + (the string form of " does not fit there")))
+        return nothing
+    if editor's tool = bim grid tool:
+        if editor's gridActive = false:
+            set editor's gridActive to true
+            set editor's gridStart to point
+            set editor's message to the string form of "Grid: click its end"
+            return nothing
+        set reach to the bim grid reach of editor's documentValue's current
+        set gridName to the next free bim grid name from editor's gridStart to point in editor's documentValue's current
+        begin bim transaction in (the address of (editor's documentValue))
+        set fresh to add bim grid named gridName from editor's gridStart to point reaching reach's x to reach's y to (the address of (editor's documentValue's current))
+        if fresh != the bim refused id:
+            ignore set bim grid fresh height from reach's x to reach's y sharing common true in (the address of (editor's documentValue's current))
+        if fresh = the bim refused id:
+            roll back bim transaction in (the address of (editor's documentValue))
+            set editor's message to the string form of "Refused: a grid needs a length"
+            return nothing
+        commit bim transaction in (the address of (editor's documentValue))
+        set editor's gridActive to false
+        select bim editor bim grid picked numbered fresh in editor
+        set editor's tool to bim select tool
+        set editor's message to (the string form of "Grid ") + gridName
+        return nothing
+    if editor's tool = bim section tool:
+        if editor's sectionActive = false:
+            set editor's sectionActive to true
+            set editor's sectionStart to point
+            set editor's message to the string form of "Section: click the second point"
+            return nothing
+        if (the cad distance from editor's sectionStart to point) <= the bim join tolerance:
+            return nothing
+        set editor's sectionActive to false
+        begin bim transaction in (the address of (editor's documentValue))
+        set made to add bim section view from editor's sectionStart to point to (the address of (editor's documentValue's current))
+        commit bim transaction in (the address of (editor's documentValue))
+        # The plan stays in front with the new section selected, as a
+        # grid drawn is; its tab waits behind (`sectionInBackground`),
+        # and a double click on it (or its row) opens it.
+        show bim editor section view made in editor
+        set editor's modify's sectionInBackground to true
+        set editor's tool to bim select tool
+        select bim editor section made in editor
+        set editor's message to the string form of "Section placed and selected: double-click it, or its row, to open it"
+        return nothing
+    # Select tool. On the selected slab, pressing on a corner drags it and
+    # pressing on an edge's middle pushes that side across itself.
+    # Pressing on a wall end point of the active storey drags that end of
+    # one wall (the selected one, else the wall under the pointer); the
+    # walls joined there stay, unless two or more of them are selected:
+    # their shared corner then moves as one. Pressing elsewhere selects what lies under
+    # the pointer; pressing on a wall drags the whole wall, with the ends
+    # of the walls joined to it.
+    # The value of a temporary dimension of the selection opens for
+    # typing (`ui/editor/bim_temporary_dimensions.dl`).
+    if press bim editor temporary dimension in editor:
+        return nothing
+    # The candidate Tab highlighted (`ui/editor/bim_tab_cycling.dl`).
+    if press bim editor tab highlight in editor:
+        return nothing
+    set editor's dragOrigin to point
+    set editor's slabCorner to -1
+    set editor's gridDragId to the bim refused id
+    set editor's sectionDragId to the bim refused id
+    set editor's bendWallId to the bim refused id
+    set editor's textHeldId to the bim refused id
+    # An axis arrow on a grip of the selection drags that point along X
+    # or Y only (`ui/editor/bim_grip_arrows.dl`), before the grips.
+    if press bim editor grip arrow in editor:
+        if editor's gridDragId != the bim refused id:
+            if (the bim extent slot of grid editor's gridDragId in plan editor's planViewId of editor's documentValue's current) >= 0:
+                set editor's handleDrag to bim plan grid drag
+        return nothing
+    # Shift or Ctrl with a click toggles what lies under the pointer, on
+    # a grip of the selection too (a wall's middle or end): no grip is
+    # dragged then.
+    if editor's extending and (editor's tool = bim select tool):
+        select bim editor element at editor's pointerLocation in editor
+        return nothing
+    # The selected elevation's mark under the pointer drags the mark.
+    if (editor's selectionKind = bim nothing picked) and (editor's extending = false):
+        set markUnder to the bim elevation mark at editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
+        if (markUnder != the bim refused id) and (markUnder = editor's propertiesViewId):
+            set editor's sectionDragId to markUnder
+            set editor's dragOrigin to editor's pointerLocation
+            begin bim transaction in (the address of (editor's documentValue))
+            set editor's dragging to true
+            set editor's dragMoved to false
+            return nothing
+    # An end of the selected section's line under the pointer drags
+    # that end along the line: the section grows or shrinks.
+    set chosenSection to the bim selected section of (@intrinsic("dereference", editor))
+    if chosenSection != the bim refused id:
+        set sectionFound to the bim view index of chosenSection in editor's documentValue's current
+        set chosenView to the item at sectionFound's position in (editor's documentValue's current's views's values)
+        set nearLineStart to (the cad distance from editor's pointerLocation to chosenView's lineStart) <= editor's pickTolerance
+        set nearLineFinish to (the cad distance from editor's pointerLocation to chosenView's lineFinish) <= editor's pickTolerance
+        if nearLineStart or nearLineFinish:
+            set editor's sectionDragId to chosenSection
+            set editor's sectionDragAtFinish to nearLineFinish and (nearLineStart = false)
+            set editor's dragOrigin to chosenView's lineStart
+            if editor's sectionDragAtFinish:
+                set editor's dragOrigin to chosenView's lineFinish
+            begin bim transaction in (the address of (editor's documentValue))
+            set editor's dragging to true
+            set editor's dragMoved to false
+            return nothing
+    # The handle of the selected grid under the pointer drags that end
+    # (#61): it stands on the line's end with the head extension past it
+    # (`the bim grid end handle of`), beyond the bubble only when the
+    # extension is too short for it, so a press on the bubble selects.
+    if (bim category bim grid category is visible in editor's planRules) and (editor's selectionKind = bim grid picked):
+        set handleReach to the bim grid handle reach drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current)
+        loop cursor from 0 to the length of (editor's documentValue's current's grids's values):
+            set gridValue to (the bim plan grid the item at cursor in (editor's documentValue's current's grids's values) in view editor's planViewId of editor's documentValue's current)
+            set headedValue to the bim headed grid gridValue drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current) in editor's documentValue's current
+            set startHandle to the bim grid end handle of gridValue headed headedValue at end false drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current)
+            set finishHandle to the bim grid end handle of gridValue headed headedValue at end true drawn at 1 to (the bim scale of view editor's planViewId in editor's documentValue's current)
+            set nearStart to (the cad distance from editor's pointerLocation to startHandle) <= editor's pickTolerance
+            set nearFinish to (the cad distance from editor's pointerLocation to finishHandle) <= editor's pickTolerance
+            if ((nearStart or nearFinish) and (gridValue's id = editor's selectionId)) and (editor's gridDragId = the bim refused id):
+                set editor's gridDragId to gridValue's id
+                set editor's gridDragAtFinish to nearFinish
+                set draggedEnd to gridValue's start
+                if nearFinish:
+                    set draggedEnd to gridValue's finish
+                set editor's gridDragOffset to a cad vector2 with x (editor's pointerLocation's x - draggedEnd's x) and y (editor's pointerLocation's y - draggedEnd's y)
+                set editor's dragOrigin to draggedEnd
+            else if (gridValue's id = editor's selectionId) and ((bim editor hides (gridValue's id) in plan of (@intrinsic("dereference", editor))) = false):
+                set midX to (gridValue's start's x + gridValue's finish's x) * 0.5
+                set midY to (gridValue's start's y + gridValue's finish's y) * 0.5
+                set centre to a cad vector2 with x midX and y midY
+                if (the cad distance from editor's pointerLocation to centre) <= editor's pickTolerance:
+                    set middleGrip to @intrinsic("construct", a bim grip record, (a cad vector3 with x midX, y midY and z 0.0), the bim refused id, false, (bim shape grip base) - 4)
+                    start bim editor drag of middleGrip in editor
+                    return nothing
+        if editor's gridDragId != the bim refused id:
+            if (the bim extent slot of grid editor's gridDragId in plan editor's planViewId of editor's documentValue's current) >= 0:
+                set editor's handleDrag to bim plan grid drag
+            begin bim transaction in (the address of (editor's documentValue))
+            set editor's dragging to true
+            set editor's dragMoved to false
+            select bim editor bim grid picked numbered editor's gridDragId in editor
+            return nothing
+    # A handle of the selected dimension: its line's middle drags the
+    # line, an end drags that end onto another feature.
+    set editor's handleDrag to the bim dimension handle near editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
+    if editor's handleDrag >= 0:
+        begin bim transaction in (the address of (editor's documentValue))
+        set editor's dragging to true
+        set editor's dragMoved to false
+        return nothing
+    # A shape handle of the selected building system or linear element.
+    set editor's handleDrag to -1
+    if (editor's selectionKind = bim curtain picked) or (editor's selectionKind = bim linear picked):
+        set shapePoints to the bim handles of editor's selectionKind numbered editor's selectionId in editor's documentValue's current
+        loop cursor from 0 to the length of (shapePoints's values):
+            set shapePoint to the item at cursor in (shapePoints's values)
+            if (editor's handleDrag < 0) and ((the cad distance from editor's pointerLocation to (a cad vector2 with x shapePoint's x and y shapePoint's y)) <= editor's pickTolerance):
+                set editor's handleDrag to cursor
+        # A column's handles stand one above the other: in plan it drags
+        # whole instead.
+        if (editor's handleDrag >= 0) and (editor's selectionKind = bim linear picked):
+            set upright to the bim linear index of editor's selectionId in editor's documentValue's current
+            if upright's valid:
+                set uprightValue to the item at upright's position in (editor's documentValue's current's linears's values)
+                if (the cad distance from (a cad vector2 with x uprightValue's start's x and y uprightValue's start's y) to (a cad vector2 with x uprightValue's finish's x and y uprightValue's finish's y)) < 0.001:
+                    set editor's handleDrag to -1
+        # A building system's transoms and top stand over its line and
+        # set heights: in the plan a press there takes the system's own
+        # shape handle instead.
+        if (editor's selectionKind = bim curtain picked) and (bim editor drags a handle upright (@intrinsic("dereference", editor))):
+            set editor's handleDrag to -1
         if editor's handleDrag >= 0:
             begin bim transaction in (the address of (editor's documentValue))
             set editor's dragging to true
             set editor's dragMoved to false
             return nothing
-        # A shape handle of the selected building system or linear element.
-        set editor's handleDrag to -1
-        if (editor's selectionKind = bim curtain picked) or (editor's selectionKind = bim linear picked):
-            set shapePoints to the bim handles of editor's selectionKind numbered editor's selectionId in editor's documentValue's current
-            loop cursor from 0 to the length of (shapePoints's values):
-                set shapePoint to the item at cursor in (shapePoints's values)
-                if (editor's handleDrag < 0) and ((the cad distance from editor's pointerLocation to (a cad vector2 with x shapePoint's x and y shapePoint's y)) <= editor's pickTolerance):
-                    set editor's handleDrag to cursor
-            # A column's handles stand one above the other: in plan it drags
-            # whole instead.
-            if (editor's handleDrag >= 0) and (editor's selectionKind = bim linear picked):
-                set upright to the bim linear index of editor's selectionId in editor's documentValue's current
-                if upright's valid:
-                    set uprightValue to the item at upright's position in (editor's documentValue's current's linears's values)
-                    if (the cad distance from (a cad vector2 with x uprightValue's start's x and y uprightValue's start's y) to (a cad vector2 with x uprightValue's finish's x and y uprightValue's finish's y)) < 0.001:
-                        set editor's handleDrag to -1
-            # A building system's transoms and top stand over its line and
-            # set heights: in the plan a press there takes the system's own
-            # shape handle instead.
-            if (editor's selectionKind = bim curtain picked) and (bim editor drags a handle upright (@intrinsic("dereference", editor))):
-                set editor's handleDrag to -1
-            if editor's handleDrag >= 0:
+        # A building system's shape handle: the one on its line moves
+        # it across itself, those on a lying system's face move a
+        # corner or push an edge.
+        if editor's selectionKind = bim curtain picked:
+            set systemCode to the bim system plan handle near editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
+            if systemCode != -1:
                 begin bim transaction in (the address of (editor's documentValue))
-                set editor's dragging to true
-                set editor's dragMoved to false
-                return nothing
-            # A building system's shape handle: the one on its line moves
-            # it across itself, those on a lying system's face move a
-            # corner or push an edge.
-            if editor's selectionKind = bim curtain picked:
-                set systemCode to the bim system plan handle near editor's pointerLocation in (@intrinsic("dereference", editor)) within editor's pickTolerance
-                if systemCode != -1:
-                    begin bim transaction in (the address of (editor's documentValue))
-                    set editor's slabCorner to systemCode
-                    set editor's moveBase to editor's pointerLocation
-                    set editor's dragging to true
-                    set editor's dragMoved to false
-                    return nothing
-        set chosen to the bim selected slab of (@intrinsic("dereference", editor))
-        if chosen's valid:
-            set cornerIndex to the bim slab corner near editor's pointerLocation in chosen's slab within editor's pickTolerance
-            if cornerIndex >= 0:
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's slabCorner to cornerIndex
-                set editor's dragging to true
-                set editor's dragMoved to false
-                return nothing
-            # An edge's middle drags that side across itself, its corners
-            # sliding along the neighbouring edges' directions.
-            set edgeIndex to the bim slab edge middle near editor's pointerLocation in chosen's slab within editor's pickTolerance
-            if edgeIndex >= 0:
-                begin bim transaction in (the address of (editor's documentValue))
-                set editor's slabCorner to bim slab edge drag base - edgeIndex
+                set editor's slabCorner to systemCode
                 set editor's moveBase to editor's pointerLocation
                 set editor's dragging to true
                 set editor's dragMoved to false
                 return nothing
-        # A press on a join's icon itself selects the join (below), also
-        # where a handle of the selected wall or a wall end stands close by.
-        set onJoinIcon to bim join icon covers editor's pointerLocation in (@intrinsic("dereference", editor))
-        # The middle of the selected wall bends it.
-        if (editor's selectionKind = bim wall picked) and (onJoinIcon = false):
-            set selectedFound to the bim wall index of editor's selectionId in editor's documentValue's current
-            if selectedFound's valid:
-                set selectedWall to the item at selectedFound's position in (editor's documentValue's current's walls's values)
-                if (the cad distance from editor's pointerLocation to (the bim middle of wall selectedWall)) <= editor's pickTolerance:
-                    begin bim transaction in (the address of (editor's documentValue))
-                    set editor's bendWallId to selectedWall's id
-                    set editor's dragging to true
-                    set editor's dragMoved to false
-                    return nothing
-        # An end handle of the selected wall drags that end along the
-        # wall's own axis: the wall grows or shrinks without turning. The
-        # walls joined there stay where they are (as in Revit): the join
-        # lets go, and is made again where the end lands on a wall.
-        set editor's axisDragWallId to the bim refused id
-        if (editor's selectionKind = bim wall picked) and (onJoinIcon = false):
-            set axisFound to the bim wall index of editor's selectionId in editor's documentValue's current
-            if axisFound's valid:
-                set axisWall to the item at axisFound's position in (editor's documentValue's current's walls's values)
-                set nearWallStart to (the cad distance from editor's pointerLocation to axisWall's start) <= editor's pickTolerance
-                set nearWallFinish to (the cad distance from editor's pointerLocation to axisWall's finish) <= editor's pickTolerance
-                # Not where another selected wall ends too: that corner is
-                # dragged as one, freely (below).
-                set cornerSpot to axisWall's start
-                if nearWallFinish and (nearWallStart = false):
-                    set cornerSpot to axisWall's finish
-                set cornerLevel to axisWall's levelId
-                set cornerEnds to the bim chosen wall ends at cornerSpot on level cornerLevel in (@intrinsic("dereference", editor))
-                set sharedCorner to (the length of (cornerEnds's values)) >= 2
-                if ((nearWallStart or nearWallFinish) and (axisWall's bulge = 0.0)) and (sharedCorner = false):
-                    set editor's axisDragWallId to axisWall's id
-                    set editor's axisDragAtFinish to nearWallFinish and (nearWallStart = false)
-                    set axisEnd to axisWall's start
-                    if editor's axisDragAtFinish:
-                        set axisEnd to axisWall's finish
-                    begin bim transaction in (the address of (editor's documentValue))
-                    set editor's dragOrigin to axisEnd
-                    set editor's dragEnds to the bim wall end of axisWall's id at axisEnd in (@intrinsic("dereference", editor))
-                    set editor's dragging to true
-                    set editor's dragMoved to false
-                    return nothing
-        set draggedEnds to a cad topology list of a bim wall end record
-        if ((editor's snap's label = "End point") and (onJoinIcon = false)) and (editor's extending = false):
-            set draggedEnds to the bim wall end pressed at point under editor's pointerLocation on level editor's levelId in (@intrinsic("dereference", editor))
-            # The wall whose end is held shows as selected.
-            if (the length of (draggedEnds's values)) = 1:
-                set heldEnd to the item at 0 in (draggedEnds's values)
-                if (editor's selectionKind != bim wall picked) or (editor's selectionId != heldEnd's wallId):
-                    select bim editor bim wall picked numbered heldEnd's wallId in editor
-        if (the length of (draggedEnds's values)) = 0:
-            set chosenBefore to the bim refused id
-            if editor's selectionKind = bim sketch picked:
-                set chosenBefore to editor's selectionId
-            # An element selected already under the pointer wins over
-            # whatever else lies there (a grid line a selected wall stands
-            # on): the press drags it (`the bim selected element under`). Of
-            # a selection of several, that member alone, as a fresh pick
-            # takes it. A join's icon keeps its press, and a selected group
-            # gives a second click to its member (`bim_groups.dl`).
-            set heldUnder to the bim refused id
-            if ((editor's extending = false) and (onJoinIcon = false)) and (editor's selectionKind != bim group picked):
-                set heldUnder to the bim selected element under editor's pointerLocation in (@intrinsic("dereference", editor))
-            if heldUnder = the bim refused id:
-                select bim editor element at editor's pointerLocation in editor
-            else if (the length of (editor's chosenSketches's values)) > 1:
-                select bim editor (the bim selection kind of heldUnder in editor's documentValue's current) numbered heldUnder in editor
-            # A click with Shift or Ctrl toggles; it drags nothing.
-            if editor's extending:
+    set chosen to the bim selected slab of (@intrinsic("dereference", editor))
+    if chosen's valid:
+        set cornerIndex to the bim slab corner near editor's pointerLocation in chosen's slab within editor's pickTolerance
+        if cornerIndex >= 0:
+            begin bim transaction in (the address of (editor's documentValue))
+            set editor's slabCorner to cornerIndex
+            set editor's dragging to true
+            set editor's dragMoved to false
+            return nothing
+        # An edge's middle drags that side across itself, its corners
+        # sliding along the neighbouring edges' directions.
+        set edgeIndex to the bim slab edge middle near editor's pointerLocation in chosen's slab within editor's pickTolerance
+        if edgeIndex >= 0:
+            begin bim transaction in (the address of (editor's documentValue))
+            set editor's slabCorner to bim slab edge drag base - edgeIndex
+            set editor's moveBase to editor's pointerLocation
+            set editor's dragging to true
+            set editor's dragMoved to false
+            return nothing
+    # A press on a join's icon itself selects the join (below), also
+    # where a handle of the selected wall or a wall end stands close by.
+    set onJoinIcon to bim join icon covers editor's pointerLocation in (@intrinsic("dereference", editor))
+    # The middle of the selected wall bends it.
+    if (editor's selectionKind = bim wall picked) and (onJoinIcon = false):
+        set selectedFound to the bim wall index of editor's selectionId in editor's documentValue's current
+        if selectedFound's valid:
+            set selectedWall to the item at selectedFound's position in (editor's documentValue's current's walls's values)
+            if (the cad distance from editor's pointerLocation to (the bim middle of wall selectedWall)) <= editor's pickTolerance:
+                begin bim transaction in (the address of (editor's documentValue))
+                set editor's bendWallId to selectedWall's id
+                set editor's dragging to true
+                set editor's dragMoved to false
                 return nothing
-            # A press on the text note that was selected already: let go
-            # where it stands it opens for typing (`release bim editor
-            # pointer`), so a second click, or a double click, edits it.
-            if ((editor's selectionKind = bim sketch picked) and (editor's selectionId = chosenBefore)) and (chosenBefore != the bim refused id):
-                set editor's textHeldId to chosenBefore
-            if editor's selectionKind != bim wall picked:
-                # Any other element drags whole, moving live as the pointer
-                # goes (as the Move tool does), once it has travelled half
-                # the pick tolerance. A grid line drags across itself alone,
-                # as in Revit and Open 2D Studio: the walls on it stay.
-                set wholeKind to editor's selectionKind
-                set wholeDragged to (wholeKind = bim tag picked) or ((wholeKind = bim opening picked) or (wholeKind = bim grid picked))
-                set bodyDragged to ((wholeKind = bim slab picked) or (wholeKind = bim linear picked)) or ((wholeKind = bim instance picked) or (wholeKind = bim mesh picked))
-                if (bodyDragged or (wholeKind = bim sketch picked)) or wholeDragged:
-                    begin bim transaction in (the address of (editor's documentValue))
-                    set editor's handleDrag to bim whole drag
-                    set editor's moveBase to point
-                    set editor's dragging to true
-                    set editor's dragMoved to false
+    # An end handle of the selected wall drags that end along the
+    # wall's own axis: the wall grows or shrinks without turning. The
+    # walls joined there stay where they are (as in Revit): the join
+    # lets go, and is made again where the end lands on a wall.
+    set editor's axisDragWallId to the bim refused id
+    if (editor's selectionKind = bim wall picked) and (onJoinIcon = false):
+        set axisFound to the bim wall index of editor's selectionId in editor's documentValue's current
+        if axisFound's valid:
+            set axisWall to the item at axisFound's position in (editor's documentValue's current's walls's values)
+            set nearWallStart to (the cad distance from editor's pointerLocation to axisWall's start) <= editor's pickTolerance
+            set nearWallFinish to (the cad distance from editor's pointerLocation to axisWall's finish) <= editor's pickTolerance
+            # Not where another selected wall ends too: that corner is
+            # dragged as one, freely (below).
+            set cornerSpot to axisWall's start
+            if nearWallFinish and (nearWallStart = false):
+                set cornerSpot to axisWall's finish
+            set cornerLevel to axisWall's levelId
+            set cornerEnds to the bim chosen wall ends at cornerSpot on level cornerLevel in (@intrinsic("dereference", editor))
+            set sharedCorner to (the length of (cornerEnds's values)) >= 2
+            if ((nearWallStart or nearWallFinish) and (axisWall's bulge = 0.0)) and (sharedCorner = false):
+                set editor's axisDragWallId to axisWall's id
+                set editor's axisDragAtFinish to nearWallFinish and (nearWallStart = false)
+                set axisEnd to axisWall's start
+                if editor's axisDragAtFinish:
+                    set axisEnd to axisWall's finish
+                begin bim transaction in (the address of (editor's documentValue))
+                set editor's dragOrigin to axisEnd
+                set editor's dragEnds to the bim wall end of axisWall's id at axisEnd in (@intrinsic("dereference", editor))
+                set editor's dragging to true
+                set editor's dragMoved to false
                 return nothing
-            set draggedEnds to the bim wall ends moving with editor's selectionId in (@intrinsic("dereference", editor))
-        begin bim transaction in (the address of (editor's documentValue))
-        set editor's dragEnds to draggedEnds
-        set editor's dragging to true
-        set editor's dragMoved to false
+    set draggedEnds to a cad topology list of a bim wall end record
+    if ((editor's snap's label = "End point") and (onJoinIcon = false)) and (editor's extending = false):
+        set draggedEnds to the bim wall end pressed at point under editor's pointerLocation on level editor's levelId in (@intrinsic("dereference", editor))
+        # The wall whose end is held shows as selected.
+        if (the length of (draggedEnds's values)) = 1:
+            set heldEnd to the item at 0 in (draggedEnds's values)
+            if (editor's selectionKind != bim wall picked) or (editor's selectionId != heldEnd's wallId):
+                select bim editor bim wall picked numbered heldEnd's wallId in editor
+    if (the length of (draggedEnds's values)) = 0:
+        set chosenBefore to the bim refused id
+        if editor's selectionKind = bim sketch picked:
+            set chosenBefore to editor's selectionId
+        # An element selected already under the pointer wins over
+        # whatever else lies there (a grid line a selected wall stands
+        # on): the press drags it (`the bim selected element under`). Of
+        # a selection of several, that member alone, as a fresh pick
+        # takes it. A join's icon keeps its press, and a selected group
+        # gives a second click to its member (`bim_groups.dl`).
+        set heldUnder to the bim refused id
+        if ((editor's extending = false) and (onJoinIcon = false)) and (editor's selectionKind != bim group picked):
+            set heldUnder to the bim selected element under editor's pointerLocation in (@intrinsic("dereference", editor))
+        if heldUnder = the bim refused id:
+            select bim editor element at editor's pointerLocation in editor
+        else if (the length of (editor's chosenSketches's values)) > 1:
+            select bim editor (the bim selection kind of heldUnder in editor's documentValue's current) numbered heldUnder in editor
+        # A click with Shift or Ctrl toggles; it drags nothing.
+        if editor's extending:
+            return nothing
+        # A press on the text note that was selected already: let go
+        # where it stands it opens for typing (`release bim editor
+        # pointer`), so a second click, or a double click, edits it.
+        if ((editor's selectionKind = bim sketch picked) and (editor's selectionId = chosenBefore)) and (chosenBefore != the bim refused id):
+            set editor's textHeldId to chosenBefore
+        if editor's selectionKind != bim wall picked:
+            # Any other element drags whole, moving live as the pointer
+            # goes (as the Move tool does), once it has travelled half
+            # the pick tolerance. A grid line drags across itself alone,
+            # as in Revit and Open 2D Studio: the walls on it stay.
+            set wholeKind to editor's selectionKind
+            set wholeDragged to (wholeKind = bim tag picked) or ((wholeKind = bim opening picked) or (wholeKind = bim grid picked))
+            set bodyDragged to ((wholeKind = bim slab picked) or (wholeKind = bim linear picked)) or ((wholeKind = bim instance picked) or (wholeKind = bim mesh picked))
+            if (bodyDragged or (wholeKind = bim sketch picked)) or wholeDragged:
+                begin bim transaction in (the address of (editor's documentValue))
+                set editor's handleDrag to bim whole drag
+                set editor's moveBase to point
+                set editor's dragging to true
+                set editor's dragMoved to false
+            return nothing
+        set draggedEnds to the bim wall ends moving with editor's selectionId in (@intrinsic("dereference", editor))
+    begin bim transaction in (the address of (editor's documentValue))
+    set editor's dragEnds to draggedEnds
+    set editor's dragging to true
+    set editor's dragMoved to false
 
 function release bim editor pointer in {a pointer to a bim editor record:editor}:
     execute:

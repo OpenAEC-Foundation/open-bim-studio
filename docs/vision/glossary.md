@@ -108,14 +108,15 @@ requests.
 frame schedules. Which convention or standard each refers to is still to be confirmed (issue #68);
 until then the terms are named, not defined.
 
-**VO, DO and TO** — the Dutch design phases a drawing is made for: *voorlopig ontwerp*
-(preliminary design), *definitief ontwerp* (final design) and *technisch ontwerp* (technical
-design). The drawing type library has a VO, DO and TO type beneath Structural plan and Floor
-plan (issue #123): VO with the main grids dimensioned and no tags, DO with types tagged,
-dimensions and level marks, TO adding what the technical design needs. Not to be confused with
-the phase filter (existing, new construction, demolition), which is about the works, not the
-design. Issue #125 proposes UO (*uitvoeringsontwerp*, execution design) as the third phase of
-building system representations; whether the two phase lists become one is open.
+**VO, DO and UO** — the design phases used for new drawings under Structural plan and
+Floor plan (issues #123 and #125). *Voorlopig ontwerp* (VO, preliminary design) shows the
+main grid dimensions without beam or opening tags. *Definitief ontwerp* (DO, final design)
+adds tags, dimensions and level marks. *Uitvoeringsontwerp* (UO, execution design) also shows
+openings in halftone on structural plans and hides furniture on floor plans. These drawing
+settings are independent of the construction phase filter for existing, new or demolished work.
+
+Older libraries may use **TO**, *technisch ontwerp* (technical design). Existing TO types,
+their rules and the views that use them keep their names and IDs when the project is reopened.
 
 **NEN 2580: BVO, GO, NVO and VVO** — the Dutch standard for measuring floor areas.
 *Bruto vloeroppervlakte* (BVO, gross floor area) runs along the outer faces of the enclosing

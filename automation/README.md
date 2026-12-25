@@ -11,6 +11,382 @@ HTTP client -- 127.0.0.1 --> open_bim_studio_http.py -----------^
                               Windows capture/input --> bound app window
 ```
 
+## Start with the command line
+
+Run these examples from the repository root with Python 3.10 or later.
+On Linux and macOS, use `python3` in place of `python`.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+python $cli commands
+python $cli commands --search wall
+python $cli commands --json
+```
+
+The first command lists one identifier per line. Use `--json` for descriptions,
+parameters, keywords and the launcher's `needsApp` flag. The older
+`needs_app` flag is also returned. The catalogue lists `sheet.placeView`.
+Scripts can still call `sheet.place_view` through the CLI, MCP or HTTP.
+
+With a Studio executable that supports `--model-stdio`, create a project
+and inspect it without opening a window. Set `OPEN_BIM_STUDIO_BINARY`
+to the executable first. Preview 2026.51.0 predates this option.
+
+```powershell
+python $cli run --cmd document.inspect --out 'First model.ifcx'
+python $cli run --in 'First model.ifcx' --cmd document.inspect --out 'Second model.ifcx'
+```
+
+Repeat `--cmd NAME` or `--cmd 'NAME={"key":"value"}'` to work on one model.
+The CLI checks every command before running the first one and prints a
+JSON line for each result, including file actions. Invalid input returns
+exit code 2. A runtime refusal returns 1 and stops the sequence. Without
+these options, `run` still takes a JSON batch on stdin.
+
+`--in` opens an existing project. `--out` creates a new copy. Existing
+destinations are protected. These flags select the corresponding folders
+for this run only. Use `--read-root` and `--write-root` to choose existing
+folders for a private `run`, `serve` or `mcp` session. Configured restrictions
+still apply to every command. With a saved policy, the selected folders
+must fall within its grants. Neither the app nor launcher policy is changed.
+
+## Connect an assistant
+
+Preview a connection without changing settings. Replace `cursor` with
+`claude`, `codex`, `gemini` or `claude-desktop` as appropriate.
+
+```powershell
+python $cli connect cursor --dry-run
+```
+
+Run the same command without `--dry-run` to register the server for your
+user account. Cursor and Claude Desktop use their user settings files.
+Claude Code, Codex and Gemini CLI use their installed registration commands.
+When the launcher manages Studio, it handles registration. If registration
+fails, check the existing connection before retrying.
+
+`connect` without a name detects a single supported assistant from its
+environment. Otherwise it prints the available names and a manual
+`mcpServers` entry. With automation disabled, registration is refused.
+Start a new assistant session and look for `bim_command_search` and
+`bim_command_run`. The client needs access to Studio and the registered
+CLI path. Use `mcp --headless` for a private session without an API folder.
+
+## Versioned commands for a running editor
+
+Open an example model and enable the native API as described below. Keep its
+folder private. In another terminal, pass that same folder to the CLI.
+This first set of commands uses the Python 3 standard library.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+$env:OPEN_BIM_STUDIO_API_FOLDER = 'C:\path\api'
+python $cli commands --search wall
+'{"commands":[{"command":"document.inspect"}]}' | python $cli run --app
+'{"commands":[{"command":"document.elements"}]}' | python $cli send
+python $cli serve --app
+```
+
+On Linux and macOS use `python3 automation/mcp/bim-cli`. Pass
+`--api-folder /path/to/api` after the subcommand or set
+`OPEN_BIM_STUDIO_API_FOLDER`. Listing commands works offline.
+A private session starts with an empty model in memory. It needs a Studio
+executable with `--model-stdio` support from the new source. Preview
+2026.51.0 predates this option. Set `OPEN_BIM_STUDIO_BINARY` to its path
+or put `open-bim-studio` on PATH. The following example creates a five-metre
+wall, reads the total length, then discards the model when the command ends.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+$env:OPEN_BIM_STUDIO_BINARY = 'C:\path\bin\open-bim-studio.exe'
+$wall = @{ command = 'wall.create'; params = @{ x1 = 0; y1 = 0; x2 = 5; y2 = 0 } }
+$query = @{ command = 'schedule.query'; params = @{ sql = 'SELECT SUM(length) AS metres FROM walls' } }
+@{ commands = @($wall, $query) } | ConvertTo-Json -Depth 4 -Compress | python $cli run
+```
+
+`run` uses one private session per batch. `serve` and `mcp` each keep a
+single model across calls for the lifetime of that server. A new process
+starts fresh. The adapters share the same command table and editor code.
+No window or display server is opened. Use `--app` and the API folder to
+target a running editor. For compatibility `mcp` also attaches when an API
+folder is configured. Clear `OPEN_BIM_STUDIO_API_FOLDER` for private MCP.
+
+A command marked `needs_app` requires a window. A private session rejects
+the entire batch before executing any action if a screen command is present.
+A broken pipe or timeout closes the session. Restart the adapter to create
+a new one. To keep the model, include `file.save` in the same private
+session. It creates a new IFCX copy and refuses to replace an existing file.
+Use `app.folders` to check the configured `writeFolder`. For example, if
+the permitted folder is `C:\Projects`, run this after defining `$wall` above.
+
+```powershell
+$save = @{ command = 'file.save'; params = @{ path = 'C:\Projects\wall-copy.ifcx' } }
+@{ commands = @($wall, $save) } | ConvertTo-Json -Depth 4 -Compress | python $cli run
+```
+
+The destination must be an absolute path under the configured write
+folder. Its parent must exist and support hard links. Windows accepts
+Unicode destination paths when the temporary directory has an ASCII path.
+For a new export, non-ASCII characters in the file identifier are
+percent-encoded. The destination keeps the name you typed. Copying an
+unchanged project preserves the original bytes and file identifier.
+
+Use `file.new` to create a blank project and get its initial state.
+`file.new` and `file.open` can replace an unedited private model. A failed
+replacement keeps the previous model available. After an edit, even after
+undo or saving a copy, start a separate private session for another project.
+This protects the current model and its undo and redo history. Save any work
+you want to keep before ending a session.
+
+Use `file.open` with an absolute path to an uncompressed `.ifcx` inside
+the configured `readFolder`. The editor checks a temporary
+copy so the source directory stays untouched. A failed open allows a retry.
+For example, replace these paths with paths inside your granted folders.
+
+```json
+{"commands":[
+  {"command":"file.open","params":{"path":"C:/Models/source.ifcx"}},
+  {"command":"document.inspect"},
+  {"command":"file.save","params":{"path":"C:/Copies/review.ifcx"}}
+]}
+```
+
+Windows allows Unicode source names and requires an ASCII temporary
+directory path for the native reader. Use the desktop for binary IFCX or
+to update an existing destination.
+
+Use `ifc.export` in a private session for an IFC exchange document. It
+returns the current model as STEP text in `step` and the IFC identifier
+in `schema`. The default is `IFC4`. For IFC 4.3, use `IFC4.3` or its
+canonical identifier `IFC4X3_ADD2`. The command accepts no input or output
+path and writes no file on the service. Decide where to keep the returned
+text in your own client. Use `file.save` for an editable IFCX copy.
+
+```json
+{"commands":[
+  {"command":"file.new"},
+  {"command":"wall.create","params":{"x1":0,"y1":0,"x2":5,"y2":0}},
+  {"command":"ifc.export","params":{"schema":"IFC4.3"}}
+]}
+```
+
+To edit one element without a window, read `document.elements`, pass its
+ID to `selection.set` and look up the editable codes in `selection.inspect`.
+Check `tool.options` and the unit shown for the property before entering a
+length. For a wall height of 2.8 metres, use `2.8` in a metre project or
+`2800` in a millimetre project. Do not rely on a unit suffix to convert a value.
+`document.undo` reverses the edit. `ribbon.buttons` lists the available
+buttons without opening a window. Pressing a button still needs the desktop.
+
+Run `bim-cli commands --json` for the offline launcher catalogue, including
+English keywords. `bim-cli commands --search "grid spacing"` ranks matching
+commands using names, keywords and descriptions. An exact ID selects one
+command. Calling `bim_command_search` without arguments returns names only.
+Supply `search` for descriptions and parameters. Use `max` to set a positive
+limit (default 20). A truncated response includes `total`. If nothing
+matches, the response lists the available groups.
+
+Use `bim-cli mcp` to advertise `bim_command_search` and `bim_command_run`
+over stdio. The existing MCP adapter still provides its original tools.
+The new command list deliberately excludes program launch, raw keyboard
+input, unrestricted file paths and free-form sentences.
+
+Generate a Markdown reference from the same command list without opening
+Studio. Replace the sample identifiers and names before trying a command.
+
+```powershell
+python $cli commands --markdown
+python $cli commands --search grid.repeat --markdown
+```
+
+Both stdio adapters support `resources/list` and `resources/read`. Listing
+resources works offline. Reading one requests the current editor state.
+
+| Resource URI | Command | Result |
+|---|---|---|
+| `bim://document/elements` | `document.elements` | Model elements and their IDs as JSON |
+| `bim://document/preview` | `document.preview` | SVG plan of the current storey in a private session |
+| `bim://selection/properties` | `selection.inspect` | Properties of the current selection as JSON |
+| `bim://app/screenshot` | `app.screenshot` | PNG of the Studio window |
+
+Use `document.preview` with no parameters in a private session to get a
+vector plan of the current storey. Studio records the plan, slab edges and
+symbols using its native drawing code. The result contains `storeyId`,
+`mimeType` (`image/svg+xml`) and base64 `data`. The MCP resource returns
+the same SVG as a `blob`. An empty plan gives a blank SVG. The preview
+does not write a file or capture a desktop. It is limited to vector plans.
+It excludes window controls and 3D views and refuses embedded images.
+
+The screenshot command takes no parameters and returns `mimeType` and
+base64 `data`. An MCP resource read returns the same image as a `blob`.
+Use it with a connected editor on Windows or X11. On Windows, capture
+can bring Studio to the foreground. Anyone with access to the adapter can
+read the visible model. Keep the connection private. The command accepts
+neither output paths nor whole-screen capture.
+
+The command server binds to 127.0.0.1 on an available port unless
+`--port` selects one. Read its first stdout line as JSON. It contains the
+server URL (without the `/v1` suffix) and a temporary key. Keep keys out of
+logs. To use your own key, set `API_KEY_SHA256` to its 64-digit hexadecimal
+SHA-256 digest. The older `OPENAEC_API_KEY` setting is also accepted. Use only
+one of the two. Neither setting prints the key. Send the original key in
+`Authorization: Bearer <key>`.
+
+- `GET /v1/health` and `GET /v1/openapi.json` are public on loopback.
+- `GET /v1/tools` lists commands and their input schemas.
+- `POST /v1/tools/document.inspect` with `{}` returns the active model state.
+  Substitute another command ID and its parameters for other operations.
+- `POST /mcp` accepts one JSON-RPC message per request. It uses the two
+  command tools of `bim-cli mcp` and responds with JSON. Notifications return
+  202 without a body. This endpoint provides no event stream.
+
+Use `Content-Type: application/json`. The request body limit is 1 MiB.
+One editor operation can run and another can wait. A third receives 503.
+All authorised clients of the same server share its current document.
+Keep the service local. SuperCloud deployment is pending.
+
+The following batch routes are also available. Earlier clients that append
+`/commands` or `/run` to the announced URL can continue to do so.
+
+- `GET /v1/commands?search=wall` lists matching commands and parameter schemas.
+- `POST /v1/run` accepts the same JSON as `run` with `Content-Type: application/json`.
+- Invalid batch parameters return 400 before any command runs. Missing or
+  invalid credentials return 401. On a runtime refusal, 422 includes the
+  error and completed results. Earlier changes remain undoable in the editor.
+
+The command server does not serve the older HTTP routes. The separate legacy
+HTTP adapter described below retains its previous behaviour.
+
+## Read a schedule from the active model
+
+Ask `schedule.schema` for the available tables and their current column
+names. The command works even on an empty model. It returns a `tables`
+object keyed by table name, with columns in their native order. No model
+values are included. Omit `table` for all tables or supply one lowercase
+name for faster hints. For a private session, run the following in PowerShell.
+
+```powershell
+$cli = 'automation/mcp/bim-cli'
+'{"commands":[{"command":"schedule.schema"}]}' | python $cli run
+'{"commands":[{"command":"schedule.schema","params":{"table":"walls"}}]}' | python $cli run
+```
+
+Use `run --app` for a connected editor. MCP accepts the same batches
+through `bim_command_run`. For HTTP, send `{}` or `{"table":"walls"}`
+to `POST /v1/tools/schedule.schema` with the configured bearer token.
+
+Use `schedule.query` in the CLI, MCP or versioned API. Enter one line of
+SQL, up to 1024 UTF-8 bytes. Studio reads one table from the current
+model and returns the number of data rows in `rows` and UTF-8 CSV text
+including the header in `csv`. The command does not write a file or add an
+undo step.
+
+| Table | Columns |
+|---|---|
+| `walls` | `id`, `type`, `level`, `length`, `height`, `type_id`, `level_id`, `ifc_class`, `thickness` |
+| `slabs` | `id`, `type_id`, `level_id`, `thickness`, `area`, `net_area`, `ifc_class`, `type`, `level` |
+| `columns`, `beams` | `id`, `type_id`, `level_id`, `length`, `ifc_class`, `type`, `level`, `width`, `depth`, `material` |
+| `openings` | `id`, `type_id`, `host_id`, `offset`, `ifc_class`, `width`, `height`, `sill`, `type`, `level_id`, `level`, `frame` |
+| `spaces` | `id`, `level_id`, `room_number`, `name`, `area`, `height`, `volume`, `ifc_class`, `level` |
+| `types` | `id`, `name`, `ifc_class` |
+| `levels` | `id`, `name`, `elevation`, `ifc_class` |
+| `properties` | `element_id`, `set_name`, `name`, `value_type`, `value` |
+| `groups` | `id`, `name`, `member_count` |
+| `group_members` | `group_id`, `name`, `member_id` |
+
+Lengths are in metres, areas in m² and volumes in m³. Walls use centreline
+length and beams and columns use the 3D distance between their ends.
+For floors, `SELECT SUM(net_area) FROM slabs` deducts the holes from the
+plan area. These slab quantities are separate from storey area calculations.
+Spaces use the outline area multiplied by the room height.
+The `openings` table lists hosted windows and doors. The `types` table
+covers planar, linear and opening types and gives the IFC class of their
+instances. IDs are decimal strings.
+Use quotes when filtering by ID. The following PowerShell example uses
+the API folder configured above.
+
+```powershell
+$sql = 'SELECT type, COUNT(*) AS n, SUM(length) AS metres FROM walls GROUP BY type'
+$batch = @{ commands = @(@{ command = 'schedule.query'; params = @{ sql = $sql } }) }
+$reply = $batch | ConvertTo-Json -Depth 4 -Compress | python $cli send | ConvertFrom-Json
+$reply.results[0].csv
+```
+
+For a group, try `SELECT member_id FROM group_members WHERE name = 'West wing'`.
+This interface supports the native SELECT subset, including filtering,
+grouping, sorting, aggregates and one inner join on IDs. For example,
+to look up the fire rating of each wall with an explicit rating, send
+this query on one line.
+
+```sql
+SELECT walls.id, properties.value FROM walls JOIN properties ON walls.id = properties.element_id WHERE properties.set_name = 'Pset_WallCommon' AND properties.name = 'FireRating'
+```
+
+Qualify both keys with table names and use `id` on at least one side.
+The result includes one row per match. Filter by set and name before
+summing lengths to avoid counting the same wall for each property.
+Values retain the original text, including leading zeroes. Type properties
+can be read by joining `types.id` to `properties.element_id`.
+Assembly tables and placing a query on a drawing sheet are still pending.
+
+## Assistant access
+
+The Python adapters read the OpenAEC settings before each operation,
+including every command in a batch. The common settings directory is
+`%APPDATA%/OpenAEC` on Windows, `~/Library/Application Support/OpenAEC` on
+macOS and `$XDG_CONFIG_HOME/openaec` on Linux (default `~/.config/openaec`).
+
+The launcher owns `launcher/agents.json`. Its version 1 entry for `apps.bim`
+takes precedence over `bim/agents.json`. With no entry, the BIM switch
+applies. A missing launcher executable is tolerated during a ten-minute
+update window. After that, its file is ignored while the program is missing.
+
+To disable assistant commands without a launcher, set `allow` to `false`
+in the BIM file. Preserve any other settings. With no file Studio keeps
+its existing behaviour. An unreadable or malformed choice blocks commands.
+The offline `commands --json` list remains available. The adapters never
+write the choices. When `whenAppClosed` is `error`, open Studio yourself
+and specify `--app` and the private API folder. The `headless` setting
+prevents the legacy MCP tool from launching a window.
+
+Use `app.folders` in the CLI, MCP or HTTP API to read the current
+`readFolder` and `writeFolder` without starting Studio. An empty value
+means no available folder was configured. The command never creates folders.
+
+When an agent choice is active, the legacy MCP tools require an existing
+`writeFolder` for file output. Pass an absolute path inside that folder to
+`save` (`.ifcx` or `.ifcxb`) or `screenshot` (`save_to` ending in `.png`).
+The parent directory must exist. Implicit saves, paths outside the folder
+and linked destination files are refused. Capturing a screenshot without
+writing a file is still possible. With no settings, the legacy tools keep
+their previous behaviour.
+
+These checks cover the Python adapters. Keep the native API directory
+private. Automatic desktop launch from the command adapter, a settings
+panel and full desktop command coverage are still pending.
+
+## Managed desktop sessions
+
+Set `OPENAEC_BEHEERD=1` in the session that starts Studio to open an empty
+editor without the start screen or a recent model. For example, on a
+Linux desktop with a running display server, start from the extracted
+Studio directory.
+
+```sh
+OPENAEC_BEHEERD=1 OPENAEC_TAAL=nl ./bin/open-bim-studio
+```
+
+With a managed session, `--api FOLDER` also starts with an empty document.
+An explicit file argument or `--example` still takes priority. The supported
+language codes are `nl`, `en` and `lo`, including regional forms such as
+`nl-NL`. An unknown or missing code keeps the saved language. Ordinary
+sessions ignore `OPENAEC_TAAL`.
+
+This setting only controls startup. It does not enable automation, grant
+folder access or provide a headless session. SuperCloud integration and
+opening and saving documents in its Docs workspace still need verification
+in the target environment.
+
 ## Start the editor and attach
 
 Start the editor with `--api FOLDER`, using an absolute folder path whose
@@ -71,8 +447,19 @@ and optional `unit_code` (0 mm, 1 cm, 2 m; otherwise the project unit).
 
 `press_button` sends editor commands; window/chrome-only buttons require
 `ui_click`. `elements` lists storeys, walls, floors, systems, openings and
-grids. Direct file open/save/export and full view management are not native
-API verbs yet.
+grids.
+
+### Save a project
+
+Use `save` for an existing IFCX project. For a new model or an older
+`house.bim`, supply a destination such as `save C:/Projects/house.ifcx`
+(MCP tool `save` with `path` set to `C:/Projects/house.ifcx`). The window
+reports the saved path after writing. A request that needs a file dialog
+returns an error so an unattended session can continue.
+
+The native API and MCP accept only `.ifcx` or the explicit binary option
+`.ifcxb` as project destinations. Keep the original `.bim` alongside the
+new project. Use the export commands for exchange formats such as `.ifc`.
 
 ### Sentences: the command line's language
 
@@ -82,8 +469,9 @@ dispatch (`automation/bim_sentences.dl`): each sentence is one row of a table,
 a pattern with slots and an action of native verbs. The answer is
 `{"ok":true,"message":…}`, or `{"ok":false,"error":…}` naming the closest
 sentence when it is not understood. A sentence that needs the window (press,
-open, export, save, a tab, fit) answers at once and takes effect on the
-window's next frame, as `ribbon` and `open` do.
+open, export, a tab, fit) normally answers at once and takes effect on the
+window's next frame, as `ribbon` and `open` do. A save waits for the result
+described above.
 
 Points are `(x, y)` in metres, a coordinate optionally with `mm`, `cm` or `m`;
 property values are in the project's length unit. Articles are optional.

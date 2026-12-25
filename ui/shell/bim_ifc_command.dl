@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: MPL-2.0
+# Non-interactive IFC export. Run before creating a window, GPU or session.
+import units/app/below/ui/editor/bim_editor.dl
+import units/app/below/exchange/ifcx/bim_file.dl
+import units/app/below/exchange/ifcx/bim_revit_reader.dl
+import units/app/below/exchange/ifcx/bim_ifcx_binary.dl
+import units/app/below/exchange/ifcx/bim_ifcx_read.dl
+import units/app/below/exchange/ifcx/bim_ifcx.dl
+import units/app/below/ifc/bim_ifc.dl
+import units/app/below/bim/bim_project_settings.dl
+
+to get bim conversion result {integer:code} saying {a string:message} for {a string:schemaName} as json {boolean:structured}:
+    if structured:
+        set flag to the string form of "false"
+        if code = 0:
+            set flag to the string form of "true"
+        set row to (the string form of "{\"ok\":") + flag
+        set row to row + ((the string form of ",\"message\":") + (the bim json string of message))
+        set row to row + ((the string form of ",\"schema\":") + (the bim json string of schemaName))
+        print line (row + (the string form of "}"))
+    else:
+        print line message
+    return code
+
+# C11 exclusive creation protects an existing output, including an alias
+# of the source. Remove an incomplete file only if we created it here.
+to get write fresh bim step {a string:content} at {a string:path}:
+    set handle to @intrinsic("call", "libc", "fopen", a pointer to a byte, the data of path, "wbx")
+    if handle = (0 as a pointer to a byte):
+        return false
+    set size to (the length of content) as a word sized integer
+    set count to @intrinsic("call", "libc", "fwrite", a word sized integer, the data of content, 1 as a word sized integer, size, handle)
+    set closed to @intrinsic("call", "libc", "fclose", integer, handle)
+    if (count != size) or (closed != 0):
+        ignore @intrinsic("call", "libc", "remove", integer, the data of path)
+        return false
+    return true
+
+to get the bim ifc export status for {argument list:options}:
+    set structured to false
+    loop cursor from 1 to options' length:
+        if (the argument at cursor in options) = "--json":
+            set structured to true
+    set schemaName to the string form of "IFC4"
+    set usage to the string form of "Usage: --export-ifc INPUT OUTPUT.ifc [--schema IFC4|IFC4.3] [--config FILE] [--json]"
+    if options' length < 3:
+        return bim conversion result 2 saying usage for schemaName as json structured
+    set sourcePath to the argument at 1 in options
+    set targetPath to the argument at 2 in options
+    set sourceEnd to the length of sourcePath
+    set targetEnd to the length of targetPath
+    if (sourceEnd < 5) or (targetEnd < 5):
+        return bim conversion result 2 saying usage for schemaName as json structured
+    if (the lowercase form of (the substring of targetPath from (targetEnd - 4) spanning 4 bytes)) != ".ifc":
+        return bim conversion result 2 saying (the string form of "Choose a new .ifc output path") for schemaName as json structured
+    set revit to bim path sourcePath is revit
+    set ifcx to bim path sourcePath is ifcx
+    if (revit = false) and (ifcx = false):
+        if (the lowercase form of (the substring of sourcePath from (sourceEnd - 4) spanning 4 bytes)) != ".bim":
+            return bim conversion result 2 saying (the string form of "Expected .rvt, .bim, .ifcx or .ifcxb input") for schemaName as json structured
+    set configPath to the string form of ""
+    set explicitSchema to the string form of ""
+    set index to 3
+    loop while index < options' length:
+        set option to the argument at index in options
+        set index to index + 1
+        if option != "--json":
+            if index >= options' length:
+                return bim conversion result 2 saying usage for schemaName as json structured
+            set parameter to the argument at index in options
+            if ((the length of parameter) = 0) or (parameter starts with "--"):
+                return bim conversion result 2 saying usage for schemaName as json structured
+            if (option = "--schema") and ((the length of explicitSchema) = 0):
+                set explicitSchema to parameter
+            else if (option = "--config") and ((the length of configPath) = 0):
+                set configPath to parameter
+            else:
+                return bim conversion result 2 saying usage for schemaName as json structured
+            set index to index + 1
+    set phase to the string form of ""
+    if (the length of configPath) > 0:
+        set config to the bim file content at configPath
+        if config's valid = false:
+            return bim conversion result 2 saying (the string form of "Cannot read IFC export configuration") for schemaName as json structured
+        set rows to (config's text with "\r" replaced by "") split at "\n"
+        set haveSchema to false
+        loop rowNumber from 0 to the length of rows:
+            set lineText to the item at rowNumber in rows
+            set size to the length of lineText
+            if size > 0:
+                if ((lineText starts with "schema=") and (size > 7)) and (haveSchema = false):
+                    set schemaName to the substring of lineText from 7 spanning (size - 7) bytes
+                    set haveSchema to true
+                else if ((lineText starts with "phase=") and (size > 6)) and ((the length of phase) = 0):
+                    set phase to the substring of lineText from 6 spanning (size - 6) bytes
+                else:
+                    free rows
+                    return bim conversion result 2 saying (the string form of "Expected one schema= or phase= setting per line") for schemaName as json structured
+        free rows
+    if (the length of explicitSchema) > 0:
+        set schemaName to explicitSchema
+    if schemaName = "IFC4.3":
+        set schemaName to the string form of "IFC4X3_ADD2"
+    if (schemaName != "IFC4") and (schemaName != "IFC4X3_ADD2"):
+        return bim conversion result 2 saying (the string form of "Supported schemas are IFC4 and IFC4.3") for schemaName as json structured
+
+    set sourceText to the string form of ""
+    set note to the string form of "IFC exported"
+    if revit:
+        set converted to the bim revit import of file sourcePath read by (the bim revit reader found)
+        if converted's valid = false:
+            return bim conversion result 3 saying converted's message for schemaName as json structured
+        set sourceText to converted's text
+        set note to (the string form of "IFC exported. Revit elements skipped: ") + (the string form of converted's skippedCount)
+    else:
+        set reading to the bim uncompressed content at sourcePath
+        if reading's valid = false:
+            return bim conversion result 3 saying (the string form of "Cannot read input model") for schemaName as json structured
+        set sourceText to reading's text
+    if ifcx:
+        set parsed to the bim file result of ifcx sourceText
+    else:
+        set parsed to the bim model parsed from sourceText
+    if parsed's valid = false:
+        return bim conversion result 3 saying parsed's message for schemaName as json structured
+    set modelValue to parsed's modelValue
+    if (the length of phase) > 0:
+        set bim project text (bim project phase field) to phase in (the address of modelValue)
+    set stepText to the string form of ""
+    if schemaName = "IFC4":
+        set stepText to the bim ifc text of modelValue
+    else:
+        set stepText to the bim ifc43 text of modelValue
+    if (write fresh bim step stepText at targetPath) = false:
+        return bim conversion result 4 saying (the string form of "Cannot create IFC output. Use a new path in a writable folder.") for schemaName as json structured
+    return bim conversion result 0 saying note for schemaName as json structured

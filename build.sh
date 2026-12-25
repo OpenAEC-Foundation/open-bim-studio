@@ -124,6 +124,17 @@ if [ -d "$libs" ]; then
     export LIBRARY_PATH="$libs${LIBRARY_PATH:+:$LIBRARY_PATH}"
     export LD_LIBRARY_PATH="$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
+# The IFCX save adapter is loaded from beside each executable.
+cargo build --locked --release --manifest-path exchange/ifcx/save/Cargo.toml --target-dir "$out/rust-save"
+save_lib=libobs_ifcx_save.so
+case "$(uname -s)" in
+    Darwin) save_lib=libobs_ifcx_save.dylib ;;
+    MINGW*|MSYS*|CYGWIN*) save_lib=obs_ifcx_save.dll ;;
+esac
+mkdir -p "$out/tests"
+cp "$out/rust-save/release/$save_lib" "$out/"
+cp "$out/rust-save/release/$save_lib" "$out/tests/"
+
 # The platform shim (platform/obs_platform.c): the few C calls whose names
 # differ between Linux and Windows, as the static library the program links
 # ("obs_platform").

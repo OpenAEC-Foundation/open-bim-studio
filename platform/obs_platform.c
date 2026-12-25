@@ -13,6 +13,9 @@
 #define _XOPEN_SOURCE 700
 #endif
 
+#ifdef _WIN32
+#define _CRT_RAND_S
+#endif
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,6 +39,31 @@
 #include <sys/types.h>
 #include <unistd.h>
 #endif
+
+/* Allocate once per new model. Never derive identity from the file name. */
+int64_t obs_platform_project_number(void) {
+	uint64_t number = 0;
+#ifdef _WIN32
+	unsigned int hi, lo;
+	if (rand_s(&hi) == 0 && rand_s(&lo) == 0)
+		number = ((uint64_t)hi << 32) | lo;
+#else
+	FILE *random_source = fopen("/dev/urandom", "rb");
+	if (random_source) {
+		if (fread(&number, sizeof number, 1, random_source) != 1)
+			number = 0;
+		fclose(random_source);
+	}
+#endif
+	/* Keep the editor usable if the operating system lacks a random source. */
+	if (!number) {
+		static uint64_t counter;
+		struct timespec now = {0};
+		timespec_get(&now, TIME_UTC);
+		number = ((uint64_t)now.tv_sec << 32) ^ (uint64_t)now.tv_nsec ^ ++counter;
+	}
+	return (int64_t)(number & INT64_MAX);
+}
 
 /* 1 on Windows, 0 elsewhere. */
 int64_t obs_platform_is_windows(void) {
@@ -72,6 +100,31 @@ static wchar_t *obs_platform_wide(const char *text) {
 	return wide;
 }
 #endif
+
+/* A double-clicked Windows process may lose its console on exit. Keep
+ * command-line, automated and managed sessions non-interactive. */
+int64_t obs_platform_graphics_failure(const char *text) {
+    fprintf(stderr, "%s\n", text);
+    fflush(stderr);
+#ifdef _WIN32
+    const char *managed = getenv("OPENAEC_BEHEERD");
+    if (getenv("CI") || (managed && strcmp(managed, "1") == 0))
+        return 0;
+    for (int i = 1; i < __argc; ++i)
+        if (strncmp(__argv[i], "--", 2) == 0)
+            return 0;
+    DWORD ids[2];
+    if (GetConsoleProcessList(ids, 2) > 1)
+        return 0;
+    wchar_t *message = obs_platform_wide(text);
+    if (message) {
+        MessageBoxW(NULL, message, L"Open BIM Studio", MB_OK | MB_ICONERROR);
+        free(message);
+        return 1;
+    }
+#endif
+    return 0;
+}
 
 /* The folder of the running program, its parts separated by '/', written
  * to `buffer` of `size` bytes with its terminating zero: its length, or -1
@@ -111,6 +164,60 @@ int64_t obs_platform_executable_folder(char *buffer, int64_t size) {
 		return -1;
 	buffer[lastSlash] = 0;
 	return lastSlash;
+}
+
+/* The native IFCX adapter is loaded from the executable directory only.
+ * A missing or incompatible library must refuse the save, never fall back
+ * to overwriting an opened document with a partial export. */
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+struct obs_text { const char *bytes; int64_t size; };
+typedef int64_t (*obs_prepare_fn)(const struct obs_text *, int64_t);
+typedef int64_t (*obs_take_fn)(int64_t, char *, int64_t);
+
+static obs_prepare_fn obs_prepare;
+static obs_take_fn obs_take;
+
+static int obs_load_save_library(void) {
+    if (obs_prepare && obs_take) return 1;
+    char path[32768];
+    int64_t length = obs_platform_executable_folder(path, sizeof path);
+    if (length <= 0 || length + 40 >= (int64_t)sizeof path) return 0;
+#ifdef _WIN32
+    strcpy(path + length, "/obs_ifcx_save.dll");
+    wchar_t *wide = obs_platform_wide(path);
+    if (!wide) return 0;
+    HMODULE library = LoadLibraryW(wide);
+    free(wide);
+    if (!library) return 0;
+    obs_prepare = (obs_prepare_fn)GetProcAddress(library, "obs_prepare_v1");
+    obs_take = (obs_take_fn)GetProcAddress(library, "obs_take_v1");
+#else
+#ifdef __APPLE__
+    strcpy(path + length, "/libobs_ifcx_save.dylib");
+#else
+    strcpy(path + length, "/libobs_ifcx_save.so");
+#endif
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!library) return 0;
+    obs_prepare = (obs_prepare_fn)dlsym(library, "obs_prepare_v1");
+    obs_take = (obs_take_fn)dlsym(library, "obs_take_v1");
+#endif
+    return obs_prepare && obs_take;
+}
+
+/* Called on the editor thread, followed by reads of the two UTF-8 results. */
+int64_t obs_platform_prepare_ifcx(const char *opened, int64_t no, const char *base, int64_t nb,
+                                  const char *ours, int64_t nn, const char *current, int64_t nc,
+                                  int64_t copy) {
+    if (!obs_load_save_library()) return -2;
+    const struct obs_text inputs[] = {{opened,no}, {base,nb}, {ours,nn}, {current,nc}};
+    return obs_prepare(inputs, copy);
+}
+
+int64_t obs_platform_take_ifcx(int64_t index, char *dest, int64_t size) {
+    return obs_take ? obs_take(index, dest, size) : -1;
 }
 
 /* Sets environment variable `name` to `value` in this process: 0 when it
@@ -821,10 +928,10 @@ int64_t obs_platform_start_process(const char *arguments, const char *environmen
  * how it ended (its exit code, 0 to 255; 128 plus the signal that ended it;
  * 127 when the program could not be run, 126 when its folder or log could
  * not be opened) and the handle is let go. */
-int64_t obs_platform_process_status(int64_t handle) {
+static int64_t obs_platform_read_status(int64_t handle, int blocking) {
 #ifdef _WIN32
 	HANDLE process = (HANDLE)(uintptr_t)handle;
-	if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT)
+	if (WaitForSingleObject(process, blocking ? INFINITE : 0) == WAIT_TIMEOUT)
 		return -1;
 	DWORD code = 255;
 	GetExitCodeProcess(process, &code);
@@ -832,7 +939,10 @@ int64_t obs_platform_process_status(int64_t handle) {
 	return (int64_t)(code & 0xffffu);
 #else
 	int status = 0;
-	pid_t ended = waitpid((pid_t)handle, &status, WNOHANG);
+	pid_t ended;
+	do {
+		ended = waitpid((pid_t)handle, &status, blocking ? 0 : WNOHANG);
+	} while (ended < 0 && errno == EINTR);
 	if (ended == 0)
 		return -1;
 	if (ended < 0)
@@ -843,6 +953,17 @@ int64_t obs_platform_process_status(int64_t handle) {
 		return 128 + WTERMSIG(status);
 	return 255;
 #endif
+}
+
+int64_t obs_platform_process_status(int64_t handle) {
+	return obs_platform_read_status(handle, 0);
+}
+
+/* The drawing import needs the complete conversion before it creates an
+ * undo step. Use the same argument handling as the extension processes. */
+int64_t obs_platform_run_converter(const char *arguments, const char *logPath) {
+	int64_t handle = obs_platform_start_process(arguments, "", ".", logPath);
+	return handle < 0 ? -1 : obs_platform_read_status(handle, 1);
 }
 
 /* Stops the process `handle` names at once (with what it started, where

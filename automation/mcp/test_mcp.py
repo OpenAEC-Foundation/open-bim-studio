@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Headless checks; no native window or application is opened."""
 import base64
+import errno
 import json
 import http.client
 import os
@@ -154,6 +155,53 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(self.call("delete_type", {"tab": 0, "id": 123})["result"]["isError"])
 
 class TransportTests(unittest.TestCase):
+    def test_windows_response_can_be_visible_before_it_is_readable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            modeller = server.Modeller()
+            modeller.folder = Path(directory)
+            response = modeller.folder / "response"
+            original_open = Path.open
+            replace = os.replace
+            attempts = []
+
+            def publish(source, target):
+                replace(source, target)
+                identifier = target.read_text(encoding="utf-8").splitlines()[0]
+                response.write_bytes((identifier + '\n{"ok":true,"value":7}').encode())
+
+            def delayed_open(path, mode="r", *args, **kwargs):
+                if path == response and "r" in mode:
+                    attempts.append(path)
+                    if len(attempts) == 1:
+                        raise PermissionError(errno.EACCES, "temporarily unavailable")
+                return original_open(path, mode, *args, **kwargs)
+
+            # Exercise the request loop directly so POSIX hosts can simulate
+            # the Windows read race without using the Windows lock primitive.
+            with patch.object(server.sys, "platform", "win32"), patch.object(Path, "open", delayed_open), \
+                    patch.object(os, "replace", side_effect=publish) as send:
+                result = modeller._request("wall", 0, 0, 5, 0, timeout=1)
+            self.assertEqual(result, {"ok": True, "value": 7})
+            self.assertEqual(attempts, [response, response])
+            send.assert_called_once()
+            self.assertFalse(response.exists())
+
+    def test_transport_read_keeps_permission_errors_and_the_original_deadline(self):
+        path = Path("response")
+        for system, remaining, code in (("linux", 1, None), ("win32", 1, 5), ("win32", 0, None)):
+            denied = PermissionError(errno.EACCES, "denied")
+            if code is not None:
+                denied.winerror = code
+            with self.subTest(system=system, remaining=remaining, code=code), \
+                    patch.object(server.sys, "platform", system), \
+                    patch.object(Path, "read_bytes", side_effect=denied) as read, \
+                    patch.object(server.time, "sleep") as pause:
+                with self.assertRaises(PermissionError) as caught:
+                    server.read_transport_text(path, time.monotonic() + remaining)
+                self.assertIs(caught.exception, denied)
+                read.assert_called_once()
+                pause.assert_not_called()
+
     def test_multiple_clients_cannot_overwrite_single_native_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             errors, received = [], []
@@ -166,7 +214,7 @@ class TransportTests(unittest.TestCase):
                         if not request.exists():
                             time.sleep(.005)
                             continue
-                        lines = request.read_text(encoding="utf-8").splitlines()
+                        lines = server.read_transport_text(request, deadline).splitlines()
                         request.unlink()
                         # Leave the response slot occupied long enough to expose a racing client.
                         time.sleep(.1)
@@ -210,7 +258,7 @@ class TransportTests(unittest.TestCase):
                 request = Path(directory) / "request"
                 while not request.exists() and time.monotonic() < deadline:
                     time.sleep(.005)
-                content = request.read_bytes().decode("utf-8")
+                content = server.read_transport_text(request, deadline)
                 received.append(content)
                 request.unlink()
                 identifier = content.splitlines()[0]
@@ -597,7 +645,7 @@ class HttpSmokeTests(unittest.TestCase):
                 request = self.modeller.folder / "request"
                 while not request.exists() and time.monotonic() < deadline:
                     time.sleep(.005)
-                lines = request.read_text(encoding="utf-8").splitlines()
+                lines = server.read_transport_text(request, deadline).splitlines()
                 request.unlink()
                 received.extend(lines[1:])
                 temporary = self.modeller.folder / "response.tmp"

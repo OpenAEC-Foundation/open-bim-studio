@@ -25,6 +25,33 @@ Record the app commit and compiler identity with results. A headless check alone
 does not validate the full app or a platform installer. Do not publish a release
 without the corresponding build, interactive and installation checks.
 
+## IFCX changes
+
+Use [#178](https://github.com/OpenAEC-Foundation/open-bim-studio/issues/178)
+as a recurring checklist. Leave the issue open.
+
+1. Check the [shared schema](https://github.com/OpenAEC-Foundation/ifcx-schema)
+   for existing definitions. Add Studio-specific records under
+   `openaec::open-bim-studio::` in `parts/open-bim-studio.ifcx` there.
+   Run `python scripts/harmonize.py --controle` in that repository and push
+   only the part to its main branch when the check passes.
+2. Pin the previous week's published schema in
+   [bim_openaec_schema.dl](exchange/ifcx/bim_openaec_schema.dl). Use the
+   first release until a second exists. Update the version assertions in
+   `exchange/ifcx/tests` with the pin.
+3. Save both `.ifcx` and `.ifcxb`. Preserve unchanged IFCX text files byte
+   for byte, including older versions. For new files and actual edits,
+   check that `header.openaecSchema` matches
+   the version in the OpenAEC release URL in `imports`. Keep local definitions
+   for records the pinned release does not yet include.
+4. Check the schema version on the Studio start screen.
+5. In File → Open and Recent, choose a file from a different release.
+   Check the version in `imports` before opening. If absent, use the version
+   in `header.openaecSchema`. Show both if they differ. Cancel and verify
+   that the current model is unchanged. Repeat with a legacy file without a version and
+   confirm it still opens. Older Studio builds only recognise `openbim::`
+   records, so use a copy when testing new saves.
+
 ## Where things go
 
 | You have… | Put it in |

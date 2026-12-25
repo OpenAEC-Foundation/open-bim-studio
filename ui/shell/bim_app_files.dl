@@ -213,14 +213,16 @@ local function the bim recent list path:
     execute:
         return (the bim app folder) + (the string form of "/recent.txt")
 
-# The last part of `fullPath`, after its last slash.
-function the bim base name of {a string:fullPath}:
-    execute:
-        set lastSlash to -1
-        loop charCursor from 0 to the length of fullPath:
-            if (the character at charCursor in fullPath) = 47:
-                set lastSlash to charCursor
-        return the substring of fullPath from (lastSlash + 1) spanning ((the length of fullPath) - (lastSlash + 1)) bytes
+# Windows absolute paths use backslashes. On POSIX a backslash can
+# belong to the file name itself.
+to get the bim base name of {a string:fullPath}:
+    set lastSlash to -1
+    set windowsPath to bim app runs on windows
+    loop charCursor from 0 to the length of fullPath:
+        set code to the character at charCursor in fullPath
+        if (code = 47) or (windowsPath and (code = 92)):
+            set lastSlash to charCursor
+    return the substring of fullPath from (lastSlash + 1) spanning ((the length of fullPath) - (lastSlash + 1)) bytes
 
 # `givenPath` from the root (as it is when it does not exist).
 function the bim absolute path of {a string:givenPath}:
@@ -329,22 +331,28 @@ local function forget bim undo history of {a pointer to a bim editor record:edit
         set editor's documentValue's undoStack to a cad topology list of a bim model record
         set editor's documentValue's redoStack to a cad topology list of a bim model record
 
+# Store the key with the other project properties so Save As and reopening
+# preserve it. Never initialise it while reading a pre-identity project.
+to assign fresh bim project identity in {a pointer to a bim editor record:editor}:
+    set identityNumber to @intrinsic("call", "obs_platform", "obs_platform_project_number", a 64 bit integer)
+    set bim property (the string form of "ProjectIdentity") of set (the string form of "OpenBIMStudio") of (0 as a 64 bit integer) to (the string form of identityNumber) typed (the string form of "IFCIDENTIFIER") in (the address of (editor's documentValue's current))
+
 # The editor on a new, unnamed model from template `templateIndex` (the
 # first when there is no such template).
-function make new bim model from template {integer:templateIndex} in {a pointer to a bim editor record:editor}:
-    execute:
-        set chosenIndex to templateIndex
-        if (chosenIndex < 0) or (chosenIndex >= (the bim model template count)):
-            set chosenIndex to 0
-        load bim editor from text (the bim template text of template chosenIndex) named (the string form of "") in editor
-        if chosenIndex = 0:
-            add bim type library to editor
-        forget bim undo history of editor
-        # Its storeys' plan views at once, so that the window's first tab
-        # shows the new model's plan, not a view of the model before.
-        prepare bim editor views in editor
-        set offered to the bim model templates
-        set editor's message to (the string form of "New model: ") + ((the item at chosenIndex in (offered's values))'s title)
+to make new bim model from template {integer:templateIndex} in {a pointer to a bim editor record:editor}:
+    set chosenIndex to templateIndex
+    if (chosenIndex < 0) or (chosenIndex >= (the bim model template count)):
+        set chosenIndex to 0
+    load bim editor from text (the bim template text of template chosenIndex) named (the string form of "") in editor
+    assign fresh bim project identity in editor
+    if chosenIndex = 0:
+        add bim type library to editor
+    forget bim undo history of editor
+    # Its storeys' plan views at once, so that the window's first tab
+    # shows the new model's plan, not a view of the model before.
+    prepare bim editor views in editor
+    set offered to the bim model templates
+    set editor's message to (the string form of "New model: ") + ((the item at chosenIndex in (offered's values))'s title)
 
 # ---------------------------------------------------------------- open and save
 
@@ -362,27 +370,31 @@ function bim path {a string:path} is ifc step:
             return false
         return (the lowercase form of (the substring of path from (size - 4) spanning 4 bytes)) = (the string form of ".ifc")
 
-# Whether `path` ends in .bim.
-function bim path {a string:path} is native:
-    execute:
-        set size to the length of path
-        if size < 4:
-            return false
-        return (the substring of path from (size - 4) spanning 4 bytes) = (the string form of ".bim")
-
-# The path the person picks to save to, starting from `suggested`; .ifcxb is
-# added when it names no model file. "" when cancelled.
-function the bim save path picked from {a string:suggested}:
-    execute:
-        set shownName to suggested with "'" replaced by ""
-        if (the length of shownName) = 0:
-            set shownName to the string form of "Untitled.ifcxb"
-        set pickedPath to the bim file picked titled (the string form of "Save model as") among (the string form of "IFC5 model|*.ifcxb;IFC5 JSON|*.ifcx;Native|*.bim") saving true from shownName
+# Default to IFCX and keep the binary format available by explicit choice.
+# When a suffix is added after the dialog, ask again before replacing an
+# existing file with the resulting name.
+to get the bim save path picked from {a string:suggested}:
+    set shownName to suggested
+    set filters to the string form of "IFCX model|*.ifcx;IFCX binary|*.ifcxb"
+    loop while true:
+        set pickedPath to the bim file picked titled (the string form of "Save model as") among filters saving true from shownName
         if (the length of pickedPath) = 0:
             return pickedPath
-        if (bim path pickedPath is ifcx) or (bim path pickedPath is native):
+        if bim path pickedPath is ifcx:
             return pickedPath
-        return pickedPath + (the string form of ".ifcxb")
+        set shownName to pickedPath + (the string form of ".ifcx")
+        set handle to @intrinsic("call", "libc", "fopen", a pointer to a byte, the data of shownName, "rb")
+        if handle = (0 as a pointer to a byte):
+            return shownName
+        ignore @intrinsic("call", "libc", "fclose", integer, handle)
+    return the string form of ""
+
+# Defaults added by Studio belong to the initial projection. They must
+# neither mark a new window dirty nor turn a no-op save into an edit.
+to prepare bim desktop model in {a pointer to a bim editor record:editor}:
+    add bim type library to editor
+    prepare bim editor views in editor
+    remember bim ifcx projection in editor
 
 # Opens the model at `chosenPath`; true when it opened (the type library
 # added and the file first in the recent files), false with the reason in the
@@ -393,7 +405,7 @@ function open bim model file {a string:chosenPath} in {a pointer to a bim editor
         open bim editor from chosenPath in editor
         if editor's documentValue's revision = before:
             return false
-        add bim type library to editor
+        prepare bim desktop model in editor
         forget bim undo history of editor
         prepare bim editor views in editor
         note bim recent file chosenPath

@@ -44,10 +44,14 @@ class:
         # The class of each entity written, by its number less one
         # ("IFCWALL"), for what is written about it afterwards.
         classes as the type of (a cad topology list of a string)
+        projectSeed as a 64 bit unsigned integer
+        # Supplemental Axis entities have STEP numbers, but do not
+        # renumber the seeds of existing relationship and property IDs.
+        axisEntities as an integer
 
 local function a new bim step writer:
     execute:
-        return @intrinsic("construct", a bim step writer record, the string form of "", 1, false, a cad topology list of a string)
+        return @intrinsic("construct", a bim step writer record, the string form of "", 1, false, a cad topology list of a string, 0 as a 64 bit unsigned integer, 0)
 
 # Appends one entity and returns its instance number.
 local function write bim entity {a string:body} to {a pointer to a bim step writer record:writer}:
@@ -129,17 +133,48 @@ local function the bim label text of {a string:value}:
         free parts
         return encoded
 
-local function the bim ifc alphabet:
-    execute:
-        return the string form of "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$"
+the bim ifc alphabet means: the string form of "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$"
+
+# The FNV-1a hash of `label`.
+to get the bim ifcx hash of {a string:label}:
+    set digest to 14695981039346656037 as a 64 bit unsigned integer
+    loop cursor from 0 to the length of label:
+        set code to ((the character at cursor in label) as an integer) as a 64 bit unsigned integer
+        set digest to (digest bitwise xor code) * (1099511628211 as a 64 bit unsigned integer)
+    return digest
+
+# An absent key means the legacy mapping, even after a Save As.
+to get the bim project seed of {bim model record:modelValue}:
+    set identityKey to the bim property value (the string form of "ProjectIdentity") of set (the string form of "OpenBIMStudio") of (0 as a 64 bit integer) in modelValue
+    if (the length of identityKey) = 0:
+        return 0 as a 64 bit unsigned integer
+    return the bim ifcx hash of identityKey
 
 # The 22-character IFC encoding of the 128 bits `high`:`low`: two leading bits,
 # then 21 groups of six bits, most significant first.
-local function the bim global id for kind {integer:kindCode} of {a 64 bit integer:elementId}:
+local function the bim global id seeded {a 64 bit unsigned integer:projectSeed} for kind {integer:kindCode} of {a 64 bit integer:elementId}:
     execute:
         set alphabet to the bim ifc alphabet
         set high to (5003681244157113 as a 64 bit unsigned integer) bitwise or ((kindCode as a 64 bit unsigned integer) shifted left by (56 as a 64 bit unsigned integer))
         set low to elementId as a 64 bit unsigned integer
+        if projectSeed != (0 as a 64 bit unsigned integer):
+            # Match the IFCX UUID: project prefix, version 5, node kind,
+            # serial 0, variant 8 and the persistent element number.
+            # Reserve kind 12 for IFC-only records, with the IFC kind as serial.
+            set nodeKind to 12
+            set serial to kindCode
+            if (kindCode >= 1) and (kindCode <= 3):
+                set nodeKind to kindCode + 1
+                set serial to 0
+                set low to 0 as a 64 bit unsigned integer
+            if kindCode = 7:
+                set nodeKind to 11
+                set serial to 0
+            if (((kindCode >= 4) and (kindCode <= 6)) or ((kindCode = 8) or (kindCode = 10))) or (((kindCode = 19) or (kindCode = 30)) or ((kindCode = 31) or (kindCode = 33))):
+                set nodeKind to 5
+                set serial to 0
+            set high to (projectSeed bitwise and (18446744073709486080 as a 64 bit unsigned integer)) bitwise or ((20480 + (nodeKind * 256) + serial) as a 64 bit unsigned integer)
+            set low to (low bitwise and (1152921504606846975 as a 64 bit unsigned integer)) bitwise or (9223372036854775808 as a 64 bit unsigned integer)
         set result to a new string buffer containing 22 bytes
         loop place from 0 to 22:
             set bitOffset to 0
@@ -294,7 +329,7 @@ local function the bim ifc element {string:className} named {string:label} for {
         set shapeText to the string form of "$"
         if shape > 0:
             set shapeText to the bim reference text of shape
-        set body to ((the uppercase form of className) + (the string form of "(")) + (the bim global id for kind kindCode of elementId)
+        set body to ((the uppercase form of className) + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kindCode of elementId)
         set body to ((body + (the string form of ",$,")) + (the bim label text of label)) + (the string form of ",$,$,")
         set body to (((body + (the bim reference text of placement)) + (the string form of ",")) + shapeText) + (the string form of ",$,$")
         if className = (the string form of "IfcPile"):
@@ -308,7 +343,7 @@ local function the bim ifc element {string:className} named {string:label} for {
         set shapeText to the string form of "$"
         if shape > 0:
             set shapeText to the bim reference text of shape
-        set body to ((the uppercase form of className) + (the string form of "(")) + (the bim global id for kind kindCode of elementId)
+        set body to ((the uppercase form of className) + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kindCode of elementId)
         set body to ((body + (the string form of ",$,")) + (the bim label text of label)) + ((the string form of ",$,") + (objectText + (the string form of ",")))
         set body to (((body + (the bim reference text of placement)) + (the string form of ",")) + shapeText) + ((the string form of ",$,") + typeText)
         return write bim entity (body + (the string form of ")")) to writer
@@ -337,7 +372,7 @@ local function the bim ifc linear part {bim stair part record:pieceValue} shaped
         if pieceKind != bim precast flight piece:
             return the bim ifc element partClass named pieceValue's kind's name for pieceValue's element's id as kind 30 at partLocal shaped partShape with writer
         set riserTotal to ((the bim setting (bim flight risers setting) of (pieceValue's kind's id) in modelValue)'s value) as an integer
-        set body to (the string form of "IFCSTAIRFLIGHT(") + (the bim global id for kind 30 of pieceValue's element's id)
+        set body to (the string form of "IFCSTAIRFLIGHT(") + (the bim global id seeded (writer's projectSeed) for kind 30 of pieceValue's element's id)
         set body to ((body + (the string form of ",$,")) + (the bim label text of pieceValue's kind's name)) + ((the string form of ",$,") + ((the bim label text of (the string form of "precast")) + (the string form of ",")))
         set body to (((body + (the bim reference text of partLocal)) + (the string form of ",")) + (the bim reference text of partShape)) + (the string form of ",$,")
         set body to ((body + (the string form of riserTotal)) + (the string form of ",")) + ((the string form of (riserTotal - 1)) + (the string form of ","))
@@ -357,7 +392,7 @@ local function relate bim {string:relation} named {integer:kind} from {integer:r
     execute:
         if (the length of related) = 0:
             return nothing
-        set body to (relation + (the string form of "(")) + (the bim global id for kind kind of ((writer's nextEntity) as a 64 bit integer))
+        set body to (relation + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kind of ((writer's nextEntity - writer's axisEntities) as a 64 bit integer))
         if relatingFirst:
             set body to (((body + (the string form of ",$,$,$,")) + (the bim reference text of relating)) + (the string form of ",")) + (the bim ifc list of related)
         else:
@@ -367,7 +402,7 @@ local function relate bim {string:relation} named {integer:kind} from {integer:r
 # A relationship with a single related object (voids and fills).
 local function relate bim single {string:relation} named {integer:kind} from {integer:relating} to {integer:relatedOne} in {a pointer to a bim step writer record:writer}:
     execute:
-        set body to (relation + (the string form of "(")) + (the bim global id for kind kind of ((writer's nextEntity) as a 64 bit integer))
+        set body to (relation + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind kind of ((writer's nextEntity - writer's axisEntities) as a 64 bit integer))
         set body to (((body + (the string form of ",$,$,$,")) + (the bim reference text of relating)) + (the string form of ",")) + (the bim reference text of relatedOne)
         ignore write bim entity (body + (the string form of ")")) to writer
 
@@ -385,7 +420,7 @@ local function write bim ifc record set {a string:setName} of {a pointer to a li
             set propertyName to (the string form of "Record") + (the string form of (lineCursor + 1))
             set valueBody to ((the string form of "IFCPROPERTYSINGLEVALUE(") + (the bim label text of propertyName)) + (the string form of ",$,IFCTEXT(")
             append (write bim entity ((valueBody + (the bim label text of (the item at lineCursor in recordLines))) + (the string form of "),$)")) to writer) to valueNumbers
-        set recordSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 120 of key)) + (((the string form of ",$,") + (the bim label text of setName)) + (the string form of ",$,"))) + ((the bim ifc list of valueNumbers) + (the string form of ")"))) to writer
+        set recordSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 120 of key)) + (((the string form of ",$,") + (the bim label text of setName)) + (the string form of ",$,"))) + ((the bim ifc list of valueNumbers) + (the string form of ")"))) to writer
         free valueNumbers
         relate bim (the string form of "IFCRELDEFINESBYPROPERTIES") named 121 from recordSet to entityNumbers first false in writer
 
@@ -452,7 +487,7 @@ local function write bim ifc systems and groups of {bim model record:modelValue}
                 loop memberCursor from 0 to the length of (systemValue's members's values):
                     append (the item at memberCursor in (systemValue's members's values)) to memberIds
                 set gatherId to systemValue's id
-                set gatherBody to ((((the string form of "IFCDISTRIBUTIONSYSTEM(") + (the bim global id for kind 43 of systemValue's id)) + (the string form of ",$,")) + (the bim label text of systemValue's name)) + (((the string form of ",$,$,$,.") + (the bim ifc system type of discipline systemValue's discipline)) + (the string form of ".)"))
+                set gatherBody to ((((the string form of "IFCDISTRIBUTIONSYSTEM(") + (the bim global id seeded (writer's projectSeed) for kind 43 of systemValue's id)) + (the string form of ",$,")) + (the bim label text of systemValue's name)) + (((the string form of ",$,$,$,.") + (the bim ifc system type of discipline systemValue's discipline)) + (the string form of ".)"))
             else:
                 set groupValue to the item at (groupCursor - (the length of (modelValue's systems's values))) in (modelValue's groups's values)
                 set liveMembers to the bim group members of groupValue's id in modelValue
@@ -460,7 +495,7 @@ local function write bim ifc systems and groups of {bim model record:modelValue}
                     append (the item at memberCursor in liveMembers) to memberIds
                 free liveMembers
                 set gatherId to groupValue's id
-                set gatherBody to ((((the string form of "IFCGROUP(") + (the bim global id for kind 44 of groupValue's id)) + (the string form of ",$,")) + (the bim label text of groupValue's name)) + (the string form of ",$,$)")
+                set gatherBody to ((((the string form of "IFCGROUP(") + (the bim global id seeded (writer's projectSeed) for kind 44 of groupValue's id)) + (the string form of ",$,")) + (the bim label text of groupValue's name)) + (the string form of ",$,$)")
             set assigned to an empty list of an integer
             loop memberCursor from 0 to the length of memberIds:
                 loop ownerCursor from 0 to the length of ownerIds:
@@ -468,7 +503,7 @@ local function write bim ifc systems and groups of {bim model record:modelValue}
                         append (the item at ownerCursor in entityNumbers) to assigned
             if (the length of assigned) > 0:
                 set gatherNumber to write bim entity gatherBody to writer
-                set relationBody to ((the string form of "IFCRELASSIGNSTOGROUP(") + (the bim global id for kind 45 of gatherId)) + ((the string form of ",$,$,$,") + (the bim ifc list of assigned))
+                set relationBody to ((the string form of "IFCRELASSIGNSTOGROUP(") + (the bim global id seeded (writer's projectSeed) for kind 45 of gatherId)) + ((the string form of ",$,$,$,") + (the bim ifc list of assigned))
                 ignore write bim entity ((relationBody + (the string form of ",$,")) + ((the bim reference text of gatherNumber) + (the string form of ")"))) to writer
             free assigned
             free memberIds
@@ -512,7 +547,16 @@ local function the bim lasting global id for kind {integer:kindCode} of {a 64 bi
         set storedId to the bim property value (the string form of "GlobalId") of set (the string form of "IFC attributes") of elementId in modelValue
         if (the length of storedId) = 22:
             return the bim label text of storedId
-        return the bim global id for kind kindCode of elementId
+        return the bim global id seeded (the bim project seed of modelValue) for kind kindCode of elementId
+
+# The GlobalId this export gives element `elementId`, without its quotes, for
+# the IFCX file that holds the same element. Only walls, plates and meshes
+# keep the one they were imported with.
+to get the bim ifc global id for kind {integer:kindCode} of {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    set quotedId to the bim global id seeded (the bim project seed of modelValue) for kind kindCode of elementId
+    if ((kindCode = 6) or (kindCode = 10)) or (kindCode = 33):
+        set quotedId to the bim lasting global id for kind kindCode of elementId in modelValue
+    return the substring of quotedId from 1 spanning ((the length of quotedId) - 2) bytes
 
 # The predefined type that type `typeId` keeps among its IFC attributes (the
 # Dutch library's types keep their template's: ELEMENTEDWALL, BASESLAB),
@@ -551,7 +595,7 @@ local function write bim room quantities of {a 64 bit integer:spaceId} for {inte
         append (write bim entity (((the string form of "IFCQUANTITYAREA('GrossFloorArea',$,$,") + (the bim real text of floorArea)) + (the string form of ",$)")) to writer) to measures
         append (write bim entity (((the string form of "IFCQUANTITYLENGTH('Height',$,$,") + (the bim real text of clearHeight)) + (the string form of ",$)")) to writer) to measures
         append (write bim entity (((the string form of "IFCQUANTITYVOLUME('NetVolume',$,$,") + (the bim real text of (floorArea * clearHeight))) + (the string form of ",$)")) to writer) to measures
-        set quantitySet to write bim entity ((((the string form of "IFCELEMENTQUANTITY(") + (the bim global id for kind 34 of spaceId)) + (the string form of ",$,'Qto_SpaceBaseQuantities',$,$,")) + ((the bim ifc list of measures) + (the string form of ")"))) to writer
+        set quantitySet to write bim entity ((((the string form of "IFCELEMENTQUANTITY(") + (the bim global id seeded (writer's projectSeed) for kind 34 of spaceId)) + (the string form of ",$,'Qto_SpaceBaseQuantities',$,$,")) + ((the bim ifc list of measures) + (the string form of ")"))) to writer
         free measures
         set measured to an empty list of an integer
         append spaceNumber to measured
@@ -568,9 +612,9 @@ local function write bim acting organisation {a string:actorName} as {a string:r
             return nothing
         set roleNumber to write bim entity (((the string form of "IFCACTORROLE(.") + roleName) + (the string form of ".,$,$)")) to writer
         set companyNumber to write bim entity (((the string form of "IFCORGANIZATION($,") + (the bim label text of actorName)) + (((the string form of ",$,(") + (the bim reference text of roleNumber)) + (the string form of "),$)"))) to writer
-        set actorBody to ((the string form of "IFCACTOR(") + (the bim global id for kind 17 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of actorName))
+        set actorBody to ((the string form of "IFCACTOR(") + (the bim global id seeded (writer's projectSeed) for kind 17 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of actorName))
         set actorNumber to write bim entity (((actorBody + (the string form of ",$,$,")) + (the bim reference text of companyNumber)) + (the string form of ")")) to writer
-        set assignment to ((the string form of "IFCRELASSIGNSTOACTOR(") + (the bim global id for kind 18 of (ordinal as a 64 bit integer))) + ((the string form of ",$,$,$,(") + (the bim reference text of projectNumber))
+        set assignment to ((the string form of "IFCRELASSIGNSTOACTOR(") + (the bim global id seeded (writer's projectSeed) for kind 18 of (ordinal as a 64 bit integer))) + ((the string form of ",$,$,$,(") + (the bim reference text of projectNumber))
         ignore write bim entity (((assignment + (the string form of "),$,")) + (the bim reference text of actorNumber)) + (((the string form of ",") + (the bim reference text of roleNumber)) + (the string form of ")"))) to writer
 
 # Whether a property's value of IFC type `typeName` is written quoted (a
@@ -745,7 +789,7 @@ local function the bim pset entity {a string:wantedSet} of {a pointer to a list:
             if (entry's setName = wantedSet) and ((statusGiven = false) or (entry's name != (the string form of "Status"))):
                 set propertyBody to ((the string form of "IFCPROPERTYSINGLEVALUE(") + (the bim label text of entry's name)) + (the string form of ",$,")
                 append (write bim entity ((propertyBody + (the written bim pset value of entry)) + (the string form of ",$)")) to writer) to propertyNumbers
-        set setBody to ((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 50 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,")
+        set setBody to ((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 50 of ((writer's nextEntity - writer's axisEntities) as a 64 bit integer))) + (the string form of ",$,")
         set psetNumber to write bim entity ((((setBody + (the bim label text of wantedSet)) + (the string form of ",$,")) + (the bim ifc list of propertyNumbers)) + (the string form of ")")) to writer
         free propertyNumbers
         return psetNumber
@@ -840,7 +884,7 @@ local function write bim profile of linear type {bim linear type record:linearTy
 # (OBS_WallTopConstraint): Up to level or Attached, the level's name or the
 # plate's id (the plates' ids, comma-separated, for a top attached to
 # several), and the top offset. The wall's body is as computed; the IfcX
-# file keeps the constraint itself (`openbim::settings`).
+# file keeps the constraint itself (`openaec::open-bim-studio::settings`).
 local function write bim top constraint of {bim wall record:wallValue} for {integer:entityNumber} in {bim model record:modelValue} with {a pointer to a bim step writer record:writer}:
     execute:
         set topTarget to the bim top constraint of wall wallValue in modelValue
@@ -864,7 +908,7 @@ local function write bim top constraint of {bim wall record:wallValue} for {inte
         append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('TopConstraint',$,IFCLABEL(") + (the bim label text of constraintText)) + (the string form of "),$)")) to writer) to constraintValues
         append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('TopTarget',$,IFCLABEL(") + (the bim label text of targetText)) + (the string form of "),$)")) to writer) to constraintValues
         append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('TopOffset',$,IFCLENGTHMEASURE(") + (the bim real text of (the bim top offset of wall wallValue's id in modelValue))) + (the string form of "),$)")) to writer) to constraintValues
-        set constraintSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 16 of wallValue's id)) + (the string form of ",$,'OBS_WallTopConstraint',$,")) + ((the bim ifc list of constraintValues) + (the string form of ")"))) to writer
+        set constraintSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 16 of wallValue's id)) + (the string form of ",$,'OBS_WallTopConstraint',$,")) + ((the bim ifc list of constraintValues) + (the string form of ")"))) to writer
         free constraintValues
         set definedList to an empty list of an integer
         append entityNumber to definedList
@@ -1024,7 +1068,7 @@ local function the bim ifc rebar assembly of {integer:ownerNumber} keyed {a 64 b
             if ((the item at assemblyCursor in (sink's ownerNumbers's values)) = ownerNumber) and ((the item at assemblyCursor in (sink's storeyPositions's values)) = storeyPosition):
                 return assemblyCursor
         set assemblyLocal to the bim ifc placement at height 0.0 relative to (the item at storeyPosition in placements) in writer
-        set assemblyBody to ((the string form of "IFCELEMENTASSEMBLY(") + (the bim global id for kind 61 of ownerKey)) + (the string form of ",$,'Reinforcement',$,$,")
+        set assemblyBody to ((the string form of "IFCELEMENTASSEMBLY(") + (the bim global id seeded (writer's projectSeed) for kind 61 of ownerKey)) + (the string form of ",$,'Reinforcement',$,$,")
         set assemblyNumber to write bim entity ((assemblyBody + (the bim reference text of assemblyLocal)) + (the string form of ",$,$,.FACTORY.,.REINFORCEMENT_UNIT.)")) to writer
         append ownerNumber to (sink's ownerNumbers's values)
         append storeyPosition to (sink's storeyPositions's values)
@@ -1064,11 +1108,11 @@ local function the bim ifc rebar type of {reinforcement bar:barValue} in {reinfo
         set typeBody to the string form of ""
         if spec's kind = 6:
             set sectionArea to the reinforcement strand area of barValue's diameter
-            set typeBody to ((the string form of "IFCTENDONTYPE(") + (the bim global id for kind 64 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+            set typeBody to ((the string form of "IFCTENDONTYPE(") + (the bim global id seeded (writer's projectSeed) for kind 64 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of barValue's mark))
             set typeBody to (typeBody + (the string form of ",$,$,$,$,$,'Strand',.STRAND.,")) + ((the bim short real text of barValue's diameter) + (the string form of ","))
             set typeBody to (typeBody + (the uppercase form of (the bim real text of sectionArea))) + (the string form of ",$)")
         else:
-            set typeBody to ((the string form of "IFCREINFORCINGBARTYPE(") + (the bim global id for kind 62 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+            set typeBody to ((the string form of "IFCREINFORCINGBARTYPE(") + (the bim global id seeded (writer's projectSeed) for kind 62 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of barValue's mark))
             set typeBody to ((typeBody + (the string form of ",$,$,$,$,$,")) + (the bim label text of (the bim ifc bar shape name of barValue in spec))) + ((the string form of ",") + (the bim ifc bar type of barValue in spec))
             set typeBody to ((typeBody + (the string form of ",")) + (the bim short real text of barValue's diameter)) + (((the string form of ",") + (the uppercase form of (the bim real text of sectionArea))) + (the string form of ",$,"))
             set typeBody to (typeBody + (the bim ifc bar surface of steelText)) + (the string form of ",$,$)")
@@ -1101,13 +1145,13 @@ local function write bim ifc bars of {reinforcement result:generated} for {reinf
             set barBody to the string form of ""
             if spec's kind = 6:
                 set strandArea to the reinforcement strand area of barValue's diameter
-                set barBody to ((the string form of "IFCTENDON(") + (the bim global id for kind 63 of barSerial)) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+                set barBody to ((the string form of "IFCTENDON(") + (the bim global id seeded (writer's projectSeed) for kind 63 of barSerial)) + ((the string form of ",$,") + (the bim label text of barValue's mark))
                 set barBody to ((barBody + (the string form of ",$,$,")) + (the bim reference text of barLocal)) + (((the string form of ",") + (the bim reference text of barShape)) + (the string form of ","))
                 set barBody to ((barBody + tagText) + (the string form of ",")) + ((the bim label text of steelText) + (the string form of ",.STRAND.,"))
                 set barBody to ((barBody + (the bim short real text of barValue's diameter)) + (the string form of ",")) + ((the uppercase form of (the bim real text of strandArea)) + (the string form of ","))
                 set barBody to ((barBody + (the uppercase form of (the bim real text of ((spec's prestress * 1000000.0) * strandArea)))) + (the string form of ",")) + ((the bim real text of (spec's prestress * 1000000.0)) + (the string form of ",$,$,$)"))
             else:
-                set barBody to ((the string form of "IFCREINFORCINGBAR(") + (the bim global id for kind 60 of barSerial)) + ((the string form of ",$,") + (the bim label text of barValue's mark))
+                set barBody to ((the string form of "IFCREINFORCINGBAR(") + (the bim global id seeded (writer's projectSeed) for kind 60 of barSerial)) + ((the string form of ",$,") + (the bim label text of barValue's mark))
                 set barBody to ((barBody + (the string form of ",$,$,")) + (the bim reference text of barLocal)) + (((the string form of ",") + (the bim reference text of barShape)) + (the string form of ","))
                 set barBody to ((barBody + tagText) + (the string form of ",")) + ((the bim label text of steelText) + (the string form of ","))
                 set barBody to ((barBody + (the bim short real text of barValue's diameter)) + (the string form of ",")) + ((the uppercase form of (the bim real text of ((barValue's diameter * barValue's diameter) * 0.7853981633974483))) + (the string form of ","))
@@ -1200,7 +1244,7 @@ local function write bim ifc reinforcement of {bim model record:modelValue} plac
                     append (the item at memberCursor in (sink's memberNumbers's values)) to members
             relate bim (the string form of "IFCRELAGGREGATES") named 66 from assemblyNumber to members first true in writer
             free members
-            set assignBody to ((the string form of "IFCRELASSIGNSTOPRODUCT(") + (the bim global id for kind 67 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,(")
+            set assignBody to ((the string form of "IFCRELASSIGNSTOPRODUCT(") + (the bim global id seeded (writer's projectSeed) for kind 67 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,(")
             set assignBody to ((assignBody + (the bim reference text of assemblyNumber)) + (the string form of "),$,")) + ((the bim reference text of (the item at assemblyCursor in (sink's ownerNumbers's values))) + (the string form of ")"))
             ignore write bim entity assignBody to writer
         loop looseCursor from 0 to the length of (sink's looseNumbers's values):
@@ -1645,7 +1689,7 @@ local function the bim ifc steel plate type {a string:roleName} sized {a 64 bit 
         if (the length of holeList) > 0:
             set typeName to ((typeName + (the string form of ", ")) + (the string form of (the length of holeList))) + (the string form of " holes")
         set ordinal to the length of (sink's typeKeys's values)
-        set typeBody to ((the string form of "IFCPLATETYPE(") + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
+        set typeBody to ((the string form of "IFCPLATETYPE(") + (the bim global id seeded (writer's projectSeed) for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
         set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + ((the string form of "),$,") + (the bim label text of roleName))
         set typeBody to ((typeBody + (the string form of ",")) + (the bim ifc steel plate predefined of roleName in schema43 writer's schema43)) + (the string form of ")")
         set typeNumber to write bim entity typeBody to writer
@@ -1684,7 +1728,7 @@ local function the bim ifc steel weld type {integer:weldKind} sized {a 64 bit fl
             set elementName to the string form of "ButtWeld"
         set typeName to ((weldName + (the string form of " ")) + (the bim millimetre text of legSize)) + ((the string form of " x ") + (the bim millimetre text of runLength))
         set ordinal to the length of (sink's typeKeys's values)
-        set typeBody to ((the string form of "IFCFASTENERTYPE(") + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
+        set typeBody to ((the string form of "IFCFASTENERTYPE(") + (the bim global id seeded (writer's projectSeed) for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
         set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + ((the string form of "),$,") + (the bim label text of elementName))
         set typeNumber to write bim entity (typeBody + (the string form of ",.WELD.)")) to writer
         return keep bim ifc shared type typeNumber named typeName keyed keyText placing mapNumber of materialName into sink with writer
@@ -1816,7 +1860,7 @@ local function the bim ifc steel property {a string:propertyName} valued {a stri
 # Property set `setName` of `propertyNumbers`: its entity.
 local function the bim ifc steel property set {a string:setName} of {a pointer to a list:propertyNumbers} with {a pointer to a bim step writer record:writer}:
     execute:
-        set setBody to ((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 90 of ((writer's nextEntity) as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of setName))
+        set setBody to ((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 90 of ((writer's nextEntity) as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of setName))
         return write bim entity ((setBody + (the string form of ",$,")) + ((the bim ifc list of propertyNumbers) + (the string form of ")"))) to writer
 
 # The IfcMechanicalFastenerType of fasteners like `fastenerValue` (kind,
@@ -1884,7 +1928,7 @@ local function the bim ifc steel fastener type of {connection fastener:fastenerV
         append (the bim ifc steel property set (the string form of "OBS_Fastener") of ownNumbers with writer) to psetNumbers
         free ownNumbers
         set ordinal to the length of (sink's typeKeys's values)
-        set typeBody to ((the string form of "IFCMECHANICALFASTENERTYPE(") + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
+        set typeBody to ((the string form of "IFCMECHANICALFASTENERTYPE(") + (the bim global id seeded (writer's projectSeed) for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of typeName))
         set typeBody to ((typeBody + (the string form of ",$,$,")) + (the bim ifc list of psetNumbers)) + ((the string form of ",(") + (the bim reference text of mapNumber))
         set typeBody to ((typeBody + (the string form of "),$,")) + (the bim label text of fastenerWord)) + ((the string form of ",") + (the bim ifc steel fastener predefined of fastenerValue's kind))
         set typeBody to ((typeBody + (the string form of ",")) + (the bim short real text of fastenerValue's diameter)) + (((the string form of ",") + (the bim short real text of fastenerValue's length)) + (the string form of ")"))
@@ -1900,7 +1944,7 @@ local function the bim ifc steel fastener occurrence of {connection fastener:fas
         set objectText to the string form of "$"
         if predefinedText = (the string form of ".USERDEFINED."):
             set objectText to the bim label text of (the bim ifc steel fastener word of fastenerValue's kind)
-        set body to ((the string form of "IFCMECHANICALFASTENER(") + (the bim global id for kind kindCode of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
+        set body to ((the string form of "IFCMECHANICALFASTENER(") + (the bim global id seeded (writer's projectSeed) for kind kindCode of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
         set body to ((body + (the string form of ",$,")) + objectText) + (((the string form of ",") + (the bim reference text of placement)) + (the string form of ","))
         set body to ((body + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values)))) + (the string form of ",$,")) + ((the bim short real text of fastenerValue's diameter) + (the string form of ","))
         set fastenerNumber to write bim entity (((body + (the bim short real text of fastenerValue's length)) + (the string form of ",")) + (predefinedText + (the string form of ")"))) to writer
@@ -1946,7 +1990,7 @@ local function write bim ifc steel connection {connection definition:spec} of {b
         set assemblyPlace to the string form of ".FACTORY."
         if (the length of (generated's fasteners's values)) > 0:
             set assemblyPlace to the string form of ".SITE."
-        set assemblyBody to ((the string form of "IFCELEMENTASSEMBLY(") + (the bim global id for kind 89 of spec's id)) + ((the string form of ",$,") + (the bim label text of spec's name))
+        set assemblyBody to ((the string form of "IFCELEMENTASSEMBLY(") + (the bim global id seeded (writer's projectSeed) for kind 89 of spec's id)) + ((the string form of ",$,") + (the bim label text of spec's name))
         set assemblyBody to ((assemblyBody + (the string form of ",$,")) + (the bim label text of objectText)) + (((the string form of ",") + (the bim reference text of assemblyLocal)) + (the string form of ",$,$,"))
         set assemblyNumber to write bim entity (assemblyBody + (assemblyPlace + (the string form of ",.USERDEFINED.)"))) to writer
         append assemblyNumber to containedNumbers
@@ -1974,7 +2018,7 @@ local function write bim ifc steel connection {connection definition:spec} of {b
                 set typeIndex to the bim ifc steel plate type roleName sized plateWidth by plateDepth thick (pieceFrame's length) holed plateHoles of materialName into sink with writer
                 free plateHoles
                 set plateLocal to the bim ifc shared placement at pieceStart along pieceFrame's along across pieceFrame's widthAxis relative to assemblyLocal into sink with writer
-                set plateBody to ((the string form of "IFCPLATE(") + (the bim global id for kind 86 of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
+                set plateBody to ((the string form of "IFCPLATE(") + (the bim global id seeded (writer's projectSeed) for kind 86 of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
                 set plateBody to ((plateBody + (the string form of ",$,$,")) + (the bim reference text of plateLocal)) + ((the string form of ",") + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values))))
                 set plateNumber to write bim entity (plateBody + (the string form of ",$,$)")) to writer
                 note bim ifc shared occurrence plateNumber of typeIndex in sink
@@ -1986,7 +2030,7 @@ local function write bim ifc steel connection {connection definition:spec} of {b
                     set weldKind to 5
                 set typeIndex to the bim ifc steel weld type weldKind sized (piece's kind's width) long (pieceFrame's length) of materialName into sink with writer
                 set weldLocal to the bim ifc shared placement at pieceStart along pieceFrame's along across pieceFrame's widthAxis relative to assemblyLocal into sink with writer
-                set weldBody to ((the string form of "IFCFASTENER(") + (the bim global id for kind 87 of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
+                set weldBody to ((the string form of "IFCFASTENER(") + (the bim global id seeded (writer's projectSeed) for kind 87 of serial)) + ((the string form of ",$,") + (the bim label text of (the item at typeIndex in (sink's typeNames's values))))
                 set weldBody to ((weldBody + (the string form of ",$,$,")) + (the bim reference text of weldLocal)) + ((the string form of ",") + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values))))
                 set weldNumber to write bim entity (weldBody + (the string form of ",$,.WELD.)")) to writer
                 note bim ifc shared occurrence weldNumber of typeIndex in sink
@@ -2008,11 +2052,11 @@ local function write bim ifc steel connection {connection definition:spec} of {b
         if (the length of (spec's members's values)) >= 2:
             set secondaryNumber to the bim ifc entity of (the item at 1 in (spec's members's values))'s elementId among ownerIds numbered ownerEntities
             if (primaryNumber > 0) and (secondaryNumber > 0):
-                set connectionBody to ((the string form of "IFCRELCONNECTSWITHREALIZINGELEMENTS(") + (the bim global id for kind 81 of spec's id)) + ((the string form of ",$,") + (the bim label text of spec's name))
+                set connectionBody to ((the string form of "IFCRELCONNECTSWITHREALIZINGELEMENTS(") + (the bim global id seeded (writer's projectSeed) for kind 81 of spec's id)) + ((the string form of ",$,") + (the bim label text of spec's name))
                 set connectionBody to ((connectionBody + (the string form of ",$,$,")) + (the bim reference text of primaryNumber)) + (((the string form of ",") + (the bim reference text of secondaryNumber)) + (the string form of ",("))
                 ignore write bim entity ((connectionBody + (the bim reference text of assemblyNumber)) + (((the string form of "),") + (the bim label text of objectText)) + (the string form of ")"))) to writer
         else if primaryNumber > 0:
-            set assignBody to ((the string form of "IFCRELASSIGNSTOPRODUCT(") + (the bim global id for kind 82 of spec's id)) + (the string form of ",$,$,$,(")
+            set assignBody to ((the string form of "IFCRELASSIGNSTOPRODUCT(") + (the bim global id seeded (writer's projectSeed) for kind 82 of spec's id)) + (the string form of ",$,$,$,(")
             ignore write bim entity (((assignBody + (the bim reference text of assemblyNumber)) + (the string form of "),$,")) + ((the bim reference text of primaryNumber) + (the string form of ")"))) to writer
 
 # Every steel connection of `modelValue` with parts (Complex or
@@ -2067,7 +2111,7 @@ local function write bim ifc roof opening of light {bim instance record:instance
         set openingShape to the bim ifc extrusion through corners depth ((highest - lowest) + 0.1) in context (sink's context) with writer
         free corners
         set openingLocal to the bim ifc placement at height ((lowest - storeyElevation) - 0.05) relative to (the item at storeyFound's position in placements) in writer
-        set openingBody to ((the string form of "IFCOPENINGELEMENT(") + (the bim global id for kind 7 of instanceValue's id)) + (the string form of ",$,'Roof light opening',$,$,")
+        set openingBody to ((the string form of "IFCOPENINGELEMENT(") + (the bim global id seeded (writer's projectSeed) for kind 7 of instanceValue's id)) + (the string form of ",$,'Roof light opening',$,$,")
         set openingBody to (((openingBody + (the bim reference text of openingLocal)) + (the string form of ",")) + (the bim reference text of openingShape)) + (the string form of ",$,.OPENING.)")
         set openingNumber to write bim entity openingBody to writer
         relate bim single (the string form of "IFCRELVOIDSELEMENT") named 26 from roofNumber to openingNumber in writer
@@ -2092,7 +2136,7 @@ local function write bim equipment settings of type {a 64 bit integer:componentI
             set valueBody to ((the string form of "IFCPROPERTYSINGLEVALUE(") + (the bim label text of (the item at nameCursor in propertyNames))) + (the string form of ",$,IFCINTEGER(")
             append (write bim entity ((valueBody + (the string form of millimetres)) + (the string form of "),$)")) to writer) to settingValues
         free propertyNames
-        set settingSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 110 of instanceId)) + (the string form of ",$,'OBS_Equipment',$,")) + ((the bim ifc list of settingValues) + (the string form of ")"))) to writer
+        set settingSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 110 of instanceId)) + (the string form of ",$,'OBS_Equipment',$,")) + ((the bim ifc list of settingValues) + (the string form of ")"))) to writer
         free settingValues
         set definedList to an empty list of an integer
         append entityNumber to definedList
@@ -2157,10 +2201,10 @@ local function write bim assembly parameters of {a 64 bit integer:elementId} for
             append (the bim ifc parameter (the string form of "Height") labelled (the bim real text of railingValue's height) with writer) to valueNumbers
             append (the bim ifc parameter (the string form of "Material") labelled railingValue's material with writer) to valueNumbers
             if (the bim stair index of railingValue's hostId in modelValue)'s valid:
-                set hostGuid to the bim global id for kind 31 of railingValue's hostId
+                set hostGuid to the bim global id seeded (writer's projectSeed) for kind 31 of railingValue's hostId
                 append (the bim ifc parameter (the string form of "Host") labelled (the substring of hostGuid from 1 spanning 22 bytes) with writer) to valueNumbers
         if (the length of valueNumbers) > 0:
-            set parameterSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 112 of elementId)) + (((the string form of ",$,") + (the bim label text of setName)) + (the string form of ",$,"))) + ((the bim ifc list of valueNumbers) + (the string form of ")"))) to writer
+            set parameterSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (writer's projectSeed) for kind 112 of elementId)) + (((the string form of ",$,") + (the bim label text of setName)) + (the string form of ",$,"))) + ((the bim ifc list of valueNumbers) + (the string form of ")"))) to writer
             set definedList to an empty list of an integer
             append entityNumber to definedList
             relate bim (the string form of "IFCRELDEFINESBYPROPERTIES") named 113 from parameterSet to definedList first false in writer
@@ -2225,7 +2269,7 @@ local function the bim ifc port at {cad vector3:spot} pointing {cad vector3:dire
         set systemText to the string form of "$"
         if disciplineCode > 0:
             set systemText to ((the string form of ".") + (the bim ifc system type of discipline disciplineCode)) + (the string form of ".")
-        set portBody to ((the string form of "IFCDISTRIBUTIONPORT(") + (the bim global id for kind kindCode of key)) + (the string form of ",$,'Port',$,$,")
+        set portBody to ((the string form of "IFCDISTRIBUTIONPORT(") + (the bim global id seeded (writer's projectSeed) for kind kindCode of key)) + (the string form of ",$,'Port',$,$,")
         set portBody to ((portBody + (the bim reference text of portLocal)) + (the string form of ",$,.")) + ((flowWord + (the string form of ".,.")) + ((portWord + (the string form of ".,")) + (systemText + (the string form of ")"))))
         return write bim entity portBody to writer
 
@@ -2290,7 +2334,7 @@ local function write bim ifc ports of {bim model record:modelValue} placed in {a
                     if ((the item at later in (servicesNetwork's connectors's values))'s elementId = elementId) and ((the item at later in portNumbers) > 0):
                         append (the item at later in portNumbers) to nested
                 if (the length of nested) > 0:
-                    set nestBody to ((the string form of "IFCRELNESTS(") + (the bim global id for kind 98 of elementId)) + (the string form of ",$,'Ports',$,")
+                    set nestBody to ((the string form of "IFCRELNESTS(") + (the bim global id seeded (writer's projectSeed) for kind 98 of elementId)) + (the string form of ",$,'Ports',$,")
                     ignore write bim entity ((((nestBody + (the bim reference text of ownerNumber)) + (the string form of ",")) + (the bim ifc list of nested)) + (the string form of ")")) to writer
                 free nested
         # Fittings at their nodes, and the ports that meet connected.
@@ -2312,7 +2356,7 @@ local function write bim ifc ports of {bim model record:modelValue} placed in {a
                 set fittingLocal to the bim ifc placement at height (0.0 - storeyElevation) relative to (the item at 0 in placements) in writer
                 set fittingClass to the uppercase form of (the bim ifc class of fitting on role fittingValue's role)
                 set fittingName to the bim name of fitting fittingValue's kind
-                set fittingBody to ((fittingClass + (the string form of "(")) + (the bim global id for kind 96 of (nodeCursor as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of fittingName))
+                set fittingBody to ((fittingClass + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind 96 of (nodeCursor as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of fittingName))
                 set fittingBody to ((fittingBody + (the string form of ",$,$,")) + (the bim reference text of fittingLocal)) + (((the string form of ",") + (the bim reference text of fittingShape)) + (((the string form of ",$,.") + (the bim ifc type of fitting fittingValue's kind)) + (the string form of ".)")))
                 set fittingNumber to write bim entity fittingBody to writer
                 append fittingNumber to containedNumbers
@@ -2329,16 +2373,16 @@ local function write bim ifc ports of {bim model record:modelValue} placed in {a
                     append fittingPort to fittingPorts
                     set elementPort to the item at connectorIndex in portNumbers
                     if elementPort > 0:
-                        set connectBody to ((the string form of "IFCRELCONNECTSPORTS(") + (the bim global id for kind 99 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,")
+                        set connectBody to ((the string form of "IFCRELCONNECTSPORTS(") + (the bim global id seeded (writer's projectSeed) for kind 99 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,")
                         ignore write bim entity ((((connectBody + (the bim reference text of elementPort)) + (the string form of ",")) + (the bim reference text of fittingPort)) + (the string form of ",$)")) to writer
-                set nestBody to ((the string form of "IFCRELNESTS(") + (the bim global id for kind 100 of (nodeCursor as a 64 bit integer))) + (the string form of ",$,'Ports',$,")
+                set nestBody to ((the string form of "IFCRELNESTS(") + (the bim global id seeded (writer's projectSeed) for kind 100 of (nodeCursor as a 64 bit integer))) + (the string form of ",$,'Ports',$,")
                 ignore write bim entity ((((nestBody + (the bim reference text of fittingNumber)) + (the string form of ",")) + (the bim ifc list of fittingPorts)) + (the string form of ")")) to writer
                 free fittingPorts
             else if memberCount = 2:
                 set firstPort to the item at (the item at 0 in (networkNode's connectors's values)) in portNumbers
                 set secondPort to the item at (the item at 1 in (networkNode's connectors's values)) in portNumbers
                 if (firstPort > 0) and (secondPort > 0):
-                    set connectBody to ((the string form of "IFCRELCONNECTSPORTS(") + (the bim global id for kind 99 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,")
+                    set connectBody to ((the string form of "IFCRELCONNECTSPORTS(") + (the bim global id seeded (writer's projectSeed) for kind 99 of ((writer's nextEntity) as a 64 bit integer))) + (the string form of ",$,$,$,")
                     ignore write bim entity ((((connectBody + (the bim reference text of firstPort)) + (the string form of ",")) + (the bim reference text of secondPort)) + (the string form of ",$)")) to writer
         free fittingAt
         free portNumbers
@@ -2353,7 +2397,7 @@ local function write bim ifc sketch solids of {bim model record:modelValue} plac
                 if (the length of (sketchValue's points's values)) >= 3:
                     set sketchShape to the bim ifc extrusion through (sketchValue's points's values) depth (the absolute value of sketchValue's height) in context (sink's context) with writer
                     set sketchLocal to the bim ifc placement at height (the minimum of 0.0 and sketchValue's height) relative to (the item at levelFound's position in placements) in writer
-                    set sketchBody to ((the string form of "IFCBUILDINGELEMENTPROXY(") + (the bim global id for kind 92 of sketchValue's id)) + (the string form of ",$,'Sketch solid',$,$,")
+                    set sketchBody to ((the string form of "IFCBUILDINGELEMENTPROXY(") + (the bim global id seeded (writer's projectSeed) for kind 92 of sketchValue's id)) + (the string form of ",$,'Sketch solid',$,$,")
                     set sketchBody to ((sketchBody + (the bim reference text of sketchLocal)) + (the string form of ",")) + ((the bim reference text of sketchShape) + (the string form of ",$,.NOTDEFINED.)"))
                     append (write bim entity sketchBody to writer) to containedNumbers
                     append sketchValue's id to containedOwners
@@ -2394,12 +2438,12 @@ local function write bim ifc sketch solids of {bim model record:modelValue} plac
                             set mapNumber to the bim ifc shared map of items as (the string form of "Tessellation") into sink with writer
                             free items
                             set ordinal to the length of (sink's typeKeys's values)
-                            set typeBody to ((occurrenceEntity + (the string form of "TYPE(")) + (the bim global id for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of definition's name))
+                            set typeBody to ((occurrenceEntity + (the string form of "TYPE(")) + (the bim global id seeded (writer's projectSeed) for kind 85 of (ordinal as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of definition's name))
                             set typeBody to ((typeBody + (the string form of ",$,$,$,(")) + (the bim reference text of mapNumber)) + (((the string form of "),$,$,.") + predefinedWord) + (the bim ifc type tail of equipment equipmentKind))
                             set typeNumber to write bim entity typeBody to writer
                             set typeIndex to keep bim ifc shared type typeNumber named definition's name keyed keyText placing mapNumber of (the string form of "") into sink with writer
                     if typeIndex >= 0:
-                        set proxyBody to ((occurrenceEntity + (the string form of "(")) + (the bim global id for kind 91 of instanceValue's id)) + ((the string form of ",$,") + (the bim label text of definition's name))
+                        set proxyBody to ((occurrenceEntity + (the string form of "(")) + (the bim global id seeded (writer's projectSeed) for kind 91 of instanceValue's id)) + ((the string form of ",$,") + (the bim label text of definition's name))
                         set proxyBody to ((proxyBody + (the string form of ",$,$,")) + (the bim reference text of instanceLocal)) + ((the string form of ",") + (the bim reference text of (the item at typeIndex in (sink's typeShapes's values))))
                         # A window (a roof light) also has its overall height
                         # and width before its predefined type.
@@ -2428,6 +2472,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
     execute:
         set writer to a new bim step writer
         set writer's schema43 to use43
+        set writer's projectSeed to the bim project seed of modelValue
         set w to the address of writer
         set lengthUnit to write bim entity (the string form of "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)") to w
         set areaUnit to write bim entity (the string form of "IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.)") to w
@@ -2475,7 +2520,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
             set projectLabel to projectName
         if (the length of projectLabel) = 0:
             set projectLabel to the string form of "Open BIM Studio"
-        set projectBody to ((the string form of "IFCPROJECT(") + (the bim global id for kind 1 of (1 as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of projectLabel))
+        set projectBody to ((the string form of "IFCPROJECT(") + (the bim global id seeded (w's projectSeed) for kind 1 of (1 as a 64 bit integer))) + ((the string form of ",$,") + (the bim label text of projectLabel))
         set projectPhase to the bim project text (bim project phase field) of modelValue
         set clientName to the bim project text (bim project client field) of modelValue
         set architectName to the bim project text (bim project architect field) of modelValue
@@ -2486,9 +2531,9 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
         write bim acting organisation clientName as (the string form of "CLIENT") numbered 1 for project in w
         write bim acting organisation architectName as (the string form of "ARCHITECT") numbered 2 for project in w
         set sitePlacement to the bim ifc placement at height 0.0 relative to 0 in w
-        set site to write bim entity (((the string form of "IFCSITE(") + (the bim global id for kind 2 of (1 as a 64 bit integer))) + (((the string form of ",$,'Site',$,$,") + (the bim reference text of sitePlacement)) + (the string form of ",$,$,.ELEMENT.,$,$,$,$,$)"))) to w
+        set site to write bim entity (((the string form of "IFCSITE(") + (the bim global id seeded (w's projectSeed) for kind 2 of (1 as a 64 bit integer))) + (((the string form of ",$,'Site',$,$,") + (the bim reference text of sitePlacement)) + (the string form of ",$,$,.ELEMENT.,$,$,$,$,$)"))) to w
         set buildingPlacement to the bim ifc placement at height 0.0 relative to sitePlacement in w
-        set building to write bim entity (((the string form of "IFCBUILDING(") + (the bim global id for kind 3 of (1 as a 64 bit integer))) + (((the string form of ",$,'Building',$,$,") + (the bim reference text of buildingPlacement)) + (the string form of ",$,$,.ELEMENT.,$,$,$)"))) to w
+        set building to write bim entity (((the string form of "IFCBUILDING(") + (the bim global id seeded (w's projectSeed) for kind 3 of (1 as a 64 bit integer))) + (((the string form of ",$,'Building',$,$,") + (the bim reference text of buildingPlacement)) + (the string form of ",$,$,.ELEMENT.,$,$,$)"))) to w
         set siteList to an empty list of an integer
         append site to siteList
         relate bim (the string form of "IFCRELAGGREGATES") named 20 from project to siteList first true in w
@@ -2500,9 +2545,9 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
         append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('LengthDecimals',$,IFCINTEGER(") + (the string form of (the bim project decimals of modelValue))) + (the string form of "),$)")) to w) to settingValues
         append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('AreaUnit',$,IFCLABEL('") + (the bim name of area unit ((the bim project setting (bim project area unit setting) in modelValue or (0 as a 64 bit integer)) as an integer))) + (the string form of "'),$)")) to w) to settingValues
         append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('AngleUnit',$,IFCLABEL('") + (the bim name of angle unit ((the bim project setting (bim project angle unit setting) in modelValue or (0 as a 64 bit integer)) as an integer))) + (the string form of "'),$)")) to w) to settingValues
-        set settingsSet to write bim entity (((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 12 of (1 as a 64 bit integer))) + (((the string form of ",$,'OBS_ProjectSettings',$,") + (the bim ifc list of settingValues)) + (the string form of ")"))) to w
+        set settingsSet to write bim entity (((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (w's projectSeed) for kind 12 of (1 as a 64 bit integer))) + (((the string form of ",$,'OBS_ProjectSettings',$,") + (the bim ifc list of settingValues)) + (the string form of ")"))) to w
         free settingValues
-        ignore write bim entity (((the string form of "IFCRELDEFINESBYPROPERTIES(") + (the bim global id for kind 13 of (1 as a 64 bit integer))) + ((((the string form of ",$,$,$,(") + (the bim reference text of project)) + (the string form of "),")) + ((the bim reference text of settingsSet) + (the string form of ")")))) to w
+        ignore write bim entity (((the string form of "IFCRELDEFINESBYPROPERTIES(") + (the bim global id seeded (w's projectSeed) for kind 13 of (1 as a 64 bit integer))) + ((((the string form of ",$,$,$,(") + (the bim reference text of project)) + (the string form of "),")) + ((the bim reference text of settingsSet) + (the string form of ")")))) to w
         set buildingList to an empty list of an integer
         append building to buildingList
         relate bim (the string form of "IFCRELAGGREGATES") named 21 from site to buildingList first true in w
@@ -2519,7 +2564,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
             # attributes") since the level has no field for them.
             set storeyNote to the bim optional step string of (the bim property value (the string form of "Description") of set (the string form of "IFC attributes") of levelValue's id in modelValue)
             set storeyLongName to the bim optional step string of (the bim property value (the string form of "LongName") of set (the string form of "IFC attributes") of levelValue's id in modelValue)
-            set storeyBody to ((the string form of "IFCBUILDINGSTOREY(") + (the bim global id for kind 4 of levelValue's id)) + (the string form of ",$,")
+            set storeyBody to ((the string form of "IFCBUILDINGSTOREY(") + (the bim global id seeded (w's projectSeed) for kind 4 of levelValue's id)) + (the string form of ",$,")
             set storeyBody to ((((storeyBody + (the bim label text of levelValue's name)) + (the string form of ",")) + storeyNote) + (the string form of ",$,")) + (the bim reference text of placement)
             set storeyBody to ((storeyBody + (the string form of ",$,")) + storeyLongName) + (the string form of ",.ELEMENT.,")
             append (write bim entity ((storeyBody + (the bim real text of levelValue's elevation)) + (the string form of ")")) to w) to storeyNumbers
@@ -2545,7 +2590,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
             set layerSet to write bim entity ((((the string form of "IFCMATERIALLAYERSET(") + (the bim ifc list of layerNumbers)) + (the string form of ",")) + ((the bim label text of wallType's name) + (the string form of ",$)"))) to w
             free layerNumbers
             set typeClass to (the uppercase form of (the bim ifc class of planar role wallType's role)) + (the string form of "TYPE(")
-            set typeBody to (typeClass + (the bim global id for kind 5 of wallType's id)) + (the string form of ",$,")
+            set typeBody to (typeClass + (the bim global id seeded (w's projectSeed) for kind 5 of wallType's id)) + (the string form of ",$,")
             set predefined to the bim kept predefined type of wallType's id in modelValue or (the bim ifc predefined type of planar role wallType's role)
             set typeNumber to write bim entity ((typeBody + (the bim label text of wallType's name)) + ((the string form of ",$,$,$,$,$,$,.") + (predefined + (the string form of ".)")))) to w
             set typeList to an empty list of an integer
@@ -2581,7 +2626,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
             set profileSet to write bim entity ((((the string form of "IFCMATERIALPROFILESET(") + (the bim label text of linearType's name)) + (the string form of ",$,(")) + ((the bim reference text of materialProfile) + (the string form of "),$)"))) to w
             set typePsets to the bim type property sets of linearType's id in modelValue with w
             set typeClass to (the uppercase form of (the bim ifc class of linear type linearType in modelValue)) + (the string form of "TYPE(")
-            set typeBody to (typeClass + (the bim global id for kind 5 of linearType's id)) + (the string form of ",$,")
+            set typeBody to (typeClass + (the bim global id seeded (w's projectSeed) for kind 5 of linearType's id)) + (the string form of ",$,")
             set piecePredefined to the bim ifc predefined type of linear type linearType in modelValue
             if (the length of piecePredefined) = 0:
                 set piecePredefined to the string form of "NOTDEFINED"
@@ -2600,7 +2645,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
             if openingType's isDoor:
                 set typeClass to the string form of "IFCDOORTYPE("
                 set typeTail to the string form of ",$,$,$,$,$,$,.DOOR.,.NOTDEFINED.,.F.,$)"
-            set typeBody to (typeClass + (the bim global id for kind 5 of openingType's id)) + (the string form of ",$,")
+            set typeBody to (typeClass + (the bim global id seeded (w's projectSeed) for kind 5 of openingType's id)) + (the string form of ",$,")
             append (write bim entity ((typeBody + (the bim label text of openingType's name)) + typeTail) to w) to typeNumbers
             append openingType's id to exportTypeIds
 
@@ -2609,7 +2654,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
         loop cursor from 0 to the length of (modelValue's slabs's values):
             set plateValue to the item at cursor in (modelValue's slabs's values)
             if (the bim type index of plate plateValue in modelValue)'s valid = false:
-                set typeBody to ((the string form of "IFCSLABTYPE(") + (the bim global id for kind 5 of plateValue's id)) + (the string form of ",$,")
+                set typeBody to ((the string form of "IFCSLABTYPE(") + (the bim global id seeded (w's projectSeed) for kind 5 of plateValue's id)) + (the string form of ",$,")
                 set typeName to (the string form of "Floor ") + (the bim millimetre text of plateValue's thickness)
                 set slabTypeNumber to write bim entity ((typeBody + (the bim label text of typeName)) + (the string form of ",$,$,$,$,$,$,.FLOOR.)")) to w
                 append slabTypeNumber to typeNumbers
@@ -2636,6 +2681,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
             if levelFound's valid and typeFound's valid:
                 set wallPlacement to the item at levelFound's position in storeyPlacements
                 set wallShape to 0
+                set shapedWall to (wallValue's lean != 0.0) or (wallValue's rise != 0.0)
                 set wallLocal to 0
                 # How high `wallLocal` lies above the storey's placement: a
                 # triangulated body stands in the world's heights, an
@@ -2658,9 +2704,13 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 # slope, or a drawn profile) goes out as its solid cut to
                 # the contour, triangulated as it stands; no extrusion of
                 # its height holds it.
-                if (wallShape = 0) and (wallValue's bulge = 0.0):
+                if (wallValue's bulge = 0.0) or shapedWall:
                     set contourCorners to the bim face contour of wallValue's id in modelValue
-                    if (the length of contourCorners) >= 3:
+                    # A straight profiled wall is upright even if it stores lean.
+                    set profiledWall to ((the length of contourCorners) >= 3) and (wallValue's bulge = 0.0)
+                    if profiledWall:
+                        set shapedWall to false
+                    if (wallShape = 0) and (profiledWall or shapedWall):
                         set cutSolid to the bim solid of wallValue in modelValue using joins
                         if cutSolid's status = 0:
                             set contourMesh to an empty fast mesh
@@ -2751,13 +2801,35 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                             append (a cad vector2 with x (right's x + (reach * normal's x)) and y (right's y + (reach * normal's y))) to box
                             append (a cad vector2 with x (right's x - (reach * normal's x)) and y (right's y - (reach * normal's y))) to box
                             append (a cad vector2 with x (left's x - (reach * normal's x)) and y (left's y - (reach * normal's y))) to box
-                        set openingShape to the bim ifc extrusion through box depth (the bim rough height of openingType) in context bodyContext with w
+                        set openingShape to 0
+                        set fillingShape to the string form of "$"
+                        if shapedWall:
+                            set voidMesh to the bim shaped opening over box at sill openingType's sill rising (the bim rough height of openingType) in wallValue of modelValue using joins
+                            if (the length of (voidMesh's triangles's values)) > 0:
+                                set openingShape to the bim ifc tessellation of voidMesh in context bodyContext with w
+                            # The void extends past both faces. Bring each opposing
+                            # pair back to those faces for the filling envelope.
+                            set fillingRing to an empty list of a cad vector2
+                            set halfSpan to reach
+                            if hostArc's curved:
+                                set halfSpan to (thickness * 0.5) + 0.05
+                            set inset to 0.5 * (1.0 - ((thickness * 0.5) / halfSpan))
+                            loop ringIndex from 0 to the length of box:
+                                set corner to the item at ringIndex in box
+                                set opposite to the item at (((the length of box) - 1) - ringIndex) in box
+                                append (a cad vector2 with x (corner's x + ((opposite's x - corner's x) * inset)) and y (corner's y + ((opposite's y - corner's y) * inset))) to fillingRing
+                            set fillingMesh to the bim shaped opening over fillingRing at sill openingType's sill rising openingType's height in wallValue of modelValue using joins
+                            free fillingRing
+                            if (the length of (fillingMesh's triangles's values)) > 0:
+                                set fillingShape to the bim reference text of (the bim ifc tessellation of fillingMesh in context bodyContext with w)
+                        if openingShape = 0:
+                            set openingShape to the bim ifc extrusion through box depth (the bim rough height of openingType) in context bodyContext with w
                         free box
                         # The sill is a height above the storey; the opening is
                         # placed in the wall's placement, which lies
                         # `wallLocalHeight` above the storey.
                         set openingLocal to the bim ifc placement at height (openingType's sill - wallLocalHeight) relative to wallLocal in w
-                        set openingBody to ((the string form of "IFCOPENINGELEMENT(") + (the bim global id for kind 7 of openingValue's id)) + (the string form of ",$,'Opening',$,$,")
+                        set openingBody to ((the string form of "IFCOPENINGELEMENT(") + (the bim global id seeded (w's projectSeed) for kind 7 of openingValue's id)) + (the string form of ",$,'Opening',$,$,")
                         set openingBody to (((openingBody + (the bim reference text of openingLocal)) + (the string form of ",")) + (the bim reference text of openingShape)) + (the string form of ",$,.OPENING.)")
                         set openingElement to write bim entity openingBody to w
                         relate bim single (the string form of "IFCRELVOIDSELEMENT") named 26 from wall to openingElement in w
@@ -2767,8 +2839,8 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                         if openingType's isDoor:
                             set fillingEntity to the string form of "IFCDOOR("
                             set fillingKind to the string form of ",.DOOR.,$,$)"
-                        set windowBody to (fillingEntity + (the bim global id for kind 8 of openingValue's id)) + (the string form of ",$,")
-                        set windowBody to (((windowBody + (the bim label text of openingType's name)) + (the string form of ",$,$,")) + (the bim reference text of openingLocal)) + (the string form of ",$,$,")
+                        set windowBody to (fillingEntity + (the bim global id seeded (w's projectSeed) for kind 8 of openingValue's id)) + (the string form of ",$,")
+                        set windowBody to (((windowBody + (the bim label text of openingType's name)) + (the string form of ",$,$,")) + (the bim reference text of openingLocal)) + (((the string form of ",") + fillingShape) + (the string form of ",$,"))
                         set windowBody to (((windowBody + (the bim real text of openingType's height)) + (the string form of ",")) + (the bim real text of openingType's width)) + fillingKind
                         set window to write bim entity windowBody to w
                         append window to containedNumbers
@@ -2833,7 +2905,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 set bodyPlane to write bim entity ((((the string form of "IFCSHAPEREPRESENTATION(") + (the bim reference text of bodyContext)) + (the string form of ",'Body','Tessellation',")) + ((the bim ifc list of planes) + (the string form of ")"))) to w
                 set gridShape to write bim entity (((((the string form of "IFCPRODUCTDEFINITIONSHAPE($,$,(") + (the bim reference text of footprint)) + (the string form of ",")) + (the bim reference text of bodyPlane)) + (the string form of "))")) to w
                 set gridLocal to the bim ifc placement at height 0.0 relative to (the item at 0 in storeyPlacements) in w
-                set gridBody to ((the string form of "IFCGRID(") + (the bim global id for kind 11 of (1 as a 64 bit integer))) + (the string form of ",$,'Grid',$,$,")
+                set gridBody to ((the string form of "IFCGRID(") + (the bim global id seeded (w's projectSeed) for kind 11 of (1 as a 64 bit integer))) + (the string form of ",$,'Grid',$,$,")
                 set gridBody to (((gridBody + (the bim reference text of gridLocal)) + (the string form of ",")) + (the bim reference text of gridShape)) + (the string form of ",")
                 set gridBody to (((gridBody + (the bim ifc list of uAxes)) + (the string form of ",")) + (the bim ifc list of vAxes)) + (the string form of ",$,.RECTANGULAR.)")
                 append (write bim entity gridBody to w) to containedNumbers
@@ -2854,7 +2926,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 set tipPoint to the bim ifc point tipLevel's location's x, tipLevel's location's y and ((tipLevel's level - datumHeight) - lowestElevation) in w
                 set tipAxes to write bim entity ((the string form of "IFCAXIS2PLACEMENT3D(") + ((the bim reference text of tipPoint) + (the string form of ",$,$)"))) to w
                 set tipLocal to write bim entity ((((the string form of "IFCLOCALPLACEMENT(") + (the bim reference text of (the item at 0 in storeyPlacements))) + (the string form of ",")) + ((the bim reference text of tipAxes) + (the string form of ")"))) to w
-                set tipBody to ((the string form of "IFCANNOTATION(") + (the bim global id for kind 14 of tipLevel's id)) + (the string form of ",$,")
+                set tipBody to ((the string form of "IFCANNOTATION(") + (the bim global id seeded (w's projectSeed) for kind 14 of tipLevel's id)) + (the string form of ",$,")
                 set tipBody to (((tipBody + (the bim label text of tipLevel's name)) + (the string form of ",$,'PileTipLevel',")) + (the bim reference text of tipLocal)) + (the string form of ",$")
                 if use43:
                     set tipBody to tipBody + (the string form of ",.USERDEFINED.")
@@ -2866,7 +2938,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('Level',$,IFCLENGTHMEASURE(") + (the bim real text of tipLevel's level)) + (the string form of "),$)")) to w) to tipValues
                 append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('Name',$,IFCLABEL(") + (the bim label text of tipLevel's name)) + (the string form of "),$)")) to w) to tipValues
                 append (write bim entity (((the string form of "IFCPROPERTYSINGLEVALUE('Source',$,IFCLABEL(") + (the bim label text of tipLevel's source)) + (the string form of "),$)")) to w) to tipValues
-                set tipSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id for kind 15 of tipLevel's id)) + (the string form of ",$,'OBS_PileTipLevel',$,")) + ((the bim ifc list of tipValues) + (the string form of ")"))) to w
+                set tipSet to write bim entity ((((the string form of "IFCPROPERTYSET(") + (the bim global id seeded (w's projectSeed) for kind 15 of tipLevel's id)) + (the string form of ",$,'OBS_PileTipLevel',$,")) + ((the bim ifc list of tipValues) + (the string form of ")"))) to w
                 free tipValues
                 set tipDefined to an empty list of an integer
                 append tipNumber to tipDefined
@@ -2909,7 +2981,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 if (the length of meshName) = 0:
                     set meshName to (the string form of "Mesh ") + (the string form of meshValue's id)
                 set storedGuid to the bim property value (the string form of "GlobalId") of set (the string form of "IFC attributes") of meshValue's id in modelValue
-                set meshGuid to the bim global id for kind 33 of meshValue's id
+                set meshGuid to the bim global id seeded (w's projectSeed) for kind 33 of meshValue's id
                 if (the length of storedGuid) = 22:
                     set meshGuid to the bim label text of storedGuid
                 set meshBody to (((the uppercase form of meshClass) + (the string form of "(")) + meshGuid) + (the string form of ",$,")
@@ -2925,6 +2997,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
         set plankEntities to an empty list of an integer
         set layerAssemblies to an empty list of an integer
         set layerHosts to an empty list of a 64 bit integer
+        set axisContext to 0
         loop assemblyKind from 0 to 3:
             set count to the length of (modelValue's stairs's values)
             if assemblyKind = 1:
@@ -2937,6 +3010,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 set assemblyLevel to 0 as a 64 bit integer
                 set assemblyClass to the string form of "IfcStair"
                 set assemblyName to the string form of "Stair"
+                set assemblyShape to 0
                 if assemblyKind = 0:
                     set stairValue to the item at cursor in (modelValue's stairs's values)
                     set assemblyParts to the bim parts of stair stairValue in modelValue
@@ -2962,6 +3036,34 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 if levelFound's valid and ((the length of (assemblyParts's values)) > 0):
                     set elevation to (the item at levelFound's position in (modelValue's levels's values))'s elevation
                     set assemblyLocal to the bim ifc placement at height 0.0 relative to (the item at levelFound's position in storeyPlacements) in w
+                    if assemblyKind = 2:
+                        # An aggregated IfcCurtainWall has no Body of its own.
+                        # Its optional 2D Axis keeps the exact circular sketch
+                        # alongside the members' and panels' geometry (#71).
+                        set axisValue to (the bim placed system (the item at cursor in (modelValue's curtains's values)) in modelValue)'s curtain
+                        if (the absolute value of axisValue's bulge) > 1e-9:
+                            set chordLength to the cad distance from axisValue's start to axisValue's finish
+                            if chordLength > 1e-9:
+                                set firstAxisEntity to w's nextEntity
+                                if axisContext = 0:
+                                    set axisContext to write bim entity (formatted "IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Axis','Model',*,*,*,*,#{context},$,.GRAPH_VIEW.,$)") to w
+                                # The signed sagitta is measured to the right of
+                                # the chord, as in the bim system path.
+                                set dx to axisValue's finish's x - axisValue's start's x
+                                set dy to axisValue's finish's y - axisValue's start's y
+                                set midX to ((axisValue's start's x + axisValue's finish's x) * 0.5) + (axisValue's bulge * (dy / chordLength))
+                                set midY to ((axisValue's start's y + axisValue's finish's y) * 0.5) - (axisValue's bulge * (dx / chordLength))
+                                set startPair to formatted "({the bim real text of axisValue's start's x},{the bim real text of axisValue's start's y})"
+                                set middlePair to formatted "({the bim real text of midX},{the bim real text of midY})"
+                                set finishPair to formatted "({the bim real text of axisValue's finish's x},{the bim real text of axisValue's finish's y})"
+                                set axisEnding to the string form of "))"
+                                if use43:
+                                    set axisEnding to the string form of "),$)"
+                                set axisPoints to write bim entity (formatted "IFCCARTESIANPOINTLIST2D(({startPair},{middlePair},{finishPair}{axisEnding}") to w
+                                set arcCurve to write bim entity (formatted "IFCINDEXEDPOLYCURVE(#{axisPoints},(IFCARCINDEX((1,2,3))),.F.)") to w
+                                set axisRep to write bim entity (formatted "IFCSHAPEREPRESENTATION(#{axisContext},'Axis','Curve2D',(#{arcCurve}))") to w
+                                set assemblyShape to write bim entity (formatted "IFCPRODUCTDEFINITIONSHAPE($,$,(#{axisRep}))") to w
+                                set w's axisEntities to w's axisEntities + (w's nextEntity - firstAxisEntity)
                     set assemblyType to the bim ifc stair type of assemblyId in modelValue
                     set assemblyObject to the string form of "$"
                     if assemblyClass = (the string form of "IfcSlab"):
@@ -2977,7 +3079,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                         if (framedKind = bim fink truss framing) or (framedKind = bim attic truss framing):
                             set assemblyType to the string form of ".NOTDEFINED.,.TRUSS."
                         set assemblyObject to the bim label text of (the bim framing object type of system assemblyId in modelValue)
-                    set assembly to the bim ifc element assemblyClass named assemblyName for assemblyId as kind 31 at assemblyLocal shaped 0 typed assemblyType described assemblyObject with w
+                    set assembly to the bim ifc element assemblyClass named assemblyName for assemblyId as kind 31 at assemblyLocal shaped assemblyShape typed assemblyType described assemblyObject with w
                     if assemblyKind < 2:
                         write bim assembly parameters of assemblyId for assembly in modelValue with w
                     append assembly to containedNumbers
@@ -3134,7 +3236,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 set jointLocal to the bim ifc placement at height (0.0 - elevation) relative to (the item at jointLevelFound's position in storeyPlacements) in w
                 set jointName to ((the bim precast joint name of jointValue's kind) + (the string form of " ")) + (the bim precast joint size of jointValue)
                 if jointValue's kind = bim dowel joint:
-                    set fastenerBody to ((the string form of "IFCMECHANICALFASTENER(") + (the bim global id for kind 47 of jointValue's id)) + ((the string form of ",$,") + (the bim label text of jointName))
+                    set fastenerBody to ((the string form of "IFCMECHANICALFASTENER(") + (the bim global id seeded (writer's projectSeed) for kind 47 of jointValue's id)) + ((the string form of ",$,") + (the bim label text of jointName))
                     set fastenerBody to (fastenerBody + (the string form of ",$,$,")) + ((the bim reference text of jointLocal) + ((the string form of ",") + (the bim reference text of jointShape)))
                     set fastenerBody to ((fastenerBody + (the string form of ",$,")) + (the bim real text of jointValue's width)) + (((the string form of ",") + (the bim real text of jointValue's height)) + (the string form of ",.DOWEL.)"))
                     set jointNumber to write bim entity fastenerBody to w
@@ -3163,7 +3265,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                     set paired to the item at pairCursor in (modelValue's precastJoints's values)
                     if ((paired's beamId = jointValue's beamId) and (paired's supportId = jointValue's supportId)) and ((the item at pairCursor in jointNumbers) > 0):
                         append (the item at pairCursor in jointNumbers) to realizing
-                set connectionBody to ((the string form of "IFCRELCONNECTSWITHREALIZINGELEMENTS(") + (the bim global id for kind 48 of jointValue's id)) + (the string form of ",$,'Bearing',$,$,")
+                set connectionBody to ((the string form of "IFCRELCONNECTSWITHREALIZINGELEMENTS(") + (the bim global id seeded (writer's projectSeed) for kind 48 of jointValue's id)) + (the string form of ",$,'Bearing',$,$,")
                 set connectionBody to ((connectionBody + (the bim reference text of relatingNumber)) + (the string form of ",")) + ((the bim reference text of relatedNumber) + (the string form of ","))
                 ignore write bim entity ((connectionBody + (the bim ifc list of realizing)) + (the string form of ",'Bearing')")) to w
                 free realizing
@@ -3216,7 +3318,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                     set objectLabel to spaceObject's number
                     if (the length of objectLabel) = 0:
                         set objectLabel to spaceObject's name
-                    set objectBody to ((the string form of "IFCSPACE(") + (the bim global id for kind 19 of spaceObject's id)) + (the string form of ",$,")
+                    set objectBody to ((the string form of "IFCSPACE(") + (the bim global id seeded (w's projectSeed) for kind 19 of spaceObject's id)) + (the string form of ",$,")
                     set objectBody to (((objectBody + (the bim optional step string of objectLabel)) + (the string form of ",$,$,")) + (the bim reference text of objectLocal)) + (the string form of ",")
                     set objectBody to (((objectBody + (the bim reference text of objectShape)) + (the string form of ",")) + (the bim optional step string of spaceObject's name)) + (the string form of ",.ELEMENT.,.SPACE.,$)")
                     set objectNumber to write bim entity objectBody to w
@@ -3229,7 +3331,7 @@ function the bim ifc text of {bim model record:modelValue} using schema43 {boole
                 set space to the item at spaceCursor in (derived's values)
                 set spaceShape to the bim ifc extrusion through (space's outline's values) depth levelValue's height in context bodyContext with w
                 set spaceLocal to the bim ifc placement at height 0.0 relative to (the item at levelCursor in storeyPlacements) in w
-                set spaceBody to ((the string form of "IFCSPACE(") + (the bim global id for kind 9 of (the bim identity of space))) + (the string form of ",$,")
+                set spaceBody to ((the string form of "IFCSPACE(") + (the bim global id seeded (w's projectSeed) for kind 9 of (the bim identity of space))) + (the string form of ",$,")
                 set spaceName to ((the string form of "Space ") + (the bim area text of space's area)) + (the string form of " m2")
                 set spaceBody to (((spaceBody + (the bim label text of spaceName)) + (the string form of ",$,$,")) + (the bim reference text of spaceLocal)) + (the string form of ",")
                 append (write bim entity ((spaceBody + (the bim reference text of spaceShape)) + (the string form of ",$,.ELEMENT.,.SPACE.,$)")) to w) to spaceNumbers
@@ -3298,7 +3400,7 @@ local function write bim openings of system {bim curtain record:curtainValue} vo
                 set openingShape to the bim ifc extrusion through box depth (the bim rough height of openingType) in context bodyContext with w
                 free box
                 set openingLocal to the bim ifc placement at height openingType's sill relative to systemLocal in w
-                set openingBody to ((the string form of "IFCOPENINGELEMENT(") + (the bim global id for kind 7 of openingValue's id)) + (the string form of ",$,'Opening',$,$,")
+                set openingBody to ((the string form of "IFCOPENINGELEMENT(") + (the bim global id seeded (w's projectSeed) for kind 7 of openingValue's id)) + (the string form of ",$,'Opening',$,$,")
                 set openingBody to (((openingBody + (the bim reference text of openingLocal)) + (the string form of ",")) + (the bim reference text of openingShape)) + (the string form of ",$,.OPENING.)")
                 set openingElement to write bim entity openingBody to w
                 relate bim single (the string form of "IFCRELVOIDSELEMENT") named 26 from systemEntity to openingElement in w
@@ -3307,7 +3409,7 @@ local function write bim openings of system {bim curtain record:curtainValue} vo
                 if openingType's isDoor:
                     set fillingEntity to the string form of "IFCDOOR("
                     set fillingKind to the string form of ",.DOOR.,$,$)"
-                set fillingBody to (fillingEntity + (the bim global id for kind 8 of openingValue's id)) + (the string form of ",$,")
+                set fillingBody to (fillingEntity + (the bim global id seeded (w's projectSeed) for kind 8 of openingValue's id)) + (the string form of ",$,")
                 set fillingBody to (((fillingBody + (the bim label text of openingType's name)) + (the string form of ",$,$,")) + (the bim reference text of openingLocal)) + (the string form of ",$,$,")
                 set fillingBody to (((fillingBody + (the bim real text of openingType's height)) + (the string form of ",")) + (the bim real text of openingType's width)) + fillingKind
                 set filling to write bim entity fillingBody to w

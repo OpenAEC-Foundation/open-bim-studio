@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#license)
 
-### [Download for Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Other downloads](#download)
+### [Download 2026.51.0 · Windows / Linux / macOS](#download)
 
 ![The example building in the 3D view: two storeys of layered walls with windows on piles, the grid, and a small plan inset](docs/images/readme/hero.png)
 
@@ -18,30 +18,56 @@
 
 Open BIM Studio is an [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) application for creating and editing building models. You model walls, floors, roofs, columns, beams, piles, reinforcement and steel connections, inspect them in 2D and 3D, and develop plans, elevations, schedules and sheets from the same model.
 
-Open BIM Studio runs on Windows x64 and Linux with a Vulkan/GLFW interface. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio runs on Windows x64, Linux x64 and Intel Macs with a Vulkan/GLFW interface. The application and its CAD kernel are written in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Development preview.** `main` is the shared development baseline, not a production release. Features and file formats are still evolving. A successful compiler build does not establish that the app, the installer or every modelling workflow has been tested.
 
 ## Try it
 
-Install the [Linux preview](#download) and start it with the example building:
-
-```sh
-~/.local/bin/open-bim-studio --example
-```
+Choose your [download](#download). On Linux or an Intel Mac, use the commands below to open the example building.
 
 It opens a two-storey building on piles with grids, layered walls, windows and doors. Draw a wall from the **Home** tab, drag a grip with **Select**, switch to the **3D** tab, or open an elevation or a quantity schedule from **Views** on the left.
 
 ## Download
 
-### Windows x64 · 2026.51.0
+| System | Download |
+| --- | --- |
+| Windows x64 | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) |
+| Linux x64 (Intel / AMD) | [Linux x64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) |
+| Linux ARM64 | [Linux ARM64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-arm64.tar.gz) |
+| macOS Intel | [macOS Intel (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) |
 
-1. [Download Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) and run it. Setup requires administrator permission.
-2. Open **Open BIM Studio** from the Start menu.
+Unsigned preview. Test with a copy of your model.
 
-This preview is unsigned. Windows may show a SmartScreen warning. [Check the SHA-256 hashes](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) and test with a copy of your model.
+**Windows** — Run Setup.exe and open Open BIM Studio from the Start menu. You need a graphics device and driver that support Vulkan. If no window opens, check your GPU's Vulkan support and install the manufacturer's current driver. [Intel lists no Vulkan support for HD Graphics 4000](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html).
 
-**Without installation** · [Download the portable ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip), extract the entire folder and open `bin\open-bim-studio.exe`. Keep the folders together. The [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) is also available.
+**Linux** — On Ubuntu 24.04 with X11 or XWayland and Vulkan, extract the archive and run these commands from the extracted folder.
+
+~~~sh
+sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
+./bin/open-bim-studio --example
+~~~
+
+**macOS Intel** — Use an Intel Mac with Metal and Homebrew. Extract the archive and run these commands from the extracted folder.
+
+~~~sh
+brew install glfw freetype libpng vulkan-loader molten-vk
+./Open-BIM-Studio.command --example
+~~~
+
+<details>
+<summary>Other Windows downloads and SHA-256 checksums</summary>
+
+[Windows ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [Windows MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi)
+
+For the portable ZIP, extract the entire folder and run `bin\open-bim-studio.exe`.
+
+SHA-256 · [Windows](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) · [Linux & macOS](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS-Linux-macOS.txt)
+
+</details>
+
+<details>
+<summary>Build from source on Windows</summary>
 
 **Build this source on Windows.** Open PowerShell 7 at the repository root with Git for Windows, Python 3.12 and WinGet available. Close Studio before rebuilding. The first build fetches DynLex and build tools as needed and may request administrator approval.
 
@@ -51,21 +77,7 @@ This preview is unsigned. Windows may show a SmartScreen warning. [Check the SHA
 
 To reopen, run `.\studio.ps1` or double-click `build\windows-app\open-bim-studio.exe`. Use `.\studio.ps1 build -NoStart` to build without launching.
 
-**Other platforms.** Under **Actions → Desktop previews → Run workflow**, select a branch and platform. This workflow uses DynLex `8df7b729` in a separate build directory. Sign in and open **Summary → Artifacts** for the run to download the package. The self-test checks startup. Verify graphics and interaction separately on the target machine.
-
-### Official releases
-
-[All previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [Windows 2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [Linux 2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0)
-
-| Platform | Installer |
-|----------|-----------|
-| **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
-| **Windows** (x64) | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) |
-| **macOS** (Intel) | [Older unsigned community preview](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) |
-
-To install or update, run `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. It replaces `~/.local/share/open-bim-studio` and its launcher; your project files are stored apart from it. Back up projects before trying a preview.
-
-The 2026.47.0 installer is not signed; it is listed in `SHA256SUMS`, and `VERIFICATION.txt` explains the check. Previews up to 0.1.1 are signed with the OpenAEC OpenPGP key. Linux needs glibc 2.38 or newer, an X11 session (or XWayland) and Vulkan support.
+</details>
 
 ## Why use it?
 
@@ -106,15 +118,66 @@ These are implemented areas, not a claim that every combination is complete or v
 
 | Format | Open | Save / export |
 |--------|------|---------------|
-| **IFCX binary** (`.ifcxb`) | Yes | Yes, the editor's project format |
-| **IFCX** (`.ifcx`, JSON) | Yes | Yes |
+| **IFCX** (`.ifcx`, JSON) | Yes | Default for new projects. When saving a legacy `.bim`, confirm the suggested `.ifcx` alongside it. |
+| **IFCX binary** (`.ifcxb`) | Yes | Save existing binary projects or choose the binary extension in Save As |
 | **IFC** (`.ifc`) | Yes | Yes |
-| **BIM text** (`.bim`) | Yes | Yes, used by fixtures and development tools |
+| **BIM text** (`.bim`) | Yes | Legacy files, backups and developer tools |
 | **DXF** (`.dxf`) | As reference geometry | Yes, R2000: the active plan (2D) and the model (3D, with ACIS solids) |
 | **DWG** (`.dwg`) | As reference lines, through LibreDWG when it is installed | Yes, R2000, written natively: the same 2D plan and 3D model |
 | **PDF / SVG** | Drawing-import helpers | Yes, drawings and sheets |
 
 Supported IFC elements become editable native objects; other imported geometry stays read-only. DXF entity coverage is incomplete. The application cannot yet rebuild every source drawing or imported object as parametric geometry, so keep your source files when testing round trips. IFC/IFCX support is evolving and is not a certification claim.
+
+### Export IFC without a window
+
+Available from the source on main after the next desktop build. The earlier
+2026.51.0 preview lacks this command. Run the program in the package's
+`bin` folder. Choose a new output file.
+
+```powershell
+.\open-bim-studio.exe --export-ifc "house.ifcx" "house.ifc" --schema IFC4.3 --json | ConvertFrom-Json
+```
+
+The next Windows package starts directly in the Studio window when you
+use the Start menu or double-click the executable. The 2026.51.0 preview
+can still open a console. In PowerShell, pipe a command to `ConvertFrom-Json`
+as shown above, or to `Out-Host` for plain text, so the shell waits and
+captures `$LASTEXITCODE`.
+
+On Linux and macOS use `./open-bim-studio` with the same arguments.
+Input can be a Studio project (`.ifcx`, `.ifcxb`, `.bim`) or a Revit
+`.rvt` file with the [separate rvt-port reader](docs/notes/revit-reader.md).
+Check the reported number of skipped Revit elements. This conversion may
+omit objects. Existing output files are refused.
+
+The default is IFC4. An optional `--config export.txt` accepts one setting per
+line, for example `schema=IFC4.3` and `phase=Construction`. The phase applies
+only to the exported project. An explicit `--schema` takes precedence.
+Omit `--json` for text. Exit codes are 0 for success, 2 for invalid options,
+3 for input or reader errors and 4 for output errors.
+
+### Check a Revit export without opening Studio
+
+From the source checkout, use Python 3.10+ and the .NET SDK. The two
+optional tools run locally. Install them once.
+
+```powershell
+dotnet tool install --global RvtIO.Cli --version 0.10.0
+python -m pip install ifcopenshell
+python exchange/import/rvt_to_ifc.py "house.rvt" "house.ifc" --schema IFC4 --json
+```
+
+In future desktop packages run `python import/rvt_to_ifc.py` from the
+installation folder with the same arguments. Preview 2026.51.0 predates
+this helper. To use a downloaded [RvtIO CLI](https://github.com/IOExtend/RvtIO/releases/tag/v0.10.0)
+instead of the global tool, add `--reader "path/to/RvtIO.Cli.dll"`.
+
+Choose `IFC4` (default) or `IFC2X3`. Use `--config settings.json` for an
+RvtIO export preset. Omit `--json` for text. The tool refuses to replace
+files and checks the requested schema and geometry before saving.
+It reports elements without their own representation, including some
+assemblies. A successful export cannot guarantee every source object
+was converted. Check the result against the original.
 
 ## MCP
 
@@ -152,6 +215,11 @@ The application is written in DynLex, a programming language of English-like sen
 Keep private project drawings, customer models, credentials and local toolchain paths out of this public repository. Repository content and commit messages are in English.
 
 ## Quick start (developers)
+
+Install stable Rust with Cargo for the native IFCX save library. The build
+uses the pinned dependencies in `exchange/ifcx/save/Cargo.lock`. Keep the
+library beside the executable when copying a build. Downloaded packages
+include the library when built from this revision.
 
 ```sh
 git clone https://github.com/OpenAEC-Foundation/open-bim-studio.git
@@ -230,7 +298,7 @@ The repository began as a research programme. Its [vision](docs/vision/vision.md
 
 ## License
 
-The application source is MPL-2.0 ([LICENSE](LICENSE)); every source file carries an MPL-2.0 notice. Dependencies and bundled assets have their own terms; the DynLex runtime uses LGPL-3.0. When you redistribute builds, consult each component's source notices, the [installer licence bundle](installer/licenses/README.txt), and the font and icon notices.
+The [application source](LICENSE) is licensed under MPL-2.0. Dependencies and bundled assets have their own terms. The DynLex runtime uses LGPL-3.0. Before redistributing a build, check the [component inventory and outstanding checks](docs/notes/licences.md), the [installer notices](installer/licenses/README.txt) and the font and icon notices.
 
 ## Trademarks
 

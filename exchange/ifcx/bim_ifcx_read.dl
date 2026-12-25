@@ -20,6 +20,7 @@
 import exchange/import/bim_import.dl
 import lib/json.dl
 import exchange/ifcx/bim_ifcx_binary.dl
+import exchange/ifcx/bim_file.dl
 import units/files/below/bim/bim_profile.dl
 
 # Whether `value` is present and of JSON kind `kind`; checked in two steps,
@@ -605,15 +606,17 @@ function the bim ifcx import of file {a string:path}:
         free paths
         return result
 
-# ---------------------------------------------------------------- the editor's own file
 
-# One line of the native file text, with the id it is ordered by.
+# Both codecs feed logical records into the shared model constructor.
+# Values remain separate. Only legacy attributes that already contain
+# packed rows on the wire need their own field decoder.
 class:
     patterns:
-        [a|] bim native line record
+        [a|] bim ifcx input record
     members:
-        id as a 64 bit integer
-        line as a string
+        valid as a boolean
+        rows as the type of (an empty list of a bim input row record)
+        message as a string
 
 class:
     patterns:
@@ -623,10 +626,8 @@ class:
         text as a string
         message as a string
 
-# Field `name` of the JSON object `record` as native file text: a number as
-# written (exact), a text with its line breaks made spaces, a boolean as 1 or
-# 0; empty when it is missing.
-local function the bim native field {a string:name} of {a pointer to a JSON value:record}:
+# Preserve each number's spelling until its model field is checked.
+local function the bim ifcx scalar {a string:name} of {a pointer to a JSON value:record}:
     execute:
         if (bim ifcx json record has kind the JSON object kind) = false:
             return the string form of ""
@@ -643,424 +644,555 @@ local function the bim native field {a string:name} of {a pointer to a JSON valu
             return the string form of "0"
         return the string form of ""
 
-# The array field `name` of `record` (an array of [x, y] pairs, or of
-# numbers) as native file text: its count, then the numbers, all separated by
-# spaces.
-local function the bim native points {a string:name} of {a pointer to a JSON value:record}:
-    execute:
-        if (bim ifcx json record has kind the JSON object kind) = false:
-            return the string form of "0"
-        if record lacks JSON member named name:
-            return the string form of "0"
-        set entry to the JSON member named name in record
-        if (bim ifcx json entry has kind the JSON array kind) = false:
-            return the string form of "0"
-        set texts to an empty list of a string
-        append (the string form of (the length of entry)) to texts
-        loop cursor from 0 to the length of entry:
-            set element to the JSON value at index cursor in entry
-            if bim ifcx json element has kind the JSON array kind:
-                loop inner from 0 to the length of element:
-                    append (the text of (the JSON value at index inner in element)) to texts
-            else:
-                append (the text of element) to texts
-        set text to texts joined with " "
-        free texts
-        return text
+to get a bim input for {a string:kindName} at {a 64 bit integer:recordId}:
+    set values to an empty list of a string
+    append kindName to values
+    return @intrinsic("construct", a bim input row record, recordId, 0, values)
 
-# The numbers of a short array field (a pair, or a reference), without a count.
-local function the bim native numbers {a string:name} of {a pointer to a JSON value:record}:
-    execute:
-        set counted to the bim native points name of record
-        set space to the index of " " in counted
-        if space < 0:
-            return the string form of ""
-        return the substring of counted from (space + 1) spanning (((the length of counted) - space) - 1) bytes
+# IFCX arrays either fill fixed-size fields or carry a count (such as
+# vertices or sheet viewports). Missing fixed fields must fail validation.
+to append bim ifcx array {a string:name} from {a pointer to a JSON value:record} counted {boolean:counted} into {bim input row record:row}:
+    if not (record has JSON member named name):
+        if counted:
+            append (the string form of "0") to (row's values)
+        else:
+            append (the string form of "") to (row's values)
+        return nothing
+    set items to the JSON member named name in record
+    if not (bim ifcx json items has kind the JSON array kind):
+        append (the string form of "") to (row's values)
+        return nothing
+    if counted:
+        append (the string form of (the length of items)) to (row's values)
+    loop cursor from 0 to the length of items:
+        set element to the JSON value at index cursor in items
+        if bim ifcx json element has kind the JSON array kind:
+            loop inner from 0 to the length of element:
+                append (the text of (the JSON value at index inner in element)) to (row's values)
+        else:
+            append (the text of element) to (row's values)
 
-# Adds `line` to `lines` in the order of `elementId`.
-local function add bim native line {a string:lineText} at {a 64 bit integer:elementId} to {a pointer to a list:lineRecords}:
-    execute:
-        set slot to the bim insertion position of elementId among lineRecords
-        insert (@intrinsic("construct", a bim native line record, elementId, lineText)) into lineRecords at index slot
+# Nodes can arrive out of ID order. Keep a parent's layers, parts or
+# constraints in insertion order, even when the next ID is smaller.
+to store bim input {bim input row record:row} in {a pointer to a list:rows}:
+    set count to the length of rows
+    if count > 0:
+        if (the item at (count - 1) in rows)'s id > row's id:
+            set slot to the bim insertion position of row's id among rows
+            loop while slot < count:
+                if (the item at slot in rows)'s id != row's id:
+                    insert row into rows at index slot
+                    return nothing
+                set slot to slot + 1
+            insert row into rows at index slot
+            return nothing
+    append row to rows
 
-local function append bim native lines of {a pointer to a list:lineRecords} to {a pointer to a list:texts}:
-    execute:
-        loop cursor from 0 to the length of lineRecords:
-            append (the item at cursor in lineRecords)'s line to texts
+to collect bim inputs {a pointer to a list:rows} into {a pointer to a list:target}:
+    for each row in rows:
+        append row to target
+    free rows
 
-# A sketch element's line ("sketch" or "part").
-local function the bim native sketch line labelled {a string:label} of {a pointer to a JSON value:record} on {a string:levelText}:
-    execute:
-        set entryText to (((label + (the string form of " ")) + (the bim native field (the string form of "id") of record)) + (the string form of " ")) + levelText
-        set kindText to the bim native field (the string form of "kind") of record
-        set entryText to (((entryText + (the string form of " ")) + kindText) + (the string form of " ")) + (the bim native field (the string form of "height") of record)
-        set entryText to (entryText + (the string form of " ")) + (the bim native points (the string form of "points") of record)
-        if (kindText = (the string form of "2")) or (kindText = (the string form of "3")):
-            set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "text") of record)
-        return entryText
+# Earlier schema versions store these extension values as strings. Decode
+# only the existing payload, never stringify other IFCX attributes.
+to unpack bim ifcx extension {a string:payload} into {a pointer to a list:target}:
+    set parts to payload split at "\n"
+    for each part in parts:
+        set valueText to part with "\r" replaced by ""
+        if (the length of valueText) > 0:
+            append (@intrinsic("construct", a bim input row record, 0 as a 64 bit integer, 0, valueText split at " ")) to target
+    free parts
 
-# The native file text (`bim_file.dl`) of the IfcX `content` (JSON text or
-# the binary encoding of `bim_ifcx_binary.dl`), rebuilt
-# from the `openbim::` records its nodes carry, so that it is read and checked
-# as any saved model is. Refused when the text is not IfcX or carries no
-# project record.
-function the bim native text of ifcx {a string:content}:
-    execute:
-        set ifcxClock to the bim profile clock
-        set parsed to the bim ifcx document of content
-        note bim profile stage (the string form of "ifcx_json") since ifcxClock
-        set ifcxClock to the bim profile clock
-        if parsed failed:
-            return @intrinsic("construct", a bim native text record, false, the string form of "", (the string form of "not IfcX at byte ") + (the string form of (the JSON error position in parsed)))
-        set document to the value of parsed
-        set dataFound to false
-        if bim ifcx json document has kind the JSON object kind:
-            set dataFound to document has JSON member named "data"
-        if dataFound = false:
-            free parsed
-            return @intrinsic("construct", a bim native text record, false, the string form of "", the string form of "not an IfcX file")
-        set data to the JSON member named "data" in document
-        set head to an empty list of a string
-        set levels to an empty list of a bim native line record
-        set wallTypes to an empty list of a bim native line record
-        set walls to an empty list of a bim native line record
-        set openingTypes to an empty list of a bim native line record
-        set openings to an empty list of a bim native line record
-        set dimensions to an empty list of a bim native line record
-        set slabs to an empty list of a bim native line record
-        set grids to an empty list of a bim native line record
-        set sketches to an empty list of a bim native line record
-        set components to an empty list of a bim native line record
-        set instances to an empty list of a bim native line record
-        set meshes to an empty list of a bim native line record
-        set linearTypes to an empty list of a bim native line record
-        set linears to an empty list of a bim native line record
-        set spaceObjects to an empty list of a bim native line record
-        set tags to an empty list of a bim native line record
-        set views to an empty list of a bim native line record
-        set viewLinks to an empty list of a bim native line record
-        set drawingTypes to an empty list of a bim native line record
-        set phases to an empty list of a bim native line record
-        set phasings to an empty list of a bim native line record
-        # Property lines, kept in the order read (there may be many).
-        set propertyLines to an empty list of a string
-        set sheets to an empty list of a bim native line record
-        set sheetviews to an empty list of a bim native line record
-        set stairs to an empty list of a bim native line record
-        set ramps to an empty list of a bim native line record
-        set railings to an empty list of a bim native line record
-        set curtains to an empty list of a bim native line record
-        set systems to an empty list of a bim native line record
-        set groups to an empty list of a bim native line record
-        set tail to an empty list of a string
-        set projectFound to false
-        loop cursor from 0 to the length of data:
-            set node to the JSON value at index cursor in data
-            set attributesFound to false
-            if bim ifcx json node has kind the JSON object kind:
-                set attributesFound to node has JSON member named "attributes"
-            if attributesFound:
-                set group to the JSON member named "attributes" in node
-                if bim ifcx json group has kind the JSON object kind:
-                    loop member from 0 to the length of group:
-                        set entry to the item at member in (group's members)
-                        set key to entry's name
-                        set record to entry's value
-                        set recordId to (the bim real reading of (the bim native field (the string form of "id") of record))'s value as a 64 bit integer
-                        if key = (the string form of "openbim::project"):
-                            set projectFound to true
-                            if record has JSON member named "connectionsV1":
-                                append (the text of (the JSON member named "connectionsV1" in record)) to tail
-                            if record has JSON member named "reinforcementV1":
-                                append (the text of (the JSON member named "reinforcementV1" in record)) to tail
-                            if record has JSON member named "pileTipLevelsV1":
-                                append (the text of (the JSON member named "pileTipLevelsV1" in record)) to tail
-                            if record has JSON member named "corbelsV1":
-                                append (the text of (the JSON member named "corbelsV1" in record)) to tail
-                            if record has JSON member named "precastJointsV1":
-                                append (the text of (the JSON member named "precastJointsV1" in record)) to tail
-                            if record has JSON member named "materialsV1":
-                                append (the text of (the JSON member named "materialsV1" in record)) to tail
-                            append ((the string form of "next ") + (the bim native field (the string form of "next") of record)) to head
-                            set unitText to the bim native field (the string form of "units") of record
-                            if (the length of unitText) > 0:
-                                append ((the string form of "units ") + unitText) to tail
-                            if record has JSON member named "viewrules":
-                                set rules to the JSON member named "viewrules" in record
-                                if bim ifcx json rules has kind the JSON array kind:
-                                    loop ruleCursor from 0 to the length of rules:
-                                        set rule to the JSON value at index ruleCursor in rules
-                                        set ruleTexts to an empty list of a string
-                                        append (the string form of "viewrule") to ruleTexts
-                                        loop inner from 0 to the length of rule:
-                                            append (the text of (the JSON value at index inner in rule)) to ruleTexts
-                                        append (ruleTexts joined with " ") to tail
-                                        free ruleTexts
-                        else if key = (the string form of "openbim::level"):
-                            add bim native line ((((the string form of "level ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native field (the string form of "elevation") of record))) + (((the string form of " ") + (the bim native field (the string form of "height") of record)) + ((the string form of " ") + (the bim native field (the string form of "name") of record)))) at recordId to levels
-                        else if key = (the string form of "openbim::walltype"):
-                            set entryText to ((the string form of "walltype ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native field (the string form of "name") of record))
-                            set roleText to the bim native field (the string form of "role") of record
-                            if (the length of roleText) > 0:
-                                set entryText to (((the string form of "planartype ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + roleText)) + ((the string form of " ") + (the bim native field (the string form of "name") of record))
-                            if record has JSON member named "layers":
-                                set layers to the JSON member named "layers" in record
-                                if bim ifcx json layers has kind the JSON array kind:
-                                    loop layerCursor from 0 to the length of layers:
-                                        set layer to the JSON value at index layerCursor in layers
-                                        if (bim ifcx json layer has kind the JSON array kind) and ((the length of layer) = 2):
-                                            set entryText to (entryText + (the string form of "\nlayer ")) + (((the text of (the JSON value at index 1 in layer)) + (the string form of " ")) + (the text of (the JSON value at index 0 in layer)))
-                            add bim native line entryText at recordId to wallTypes
-                        else if key = (the string form of "openbim::wall"):
-                            set entryText to ((the string form of "wall ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "type") of record)) + ((the string form of " ") + (the bim native field (the string form of "level") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native numbers (the string form of "start") of record) + (the string form of " ")) + (the bim native numbers (the string form of "finish") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "height") of record) + (the string form of " ")) + (the bim native field (the string form of "bulge") of record))
-                            set leanText to the bim native field (the string form of "lean") of record
-                            if (the length of leanText) > 0:
-                                set entryText to (entryText + (the string form of " ")) + ((leanText + (the string form of " ")) + (the bim native field (the string form of "rise") of record))
-                            set baseText to the bim native field (the string form of "baseOffset") of record
-                            if (the length of baseText) > 0:
-                                set entryText to (entryText + (the string form of "\nwallbase ")) + (((the bim native field (the string form of "id") of record) + (the string form of " ")) + baseText)
-                            set topText to the bim native field (the string form of "topLevel") of record
-                            if (the length of topText) > 0:
-                                set entryText to (entryText + (the string form of "\nwalltop ")) + (((the bim native field (the string form of "id") of record) + (the string form of " ")) + topText)
-                            add bim native line entryText at recordId to walls
-                        else if key = (the string form of "openbim::openingtype"):
-                            set entryText to ((the string form of "openingtype ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "width") of record)) + ((the string form of " ") + (the bim native field (the string form of "height") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "sill") of record) + (the string form of " ")) + (the bim native field (the string form of "frame") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "door") of record) + (the string form of " ")) + (the bim native field (the string form of "name") of record))
-                            add bim native line entryText at recordId to openingTypes
-                        else if key = (the string form of "openbim::opening"):
-                            set entryText to ((the string form of "opening ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "type") of record)) + ((the string form of " ") + (the bim native field (the string form of "host") of record)))
-                            add bim native line ((entryText + (the string form of " ")) + (the bim native field (the string form of "offset") of record)) at recordId to openings
-                        else if key = (the string form of "openbim::dimension"):
-                            set entryText to ((the string form of "dimension ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native numbers (the string form of "first") of record)) + ((the string form of " ") + (the bim native numbers (the string form of "second") of record)))
-                            if record has JSON member named "place":
-                                set entryText to (entryText + (the string form of " ")) + (the bim native numbers (the string form of "place") of record)
-                                if record has JSON member named "outward":
-                                    set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "paperOffset") of record) + (the string form of " ")) + (the bim native numbers (the string form of "outward") of record))
-                                    if record has JSON member named "view":
-                                        set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "view") of record)
-                            add bim native line entryText at recordId to dimensions
-                        else if key = (the string form of "openbim::slab"):
-                            set entryText to ((the string form of "slab ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "level") of record)) + ((the string form of " ") + (the bim native field (the string form of "thickness") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (the bim native points (the string form of "outline") of record)
-                            set slabMaterial to the bim native field (the string form of "material") of record
-                            if (the length of slabMaterial) > 0:
-                                set entryText to (entryText + (the string form of " ")) + slabMaterial
-                            # A plate of a planar type.
-                            set plateTypeText to the bim native field (the string form of "type") of record
-                            if (the length of plateTypeText) > 0:
-                                set entryText to (((the string form of "plate ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + plateTypeText)) + ((the string form of " ") + (the bim native field (the string form of "level") of record))
-                                set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "top") of record) + (the string form of " ")) + (((the bim native field (the string form of "pitch") of record) + (the string form of " ")) + (the bim native field (the string form of "heading") of record)))
-                                set entryText to (entryText + (the string form of " ")) + (the bim native points (the string form of "outline") of record)
-                            add bim native line entryText at recordId to slabs
-                        else if key = (the string form of "openbim::spaceObject"):
-                            set entryText to ((the string form of "spaceobject ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native field (the string form of "level") of record))
-                            set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "height") of record)
-                            set entryText to (entryText + (the string form of " ")) + (the bim native points (the string form of "outline") of record)
-                            set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "name") of record)
-                            set numberText to the bim native field (the string form of "number") of record
-                            if (the length of numberText) > 0:
-                                set entryText to (entryText + (the string form of "\nspacenumber ")) + ((the bim native field (the string form of "id") of record) + ((the string form of " ") + numberText))
-                            add bim native line entryText at recordId to spaceObjects
-                        else if key = (the string form of "openbim::grid"):
-                            set entryText to ((the string form of "grid ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native numbers (the string form of "start") of record)) + ((the string form of " ") + (the bim native numbers (the string form of "finish") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "low") of record) + (the string form of " ")) + (the bim native field (the string form of "high") of record))
-                            add bim native line ((entryText + (the string form of " ")) + (the bim native field (the string form of "name") of record)) at recordId to grids
-                        else if key = (the string form of "openbim::sketch"):
-                            add bim native line (the bim native sketch line labelled (the string form of "sketch") of record on (the bim native field (the string form of "level") of record)) at recordId to sketches
-                        else if key = (the string form of "openbim::component"):
-                            set entryText to ((the string form of "component ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native field (the string form of "name") of record))
-                            if record has JSON member named "parts":
-                                set parts to the JSON member named "parts" in record
-                                if bim ifcx json parts has kind the JSON array kind:
-                                    loop partCursor from 0 to the length of parts:
-                                        set entryText to (entryText + (the string form of "\n")) + (the bim native sketch line labelled (the string form of "part") of (the JSON value at index partCursor in parts) on (the string form of "0"))
-                            if record has JSON member named "connectors":
-                                set connectorList to the JSON member named "connectors" in record
-                                if bim ifcx json connectorList has kind the JSON array kind:
-                                    loop connectorCursor from 0 to the length of connectorList:
-                                        set connectorEntry to the JSON value at index connectorCursor in connectorList
-                                        set connectorText to (the string form of "\nconnector ") + (the bim native field (the string form of "role") of record)
-                                        loop numberCursor from 0 to the length of connectorEntry:
-                                            set connectorText to (connectorText + (the string form of " ")) + (the text of (the JSON value at index numberCursor in connectorEntry))
-                                        set entryText to entryText + connectorText
-                            if record has JSON member named "solids":
-                                set solids to the JSON member named "solids" in record
-                                if bim ifcx json solids has kind the JSON array kind:
-                                    loop solidCursor from 0 to the length of solids:
-                                        set solidRecord to the JSON value at index solidCursor in solids
-                                        set solidText to ((the string form of "\nsolid ") + (the bim native field (the string form of "kind") of solidRecord)) + ((the string form of " ") + (the bim native field (the string form of "operation") of solidRecord))
-                                        set solidText to (solidText + (the string form of " ")) + (((the bim native numbers (the string form of "origin") of solidRecord) + (the string form of " ")) + (the bim native numbers (the string form of "size") of solidRecord))
-                                        set solidText to (solidText + (the string form of " ")) + (((the bim native field (the string form of "angle") of solidRecord) + (the string form of " ")) + (the bim native points (the string form of "profile") of solidRecord))
-                                        set solidText to (solidText + (the string form of " ")) + (((the bim native points (the string form of "points") of solidRecord) + (the string form of " ")) + (the bim native points (the string form of "faces") of solidRecord))
-                                        set entryText to entryText + ((solidText + (the string form of " ")) + (the bim native field (the string form of "material") of solidRecord))
-                            add bim native line entryText at recordId to components
-                        else if key = (the string form of "openbim::instance"):
-                            set entryText to ((the string form of "instance ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "component") of record)) + ((the string form of " ") + (the bim native field (the string form of "level") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native numbers (the string form of "origin") of record) + (the string form of " ")) + (the bim native field (the string form of "angle") of record))
-                            if record has JSON member named "view":
-                                set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "view") of record)
-                            add bim native line entryText at recordId to instances
-                        else if key = (the string form of "openbim::lineartype"):
-                            set entryText to ((the string form of "lineartype ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native field (the string form of "role") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "width") of record) + (the string form of " ")) + (the bim native field (the string form of "depth") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "round") of record) + (the string form of " ")) + (the bim native field (the string form of "material") of record))
-                            add bim native line ((entryText + (the string form of " ")) + (the bim native field (the string form of "name") of record)) at recordId to linearTypes
-                        else if key = (the string form of "openbim::system"):
-                            set entryText to ((the string form of "system ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "discipline") of record)) + ((the string form of " ") + (the bim native points (the string form of "members") of record)))
-                            add bim native line ((entryText + (the string form of " ")) + (the bim native field (the string form of "name") of record)) at recordId to systems
-                        else if key = (the string form of "openbim::group"):
-                            set entryText to ((the string form of "group ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native points (the string form of "members") of record))
-                            add bim native line ((entryText + (the string form of " ")) + (the bim native field (the string form of "name") of record)) at recordId to groups
-                        else if key = (the string form of "openbim::curtain"):
-                            set entryText to ((the string form of "curtain ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "level") of record)) + ((the string form of " ") + (the bim native numbers (the string form of "start") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native numbers (the string form of "finish") of record) + (the string form of " ")) + (the bim native field (the string form of "height") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "bay") of record) + (the string form of " ")) + ((the bim native field (the string form of "row") of record) + ((the string form of " ") + (the bim native field (the string form of "material") of record))))
-                            if record has JSON member named "bulge":
-                                set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "bulge") of record)
-                            if record has JSON member named "panels":
-                                set entryText to (entryText + (the string form of "\nsystempanels ")) + (((the bim native field (the string form of "id") of record) + (the string form of " ")) + (the bim native points (the string form of "panels") of record))
-                            if record has JSON member named "gridLines":
-                                set entryText to (entryText + (the string form of "\nsystemgrids ")) + (((the bim native field (the string form of "id") of record) + (the string form of " ")) + (the bim native points (the string form of "gridLines") of record))
-                            add bim native line entryText at recordId to curtains
-                        else if key = (the string form of "openbim::railing"):
-                            set entryText to ((the string form of "railing ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "level") of record)) + ((the string form of " ") + (the bim native field (the string form of "host") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "height") of record) + (the string form of " ")) + (the bim native points (the string form of "points") of record))
-                            set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "material") of record)
-                            add bim native line entryText at recordId to railings
-                        else if key = (the string form of "openbim::stair"):
-                            set entryText to ((the string form of "stair ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "level") of record)) + ((the string form of " ") + (the bim native numbers (the string form of "start") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native numbers (the string form of "finish") of record) + (the string form of " ")) + (the bim native field (the string form of "width") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "risers") of record) + (the string form of " ")) + (the bim native field (the string form of "material") of record))
-                            # A spiral stair's sweep; none on a straight one.
-                            set sweepText to the bim native field (the string form of "sweep") of record
-                            if (the length of sweepText) > 0:
-                                set entryText to (entryText + (the string form of " ")) + sweepText
-                            add bim native line entryText at recordId to stairs
-                        else if key = (the string form of "openbim::ramp"):
-                            set entryText to ((the string form of "ramp ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "level") of record)) + ((the string form of " ") + (the bim native numbers (the string form of "start") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native numbers (the string form of "finish") of record) + (the string form of " ")) + (the bim native field (the string form of "width") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "thickness") of record) + (the string form of " ")) + (the bim native field (the string form of "base") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "rise") of record) + (the string form of " ")) + (the bim native field (the string form of "material") of record))
-                            add bim native line entryText at recordId to ramps
-                        else if key = (the string form of "openbim::sheet"):
-                            set entryText to ((the string form of "sheet ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "paper") of record)) + ((the string form of " ") + (the bim native field (the string form of "landscape") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (the bim native points (the string form of "viewports") of record)
-                            set entryText to (entryText + (the string form of " ")) + ((((the bim native field (the string form of "number") of record) with " " replaced by "_") + (the string form of " ")) + (the bim native field (the string form of "name") of record))
-                            add bim native line entryText at recordId to sheets
-                        else if key = (the string form of "openbim::sheetview"):
-                            set entryText to ((the string form of "sheetview ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "paper") of record)) + ((the string form of " ") + (the bim native field (the string form of "landscape") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "contents") of record) + (the string form of " ")) + (the bim native points (the string form of "pages") of record))
-                            set entryText to (entryText + (the string form of " ")) + ((((the bim native field (the string form of "prefix") of record) with " " replaced by "_") + (the string form of " ")) + (the bim native field (the string form of "name") of record))
-                            add bim native line entryText at recordId to sheetviews
-                        else if key = (the string form of "openbim::view"):
-                            set entryText to ((the string form of "view ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "kind") of record)) + ((the string form of " ") + (the bim native field (the string form of "level") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "detail") of record) + (the string form of " ")) + ((the bim native field (the string form of "cut") of record) + ((the string form of " ") + (the bim native field (the string form of "scale") of record))))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "cropped") of record) + (the string form of " ")) + ((the bim native numbers (the string form of "low") of record) + ((the string form of " ") + (the bim native numbers (the string form of "high") of record))))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native numbers (the string form of "from") of record) + (the string form of " ")) + (the bim native numbers (the string form of "to") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "shown") of record) + (the string form of " ")) + ((the bim native field (the string form of "halftone") of record) + ((the string form of " ") + (the bim native field (the string form of "name") of record))))
-                            set displayText to the bim native field (the string form of "display") of record
-                            if (the length of displayText) > 0:
-                                add bim native line (((the string form of "viewdisplay ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + displayText)) at recordId to viewLinks
-                            set depthText to the bim native field (the string form of "depth") of record
-                            if (the length of depthText) > 0:
-                                add bim native line (((the string form of "viewdepth ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + depthText)) at recordId to viewLinks
-                            add bim native line entryText at recordId to views
-                            set linkedType to the bim native field (the string form of "drawingType") of record
-                            if (the length of linkedType) > 0:
-                                set linkText to ((the string form of "viewtype ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + linkedType) + ((the string form of " ") + (the bim native field (the string form of "automatic") of record)))
-                                set linkedPhase to the bim native field (the string form of "phase") of record
-                                if (the length of linkedPhase) > 0:
-                                    set linkText to (linkText + (the string form of " ")) + linkedPhase
-                                add bim native line linkText at recordId to viewLinks
-                        else if key = (the string form of "openbim::phase"):
-                            set entryText to ((the string form of "phase ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native field (the string form of "name") of record))
-                            add bim native line entryText at recordId to phases
-                        else if key = (the string form of "openbim::settings"):
-                            set ownerText to the bim native field (the string form of "element") of record
-                            set ownerReading to the bim whole reading of ownerText
-                            if ownerReading's valid:
-                                add bim native line (((the string form of "settings ") + ownerText) + ((the string form of " ") + (the bim native points (the string form of "pairs") of record))) at ownerReading's value to phasings
-                        else if key = (the string form of "openbim::properties"):
-                            if bim ifcx json record has kind the JSON object kind:
-                                if record has JSON member named "lines":
-                                    set propertyArray to the JSON member named "lines" in record
-                                    if bim ifcx json propertyArray has kind the JSON array kind:
-                                        loop propertyCursor from 0 to the length of propertyArray:
-                                            set propertyItem to the JSON value at index propertyCursor in propertyArray
-                                            if bim ifcx json propertyItem has kind the JSON text kind:
-                                                append (the text of propertyItem) to propertyLines
-                        else if key = (the string form of "openbim::phasing"):
-                            set elementText to the bim native field (the string form of "element") of record
-                            set entryText to ((the string form of "phasing ") + elementText) + (((the string form of " ") + (the bim native field (the string form of "created") of record)) + ((the string form of " ") + (the bim native field (the string form of "demolished") of record)))
-                            set phasedReading to the bim whole reading of elementText
-                            if phasedReading's valid:
-                                add bim native line entryText at phasedReading's value to phasings
-                        else if key = (the string form of "openbim::drawingType"):
-                            set entryText to ((the string form of "drawingtype ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "parent") of record)) + ((the string form of " ") + (the bim native field (the string form of "phaseFilter") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "shown") of record) + (the string form of " ")) + ((the bim native field (the string form of "halftone") of record) + ((the string form of " ") + (the bim native field (the string form of "annotations") of record))))
-                            set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "name") of record)
-                            add bim native line entryText at recordId to drawingTypes
-                        else if key = (the string form of "openbim::tag"):
-                            set entryText to ((the string form of "tag ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "element") of record)) + ((the string form of " ") + (the bim native numbers (the string form of "place") of record)))
-                            add bim native line entryText at recordId to tags
-                        else if key = (the string form of "openbim::linear"):
-                            set entryText to ((the string form of "linear ") + (the bim native field (the string form of "id") of record)) + (((the string form of " ") + (the bim native field (the string form of "type") of record)) + ((the string form of " ") + (the bim native field (the string form of "level") of record)))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native numbers (the string form of "start") of record) + (the string form of " ")) + (the bim native numbers (the string form of "finish") of record))
-                            set entryText to (entryText + (the string form of " ")) + (the bim native field (the string form of "angle") of record)
-                            if record has JSON member named "twist":
-                                set entryText to (entryText + (the string form of " ")) + (((the bim native field (the string form of "twist") of record) + (the string form of " ")) + (the bim native numbers (the string form of "taper") of record))
-                            add bim native line entryText at recordId to linears
-                        else if key = (the string form of "openbim::mesh"):
-                            set entryText to ((the string form of "mesh ") + (the bim native field (the string form of "id") of record)) + ((the string form of " ") + (the bim native field (the string form of "level") of record))
-                            set entryText to (entryText + (the string form of " ")) + (((the bim native points (the string form of "points") of record) + (the string form of " ")) + (the bim native points (the string form of "faces") of record))
-                            add bim native line entryText at recordId to meshes
+to get the bim ifcx inputs of {a string:content}:
+    set inputRows to an empty list of a bim input row record
+    set ifcxClock to the bim profile clock
+    set parsed to the bim ifcx document of content
+    note bim profile stage (the string form of "ifcx_json") since ifcxClock
+    set ifcxClock to the bim profile clock
+    if parsed failed:
+        set failure to (the string form of "not IfcX at byte ") + (the string form of (the JSON error position in parsed))
         free parsed
-        note bim profile stage (the string form of "ifcx_records") since ifcxClock
-        if projectFound = false:
-            return @intrinsic("construct", a bim native text record, false, the string form of "", the string form of "this IfcX file carries no Open BIM Studio model (no openbim::project)")
-        set ifcxClock to the bim profile clock
-        set texts to an empty list of a string
-        append (the string form of "BIM-SLICE 1") to texts
-        loop cursor from 0 to the length of head:
-            append (the item at cursor in head) to texts
-        append bim native lines of levels to texts
-        append bim native lines of wallTypes to texts
-        append bim native lines of walls to texts
-        append bim native lines of openingTypes to texts
-        append bim native lines of openings to texts
-        append bim native lines of dimensions to texts
-        append bim native lines of slabs to texts
-        append bim native lines of grids to texts
-        append bim native lines of sketches to texts
-        append bim native lines of components to texts
-        append bim native lines of instances to texts
-        append bim native lines of meshes to texts
-        append bim native lines of linearTypes to texts
-        append bim native lines of linears to texts
-        append bim native lines of stairs to texts
-        append bim native lines of ramps to texts
-        append bim native lines of railings to texts
-        append bim native lines of curtains to texts
-        append bim native lines of phases to texts
-        append bim native lines of drawingTypes to texts
-        append bim native lines of views to texts
-        append bim native lines of viewLinks to texts
-        append bim native lines of systems to texts
-        append bim native lines of groups to texts
-        append bim native lines of sheets to texts
-        append bim native lines of sheetviews to texts
-        append bim native lines of phasings to texts
-        loop cursor from 0 to the length of propertyLines:
-            append (the item at cursor in propertyLines) to texts
-        loop cursor from 0 to the length of tail:
-            append (the item at cursor in tail) to texts
-        append bim native lines of spaceObjects to texts
-        append bim native lines of tags to texts
-        append (the string form of "") to texts
-        set joinedText to texts joined with "\n"
-        free texts
-        note bim profile stage (the string form of "ifcx_text") since ifcxClock
-        return @intrinsic("construct", a bim native text record, true, joinedText, the string form of "")
+        return @intrinsic("construct", a bim ifcx input record, false, inputRows, failure)
+    set document to the value of parsed
+    set dataFound to false
+    if bim ifcx json document has kind the JSON object kind:
+        if document has JSON member named "data":
+            set dataFound to bim ifcx json (the JSON member named "data" in document) has kind the JSON array kind
+    if not dataFound:
+        free parsed
+        return @intrinsic("construct", a bim ifcx input record, false, inputRows, the string form of "not an IfcX file")
+    set data to the JSON member named "data" in document
+    set head to an empty list of a bim input row record
+    set levels to an empty list of a bim input row record
+    set wallTypes to an empty list of a bim input row record
+    set walls to an empty list of a bim input row record
+    set openingTypes to an empty list of a bim input row record
+    set openings to an empty list of a bim input row record
+    set dimensions to an empty list of a bim input row record
+    set slabs to an empty list of a bim input row record
+    set grids to an empty list of a bim input row record
+    set sketches to an empty list of a bim input row record
+    set components to an empty list of a bim input row record
+    set instances to an empty list of a bim input row record
+    set meshes to an empty list of a bim input row record
+    set linearTypes to an empty list of a bim input row record
+    set linears to an empty list of a bim input row record
+    set spaceObjects to an empty list of a bim input row record
+    set tags to an empty list of a bim input row record
+    set views to an empty list of a bim input row record
+    set viewLinks to an empty list of a bim input row record
+    set drawingTypes to an empty list of a bim input row record
+    set phases to an empty list of a bim input row record
+    set phasings to an empty list of a bim input row record
+    # Property values, kept in the order read (there may be many).
+    set propertyLines to an empty list of a bim input row record
+    set sheets to an empty list of a bim input row record
+    set sheetviews to an empty list of a bim input row record
+    set stairs to an empty list of a bim input row record
+    set ramps to an empty list of a bim input row record
+    set railings to an empty list of a bim input row record
+    set curtains to an empty list of a bim input row record
+    set systems to an empty list of a bim input row record
+    set groups to an empty list of a bim input row record
+    set tail to an empty list of a bim input row record
+    set projectFound to false
+    loop cursor from 0 to the length of data:
+        set node to the JSON value at index cursor in data
+        set attributesFound to false
+        if bim ifcx json node has kind the JSON object kind:
+            set attributesFound to node has JSON member named "attributes"
+        if attributesFound:
+            set group to the JSON member named "attributes" in node
+            if bim ifcx json group has kind the JSON object kind:
+                loop member from 0 to the length of group:
+                    set entry to the item at member in (group's members)
+                    set key to entry's name
+                    # Dispatch both generations by their record name. Never rewrite user data.
+                    set studioPrefix to the string form of "openaec::open-bim-studio::"
+                    if key starts with studioPrefix:
+                        set prefixSize to the length of studioPrefix
+                        set key to (the string form of "openbim::") + (the substring of key from prefixSize spanning ((the length of key) - prefixSize) bytes)
+                    set record to entry's value
+                    if not (bim ifcx json record has kind the JSON object kind):
+                        set key to the string form of ""
+                    set recordId to (the bim whole reading of (the bim ifcx scalar "id" of record))'s value
+                    if key = "openbim::project":
+                        set projectFound to true
+                        if record has JSON member named "connectionsV1":
+                            unpack bim ifcx extension (the text of (the JSON member named "connectionsV1" in record)) into tail
+                        if record has JSON member named "reinforcementV1":
+                            unpack bim ifcx extension (the text of (the JSON member named "reinforcementV1" in record)) into tail
+                        if record has JSON member named "pileTipLevelsV1":
+                            unpack bim ifcx extension (the text of (the JSON member named "pileTipLevelsV1" in record)) into tail
+                        if record has JSON member named "corbelsV1":
+                            unpack bim ifcx extension (the text of (the JSON member named "corbelsV1" in record)) into tail
+                        if record has JSON member named "precastJointsV1":
+                            unpack bim ifcx extension (the text of (the JSON member named "precastJointsV1" in record)) into tail
+                        if record has JSON member named "materialsV1":
+                            unpack bim ifcx extension (the text of (the JSON member named "materialsV1" in record)) into tail
+                        set itemRow to a bim input for "next" at recordId
+                        append (the bim ifcx scalar "next" of record) to (itemRow's values)
+                        append itemRow to head
+                        set unitText to the bim ifcx scalar "units" of record
+                        if (the length of unitText) > 0:
+                            set itemRow to a bim input for "units" at recordId
+                            append unitText to (itemRow's values)
+                            append itemRow to tail
+                        if record has JSON member named "viewrules":
+                            set rules to the JSON member named "viewrules" in record
+                            if bim ifcx json rules has kind the JSON array kind:
+                                loop ruleCursor from 0 to the length of rules:
+                                    set rule to the JSON value at index ruleCursor in rules
+                                    set itemRow to a bim input for "viewrule" at recordId
+                                    loop inner from 0 to the length of rule:
+                                        append (the text of (the JSON value at index inner in rule)) to (itemRow's values)
+                                    append itemRow to tail
+                    else if key = "openbim::level":
+                        set itemRow to a bim input for "level" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "elevation" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "height" of record) and (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in levels
+                    else if key = "openbim::walltype":
+                        if record has JSON member named "role":
+                            set itemRow to a bim input for "planartype" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "role" of record) to (itemRow's values)
+                            append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                            store bim input itemRow in wallTypes
+                        else:
+                            set itemRow to a bim input for "walltype" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "name" of record) to (itemRow's values)
+                            store bim input itemRow in wallTypes
+                        if record has JSON member named "layers":
+                            set children to the JSON member named "layers" in record
+                            if bim ifcx json children has kind the JSON array kind:
+                                loop childIndex from 0 to the length of children:
+                                    set layer to the JSON value at index childIndex in children
+                                    if (bim ifcx json layer has kind the JSON array kind) and ((the length of layer) = 2):
+                                        set itemRow to a bim input for "layer" at recordId
+                                        append (the text of (the JSON value at index 1 in layer)) and (the text of (the JSON value at index 0 in layer)) to (itemRow's values)
+                                        store bim input itemRow in wallTypes
+                    else if key = "openbim::wall":
+                        set itemRow to a bim input for "wall" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "type" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append bim ifcx array "start" from record counted false into itemRow
+                        append bim ifcx array "finish" from record counted false into itemRow
+                        append (the bim ifcx scalar "height" of record) and (the bim ifcx scalar "bulge" of record) to (itemRow's values)
+                        if record has JSON member named "lean":
+                            append (the bim ifcx scalar "lean" of record) and (the bim ifcx scalar "rise" of record) to (itemRow's values)
+                        store bim input itemRow in walls
+                        if record has JSON member named "baseOffset":
+                            set itemRow to a bim input for "wallbase" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "baseOffset" of record) to (itemRow's values)
+                            store bim input itemRow in walls
+                        if record has JSON member named "topLevel":
+                            set itemRow to a bim input for "walltop" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "topLevel" of record) to (itemRow's values)
+                            store bim input itemRow in walls
+                    else if key = "openbim::openingtype":
+                        set itemRow to a bim input for "openingtype" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "width" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "height" of record) and (the bim ifcx scalar "sill" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "frame" of record) and (the bim ifcx scalar "door" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in openingTypes
+                    else if key = "openbim::opening":
+                        set itemRow to a bim input for "opening" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "type" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "host" of record) and (the bim ifcx scalar "offset" of record) to (itemRow's values)
+                        store bim input itemRow in openings
+                    else if key = "openbim::dimension":
+                        set itemRow to a bim input for "dimension" at recordId
+                        append (the bim ifcx scalar "id" of record) to (itemRow's values)
+                        append bim ifcx array "first" from record counted false into itemRow
+                        append bim ifcx array "second" from record counted false into itemRow
+                        if record has JSON member named "place":
+                            append bim ifcx array "place" from record counted false into itemRow
+                        if record has JSON member named "outward":
+                            append (the bim ifcx scalar "paperOffset" of record) to (itemRow's values)
+                            append bim ifcx array "outward" from record counted false into itemRow
+                        if record has JSON member named "view":
+                            append (the bim ifcx scalar "view" of record) to (itemRow's values)
+                        store bim input itemRow in dimensions
+                    else if key = "openbim::slab":
+                        if record has JSON member named "type":
+                            set itemRow to a bim input for "plate" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "type" of record) to (itemRow's values)
+                            append (the bim ifcx scalar "level" of record) and (the bim ifcx scalar "top" of record) to (itemRow's values)
+                            append (the bim ifcx scalar "pitch" of record) and (the bim ifcx scalar "heading" of record) to (itemRow's values)
+                            append bim ifcx array "outline" from record counted true into itemRow
+                            store bim input itemRow in slabs
+                        else:
+                            set itemRow to a bim input for "slab" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "level" of record) to (itemRow's values)
+                            append (the bim ifcx scalar "thickness" of record) to (itemRow's values)
+                            append bim ifcx array "outline" from record counted true into itemRow
+                            if record has JSON member named "material":
+                                append (the bim ifcx scalar "material" of record) to (itemRow's values)
+                            store bim input itemRow in slabs
+                    else if key = "openbim::spaceObject":
+                        set itemRow to a bim input for "spaceobject" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "height" of record) to (itemRow's values)
+                        append bim ifcx array "outline" from record counted true into itemRow
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in spaceObjects
+                        if record has JSON member named "number":
+                            set itemRow to a bim input for "spacenumber" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "number" of record) to (itemRow's values)
+                            store bim input itemRow in spaceObjects
+                    else if key = "openbim::grid":
+                        set itemRow to a bim input for "grid" at recordId
+                        append (the bim ifcx scalar "id" of record) to (itemRow's values)
+                        append bim ifcx array "start" from record counted false into itemRow
+                        append bim ifcx array "finish" from record counted false into itemRow
+                        append (the bim ifcx scalar "low" of record) and (the bim ifcx scalar "high" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in grids
+                    else if key = "openbim::sketch":
+                        set itemRow to a bim input for "sketch" at recordId
+                        append (the bim ifcx scalar "id" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "kind" of record) and (the bim ifcx scalar "height" of record) to (itemRow's values)
+                        append bim ifcx array "points" from record counted true into itemRow
+                        set sketchCode to the bim ifcx scalar "kind" of record
+                        if sketchCode is one of "2" and "3":
+                            append (the bim ifcx scalar "text" of record) to (itemRow's values)
+                        store bim input itemRow in sketches
+                    else if key = "openbim::component":
+                        set itemRow to a bim input for "component" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in components
+                        if record has JSON member named "parts":
+                            set children to the JSON member named "parts" in record
+                            if bim ifcx json children has kind the JSON array kind:
+                                loop childIndex from 0 to the length of children:
+                                    set partRecord to the JSON value at index childIndex in children
+                                    set itemRow to a bim input for "part" at recordId
+                                    append (the bim ifcx scalar "id" of partRecord) to (itemRow's values)
+                                    append (the string form of "0") to (itemRow's values)
+                                    append (the bim ifcx scalar "kind" of partRecord) and (the bim ifcx scalar "height" of partRecord) to (itemRow's values)
+                                    append bim ifcx array "points" from partRecord counted true into itemRow
+                                    set sketchCode to the bim ifcx scalar "kind" of partRecord
+                                    if sketchCode is one of "2" and "3":
+                                        append (the bim ifcx scalar "text" of partRecord) to (itemRow's values)
+                                    store bim input itemRow in components
+                        if record has JSON member named "connectors":
+                            set children to the JSON member named "connectors" in record
+                            if bim ifcx json children has kind the JSON array kind:
+                                loop childIndex from 0 to the length of children:
+                                    set connectorEntry to the JSON value at index childIndex in children
+                                    set itemRow to a bim input for "connector" at recordId
+                                    append (the bim ifcx scalar "role" of record) to (itemRow's values)
+                                    loop numberCursor from 0 to the length of connectorEntry:
+                                        append (the text of (the JSON value at index numberCursor in connectorEntry)) to (itemRow's values)
+                                    store bim input itemRow in components
+                        if record has JSON member named "solids":
+                            set children to the JSON member named "solids" in record
+                            if bim ifcx json children has kind the JSON array kind:
+                                loop childIndex from 0 to the length of children:
+                                    set solidRecord to the JSON value at index childIndex in children
+                                    set itemRow to a bim input for "solid" at recordId
+                                    append (the bim ifcx scalar "kind" of solidRecord) and (the bim ifcx scalar "operation" of solidRecord) to (itemRow's values)
+                                    append bim ifcx array "origin" from solidRecord counted false into itemRow
+                                    append bim ifcx array "size" from solidRecord counted false into itemRow
+                                    append (the bim ifcx scalar "angle" of solidRecord) to (itemRow's values)
+                                    append bim ifcx array "profile" from solidRecord counted true into itemRow
+                                    append bim ifcx array "points" from solidRecord counted true into itemRow
+                                    append bim ifcx array "faces" from solidRecord counted true into itemRow
+                                    append (the bim ifcx scalar "material" of solidRecord) to (itemRow's values)
+                                    store bim input itemRow in components
+                    else if key = "openbim::instance":
+                        set itemRow to a bim input for "instance" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "component" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append bim ifcx array "origin" from record counted false into itemRow
+                        append (the bim ifcx scalar "angle" of record) to (itemRow's values)
+                        if record has JSON member named "view":
+                            append (the bim ifcx scalar "view" of record) to (itemRow's values)
+                        store bim input itemRow in instances
+                    else if key = "openbim::lineartype":
+                        set itemRow to a bim input for "lineartype" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "role" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "width" of record) and (the bim ifcx scalar "depth" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "round" of record) and (the bim ifcx scalar "material" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in linearTypes
+                    else if key = "openbim::system":
+                        set itemRow to a bim input for "system" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "discipline" of record) to (itemRow's values)
+                        append bim ifcx array "members" from record counted true into itemRow
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in systems
+                    else if key = "openbim::group":
+                        set itemRow to a bim input for "group" at recordId
+                        append (the bim ifcx scalar "id" of record) to (itemRow's values)
+                        append bim ifcx array "members" from record counted true into itemRow
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in groups
+                    else if key = "openbim::curtain":
+                        set itemRow to a bim input for "curtain" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append bim ifcx array "start" from record counted false into itemRow
+                        append bim ifcx array "finish" from record counted false into itemRow
+                        append (the bim ifcx scalar "height" of record) and (the bim ifcx scalar "bay" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "row" of record) and (the bim ifcx scalar "material" of record) to (itemRow's values)
+                        if record has JSON member named "bulge":
+                            append (the bim ifcx scalar "bulge" of record) to (itemRow's values)
+                        store bim input itemRow in curtains
+                        if record has JSON member named "panels":
+                            set itemRow to a bim input for "systempanels" at recordId
+                            append (the bim ifcx scalar "id" of record) to (itemRow's values)
+                            append bim ifcx array "panels" from record counted true into itemRow
+                            store bim input itemRow in curtains
+                        if record has JSON member named "gridLines":
+                            set itemRow to a bim input for "systemgrids" at recordId
+                            append (the bim ifcx scalar "id" of record) to (itemRow's values)
+                            append bim ifcx array "gridLines" from record counted true into itemRow
+                            store bim input itemRow in curtains
+                    else if key = "openbim::railing":
+                        set itemRow to a bim input for "railing" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "host" of record) and (the bim ifcx scalar "height" of record) to (itemRow's values)
+                        append bim ifcx array "points" from record counted true into itemRow
+                        append (the bim ifcx scalar "material" of record) to (itemRow's values)
+                        store bim input itemRow in railings
+                    else if key = "openbim::stair":
+                        set itemRow to a bim input for "stair" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append bim ifcx array "start" from record counted false into itemRow
+                        append bim ifcx array "finish" from record counted false into itemRow
+                        append (the bim ifcx scalar "width" of record) and (the bim ifcx scalar "risers" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "material" of record) to (itemRow's values)
+                        if record has JSON member named "sweep":
+                            append (the bim ifcx scalar "sweep" of record) to (itemRow's values)
+                        store bim input itemRow in stairs
+                    else if key = "openbim::ramp":
+                        set itemRow to a bim input for "ramp" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append bim ifcx array "start" from record counted false into itemRow
+                        append bim ifcx array "finish" from record counted false into itemRow
+                        append (the bim ifcx scalar "width" of record) and (the bim ifcx scalar "thickness" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "base" of record) and (the bim ifcx scalar "rise" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "material" of record) to (itemRow's values)
+                        store bim input itemRow in ramps
+                    else if key = "openbim::sheet":
+                        set itemRow to a bim input for "sheet" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "paper" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "landscape" of record) to (itemRow's values)
+                        append bim ifcx array "viewports" from record counted true into itemRow
+                        append ((the bim ifcx scalar "number" of record) with " " replaced by "_") and (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in sheets
+                    else if key = "openbim::sheetview":
+                        set itemRow to a bim input for "sheetview" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "paper" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "landscape" of record) and (the bim ifcx scalar "contents" of record) to (itemRow's values)
+                        append bim ifcx array "pages" from record counted true into itemRow
+                        append ((the bim ifcx scalar "prefix" of record) with " " replaced by "_") and (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in sheetviews
+                    else if key = "openbim::view":
+                        set itemRow to a bim input for "view" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "kind" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "level" of record) and (the bim ifcx scalar "detail" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "cut" of record) and (the bim ifcx scalar "scale" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "cropped" of record) to (itemRow's values)
+                        append bim ifcx array "low" from record counted false into itemRow
+                        append bim ifcx array "high" from record counted false into itemRow
+                        append bim ifcx array "from" from record counted false into itemRow
+                        append bim ifcx array "to" from record counted false into itemRow
+                        append (the bim ifcx scalar "shown" of record) and (the bim ifcx scalar "halftone" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in views
+                        if record has JSON member named "display":
+                            set itemRow to a bim input for "viewdisplay" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "display" of record) to (itemRow's values)
+                            store bim input itemRow in viewLinks
+                        if record has JSON member named "depth":
+                            set itemRow to a bim input for "viewdepth" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "depth" of record) to (itemRow's values)
+                            store bim input itemRow in viewLinks
+                        if record has JSON member named "drawingType":
+                            set itemRow to a bim input for "viewtype" at recordId
+                            append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "drawingType" of record) to (itemRow's values)
+                            append (the bim ifcx scalar "automatic" of record) to (itemRow's values)
+                            if record has JSON member named "phase":
+                                append (the bim ifcx scalar "phase" of record) to (itemRow's values)
+                            store bim input itemRow in viewLinks
+                    else if key = "openbim::phase":
+                        set itemRow to a bim input for "phase" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in phases
+                    else if key = "openbim::settings":
+                        set ownerReading to the bim whole reading of (the bim ifcx scalar "element" of record)
+                        set itemRow to a bim input for "settings" at ownerReading's value
+                        append (the bim ifcx scalar "element" of record) to (itemRow's values)
+                        append bim ifcx array "pairs" from record counted true into itemRow
+                        store bim input itemRow in phasings
+                    else if key = "openbim::phasing":
+                        set ownerReading to the bim whole reading of (the bim ifcx scalar "element" of record)
+                        set itemRow to a bim input for "phasing" at ownerReading's value
+                        append (the bim ifcx scalar "element" of record) and (the bim ifcx scalar "created" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "demolished" of record) to (itemRow's values)
+                        store bim input itemRow in phasings
+                    else if key = "openbim::properties":
+                        if record has JSON member named "lines":
+                            set children to the JSON member named "lines" in record
+                            if bim ifcx json children has kind the JSON array kind:
+                                loop childIndex from 0 to the length of children:
+                                    set propertyItem to the JSON value at index childIndex in children
+                                    if bim ifcx json propertyItem has kind the JSON text kind:
+                                        unpack bim ifcx extension (the text of propertyItem) into propertyLines
+                    else if key = "openbim::drawingType":
+                        set itemRow to a bim input for "drawingtype" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "parent" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "phaseFilter" of record) and (the bim ifcx scalar "shown" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "halftone" of record) and (the bim ifcx scalar "annotations" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "name" of record) to (itemRow's values)
+                        store bim input itemRow in drawingTypes
+                    else if key = "openbim::tag":
+                        set itemRow to a bim input for "tag" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "element" of record) to (itemRow's values)
+                        append bim ifcx array "place" from record counted false into itemRow
+                        store bim input itemRow in tags
+                    else if key = "openbim::linear":
+                        set itemRow to a bim input for "linear" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "type" of record) to (itemRow's values)
+                        append (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append bim ifcx array "start" from record counted false into itemRow
+                        append bim ifcx array "finish" from record counted false into itemRow
+                        append (the bim ifcx scalar "angle" of record) to (itemRow's values)
+                        if record has JSON member named "twist":
+                            append (the bim ifcx scalar "twist" of record) to (itemRow's values)
+                            append bim ifcx array "taper" from record counted false into itemRow
+                        store bim input itemRow in linears
+                    else if key = "openbim::mesh":
+                        set itemRow to a bim input for "mesh" at recordId
+                        append (the bim ifcx scalar "id" of record) and (the bim ifcx scalar "level" of record) to (itemRow's values)
+                        append bim ifcx array "points" from record counted true into itemRow
+                        append bim ifcx array "faces" from record counted true into itemRow
+                        store bim input itemRow in meshes
+
+    free parsed
+    note bim profile stage (the string form of "ifcx_records") since ifcxClock
+    collect bim inputs head into inputRows
+    collect bim inputs levels into inputRows
+    collect bim inputs wallTypes into inputRows
+    collect bim inputs walls into inputRows
+    collect bim inputs openingTypes into inputRows
+    collect bim inputs openings into inputRows
+    collect bim inputs dimensions into inputRows
+    collect bim inputs slabs into inputRows
+    collect bim inputs grids into inputRows
+    collect bim inputs sketches into inputRows
+    collect bim inputs components into inputRows
+    collect bim inputs instances into inputRows
+    collect bim inputs meshes into inputRows
+    collect bim inputs linearTypes into inputRows
+    collect bim inputs linears into inputRows
+    collect bim inputs stairs into inputRows
+    collect bim inputs ramps into inputRows
+    collect bim inputs railings into inputRows
+    collect bim inputs curtains into inputRows
+    collect bim inputs phases into inputRows
+    collect bim inputs drawingTypes into inputRows
+    collect bim inputs views into inputRows
+    collect bim inputs viewLinks into inputRows
+    collect bim inputs systems into inputRows
+    collect bim inputs groups into inputRows
+    collect bim inputs sheets into inputRows
+    collect bim inputs sheetviews into inputRows
+    collect bim inputs phasings into inputRows
+    collect bim inputs propertyLines into inputRows
+    collect bim inputs tail into inputRows
+    collect bim inputs spaceObjects into inputRows
+    collect bim inputs tags into inputRows
+    if not projectFound:
+        return @intrinsic("construct", a bim ifcx input record, false, inputRows, the string form of "this IFCX file has no editable Open BIM Studio project")
+    return @intrinsic("construct", a bim ifcx input record, true, inputRows, the string form of "")
+
+# Native project opening consumes the fields directly for both JSON and CBOR.
+to get the bim file result of ifcx {a string:content}:
+    set inputs to the bim ifcx inputs of content
+    if not inputs's valid:
+        free bim input rows inputs's rows
+        return a bim file refusal saying inputs's message
+    set candidate to the bim candidate from inputs's rows
+    free bim input rows inputs's rows
+    return candidate
+
+# Compatibility export for callers that explicitly request legacy text.
+# Project opening never needs this representation.
+to get the bim native text of ifcx {a string:content}:
+    set inputs to the bim ifcx inputs of content
+    if not inputs's valid:
+        free bim input rows inputs's rows
+        return @intrinsic("construct", a bim native text record, false, the string form of "", inputs's message)
+    set lines to an empty list of a string
+    append (the string form of "BIM-SLICE 1") to lines
+    for each sourceRow in (inputs's rows):
+        append ((sourceRow's values) joined with " ") to lines
+    append (the string form of "") to lines
+    set joinedText to lines joined with "\n"
+    free lines
+    free bim input rows inputs's rows
+    return @intrinsic("construct", a bim native text record, true, joinedText, the string form of "")

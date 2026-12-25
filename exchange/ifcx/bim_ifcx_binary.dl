@@ -325,15 +325,22 @@ local function put bim cbor real {a 64 bit floating-point number:amount} into {a
             put bim cbor byte 251 into writer
             put bim cbor wideBits in 8 bytes into writer
 
-# A JSON number, from its text: a whole number as an integer, any other by
-# `put bim cbor real`.
+# Keep the full integer range accepted by the reader. A binary64 step can
+# collapse adjacent 19-digit element IDs and the next available ID.
 local function put bim cbor number {a pointer to a JSON value:node} into {a pointer to a bim cbor writer record:writer}:
     execute:
         set lexeme to the text of node
-        if (JSON number node has an integer lexeme) and ((the length of lexeme) <= 18):
-            set nulEnded to the bim cbor terminated copy of lexeme
-            put bim cbor whole (@intrinsic("call", "libc", "strtoll", a 64 bit integer, the data of nulEnded, 0 as a pointer, 10)) into writer
-            return nothing
+        if (the length of lexeme) > 0:
+            if (the character at 0 in lexeme) = 45:
+                set signedReading to the signed 64 bit JSON integer read from node
+                if signedReading succeeded:
+                    put bim cbor whole (the signed 64 bit integer value of signedReading) into writer
+                    return nothing
+            else:
+                set unsignedReading to the unsigned 64 bit JSON integer read from node
+                if unsignedReading succeeded:
+                    put bim cbor head 0 with (the unsigned 64 bit integer value of unsignedReading) into writer
+                    return nothing
         put bim cbor real (the bim cbor real of text lexeme) into writer
 
 local function put bim cbor value {a pointer to a JSON value:node} into {a pointer to a bim cbor writer record:writer}:
@@ -728,3 +735,150 @@ function the bim ifcx document of {a string:content}:
         if bim content content is binary ifcx:
             return the bim json of binary ifcx content
         return the JSON document parsed from content
+
+# File > Open reads the version of the shared schema before loading any
+# model. It stands in the release URL among the file's imports; files from
+# before 2026.52.1 name it in their header as well.
+local function bim openaec {a string:label} is a version:
+    execute:
+        if ((the length of label) = 0) or ((the length of label) > 48):
+            return false
+        loop cursor from 0 to the length of label:
+            set code to (the character at cursor in label) as a 32 bit integer
+            if ((code < 48) or (code > 57)) and (code != 46):
+                return false
+        return true
+
+# The version `header.openaecSchema` names, "" for none.
+local function the bim openaec header version in {a pointer to a JSON value:root}:
+    execute:
+        set absent to the string form of ""
+        if root lacks JSON member named "header":
+            return absent
+        set headerNode to the JSON member named "header" in root
+        if headerNode is not a JSON object:
+            return absent
+        if headerNode lacks JSON member named "openaecSchema":
+            return absent
+        set field to the JSON member named "openaecSchema" in headerNode
+        if (the kind of field) != the JSON text kind:
+            return absent
+        set label to the text of field
+        if bim openaec label is a version:
+            return label
+        return absent
+
+# The version of the schema release among the imports, "" for none.
+local function the bim openaec import version in {a pointer to a JSON value:root}:
+    execute:
+        set absent to the string form of ""
+        if root lacks JSON member named "imports":
+            return absent
+        set importList to the JSON member named "imports" in root
+        if (the kind of importList) != the JSON array kind:
+            return absent
+        set leading to the string form of "/ifcx-schema/releases/download/v"
+        set trailing to the string form of "/openaec.ifcx"
+        loop cursor from 0 to the length of importList:
+            set entry to the JSON value at index cursor in importList
+            if entry is a JSON object:
+                if entry has JSON member named "uri":
+                    set field to the JSON member named "uri" in entry
+                    if (the kind of field) = the JSON text kind:
+                        set uriText to the text of field
+                        set startAt to the index of leading in uriText
+                        set endAt to the index of trailing in uriText
+                        if startAt >= 0:
+                            set startAt to startAt + (the length of leading)
+                            if endAt > startAt:
+                                set label to the substring of uriText from startAt spanning (endAt - startAt) bytes
+                                if bim openaec label is a version:
+                                    return label
+        return absent
+
+# The imports win; a header that says otherwise is shown behind them.
+local function the bim openaec version in {a pointer to a JSON value:root}:
+    execute:
+        set unknown to the string form of "Not specified"
+        if root is not a JSON object:
+            return unknown
+        set declared to the bim openaec header version in root
+        set imported to the bim openaec import version in root
+        if (the length of imported) = 0:
+            if (the length of declared) = 0:
+                return unknown
+            return declared
+        if ((the length of declared) > 0) and (declared != imported):
+            return (imported + (the string form of " (header says ")) + (declared + (the string form of ")"))
+        return imported
+
+# The same from the first bytes of a file. Studio writes the header and the
+# imports first. For other writers (another order, no imports, nested headers
+# or other CBOR tags) this is "", and the whole document is read.
+local function the bim openaec label of prefix {a string:content}:
+    execute:
+        set unknown to the string form of ""
+        if bim content content is binary ifcx:
+            # Self-described CBOR, string namespace, four-member map.
+            if (the length of content) < 14:
+                return unknown
+            if (((the character at 3 in content) as a 32 bit integer) bitwise and 255) != 217:
+                return unknown
+            if ((the character at 4 in content) as a 32 bit integer) != 1:
+                return unknown
+            if ((the character at 5 in content) as a 32 bit integer) != 0:
+                return unknown
+            if (((the character at 6 in content) as a 32 bit integer) bitwise and 255) != 164:
+                return unknown
+            set readerValue to @intrinsic("construct", a bim cbor reader record, content, 7, -1, a cad topology list of a string, 0)
+            set firstNode to a new JSON value of kind (the JSON object kind)
+            add bim cbor member read by (the address of readerValue) at depth 0 to firstNode
+            if readerValue's fault < 0:
+                add bim cbor member read by (the address of readerValue) at depth 0 to firstNode
+            set resultText to unknown
+            if readerValue's fault < 0:
+                if (firstNode has JSON member named "header") and (firstNode has JSON member named "imports"):
+                    set resultText to the bim openaec version in firstNode
+            free firstNode
+            return resultText
+        set importsAt to the index of "\"imports\"" in content
+        if importsAt < 0:
+            return unknown
+        set endAt to the index of "]" in content starting at importsAt
+        if endAt < 0:
+            return unknown
+        set firstText to (the substring of content from 0 spanning (endAt + 1) bytes) + (the string form of "}")
+        set parsed to the JSON document parsed from firstText
+        if parsed failed:
+            return unknown
+        set root to the value of parsed
+        set resultText to unknown
+        if root is a JSON object:
+            if (root has JSON member named "header") and (root has JSON member named "imports"):
+                set resultText to the bim openaec version in root
+        free parsed
+        return resultText
+
+to get the bim openaec label of file {a string:path}:
+    set unavailable to the string form of "Unavailable"
+    set cPath to the bim cbor terminated copy of path
+    set handle to @intrinsic("call", ":libz.so.1", "gzopen", a pointer to a byte, the data of cPath, "rb")
+    if handle = (0 as a pointer to a byte):
+        return unavailable
+    set chunk to a new string buffer containing 8192 bytes
+    set got to @intrinsic("call", ":libz.so.1", "gzread", integer, handle, the data of chunk, 8192)
+    ignore @intrinsic("call", ":libz.so.1", "gzclose", integer, handle)
+    if got <= 0:
+        return unavailable
+    set preview to the bim openaec label of prefix (the substring of chunk from 0 spanning got bytes)
+    if (the length of preview) > 0:
+        return preview
+    set loaded to the bim uncompressed content at path
+    if loaded's valid = false:
+        return unavailable
+    set parsed to the bim ifcx document of loaded's text
+    if parsed failed:
+        return unavailable
+    set resultText to the bim openaec version in (the value of parsed)
+    free parsed
+    return resultText

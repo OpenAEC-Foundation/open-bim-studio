@@ -10,7 +10,7 @@
 [![Windows release](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml/badge.svg)](https://github.com/OpenAEC-Foundation/open-bim-studio/actions/workflows/windows-release.yml)
 [![Licentie: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](#licentie)
 
-### [Download voor Windows x64 (.exe)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [Andere downloads](#download)
+### [Download 2026.51.0 · Windows / Linux / macOS](#download)
 
 ![Het voorbeeldgebouw in de 3D-weergave: twee verdiepingen gelaagde wanden met ramen op palen, het stramien en een kleine plattegrond in de hoek](docs/images/readme/hero.png)
 
@@ -18,30 +18,56 @@
 
 Open BIM Studio is een applicatie van de [OpenAEC Foundation](https://github.com/OpenAEC-Foundation) om bouwmodellen te maken en te bewerken. Je modelleert wanden, vloeren, daken, kolommen, balken, palen, wapening en staalverbindingen, bekijkt ze in 2D en 3D, en maakt plattegronden, gevels, staten en bladen uit hetzelfde model.
 
-Open BIM Studio draait op Windows x64 en Linux met een Vulkan/GLFW-interface. De applicatie en de CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
+Open BIM Studio draait op Windows x64, Linux x64 en Intel-Macs met een Vulkan/GLFW-interface. De applicatie en de CAD-kernel zijn geschreven in [DynLex](docs/notes/dynlex-guide.md).
 
 > **Ontwikkelpreview.** `main` is de gedeelde ontwikkelbasis, geen productierelease. Functies en bestandsformaten veranderen nog. Dat de compiler een build maakt, betekent niet dat de app, de installer of elke modelleerwerkwijze getest is.
 
 ## Probeer het
 
-Installeer de [Linux-preview](#download) en start hem met het voorbeeldgebouw:
-
-```sh
-~/.local/bin/open-bim-studio --example
-```
+Kies je [download](#download). Met de opdrachten hieronder open je het voorbeeldgebouw op Linux of een Intel-Mac.
 
 Je ziet een gebouw van twee verdiepingen op palen, met stramien, gelaagde wanden, ramen en deuren. Teken een wand vanuit het tabblad **Home**, versleep een grip met **Select**, ga naar het tabblad **3D**, of open links via **Views** een gevel of een hoeveelhedenstaat.
 
 ## Download
 
-### Windows x64 · 2026.51.0
+| Systeem | Download |
+| --- | --- |
+| Windows x64 | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) |
+| Linux x64 (Intel / AMD) | [Linux x64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-x64.tar.gz) |
+| Linux ARM64 | [Linux ARM64 (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-linux-arm64.tar.gz) |
+| macOS Intel | [macOS Intel (.tar.gz)](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-macos-intel.tar.gz) |
 
-1. [Download Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) en open het bestand. Voor de installatie heb je beheerdersrechten nodig.
-2. Open **Open BIM Studio** via het startmenu.
+Niet-ondertekende preview. Test met een kopie van je model.
 
-Deze preview is niet digitaal ondertekend. Windows kan een SmartScreen-waarschuwing tonen. [Controleer de SHA-256-hashes](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) en test met een kopie van je model.
+**Windows** — Voer Setup.exe uit en open Open BIM Studio via het startmenu. Je hebt een grafische kaart en stuurprogramma met Vulkan-ondersteuning nodig. Verschijnt er geen venster? Controleer of de kaart Vulkan ondersteunt en installeer het recente stuurprogramma van de fabrikant. [Volgens Intel ondersteunt de HD Graphics 4000 geen Vulkan](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html).
 
-**Zonder installatie** · [Download de portable ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip), pak de hele map uit en open `bin\open-bim-studio.exe`. Houd de mappen bij elkaar. De [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) is ook beschikbaar.
+**Linux** — Gebruik Ubuntu 24.04 met X11 of XWayland en Vulkan. Pak het archief uit en voer deze opdrachten uit in de uitgepakte map.
+
+~~~sh
+sudo apt install libglfw3 libvulkan1 libfreetype6 libpng16-16t64 libharfbuzz0b zlib1g libx11-6
+./bin/open-bim-studio --example
+~~~
+
+**macOS Intel** — Gebruik een Intel-Mac met Metal en Homebrew. Pak het archief uit en voer deze opdrachten uit in de uitgepakte map.
+
+~~~sh
+brew install glfw freetype libpng vulkan-loader molten-vk
+./Open-BIM-Studio.command --example
+~~~
+
+<details>
+<summary>Andere Windows-downloads en SHA-256-controlesommen</summary>
+
+[Windows ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [Windows MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi)
+
+Pak de portable ZIP volledig uit en open `bin\open-bim-studio.exe`.
+
+SHA-256 · [Windows](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS) · [Linux & macOS](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/SHA256SUMS-Linux-macOS.txt)
+
+</details>
+
+<details>
+<summary>Zelf bouwen op Windows</summary>
 
 **Windows uit deze broncode bouwen.** Open PowerShell 7 in de hoofdmap met Git voor Windows, Python 3.12 en WinGet beschikbaar. Sluit de app voor je opnieuw bouwt. De eerste build haalt zo nodig DynLex en de bouwtools op en kan om beheerdersrechten vragen.
 
@@ -51,21 +77,7 @@ Deze preview is niet digitaal ondertekend. Windows kan een SmartScreen-waarschuw
 
 Gebruik daarna `.\studio.ps1` om opnieuw te starten of dubbelklik op `build\windows-app\open-bim-studio.exe`. Met `.\studio.ps1 build -NoStart` maak je alleen het pakket.
 
-**Andere platformen.** Kies bij **Actions → Desktop previews → Run workflow** de gewenste branch en het platform. De workflow gebruikt DynLex `8df7b729` in een aparte buildmap. Meld je aan en open **Summary → Artifacts** van de run om het pakket op te halen. Een geslaagde zelftest controleert de opstart. Test weergave en bediening apart op het doelsysteem.
-
-### Officiële releases
-
-[Alle previews](https://github.com/OpenAEC-Foundation/open-bim-studio/releases) · [Windows 2026.51.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.51.0) · [Linux 2026.47.0](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/tag/v2026.47.0)
-
-| Platform | Installer |
-|----------|-----------|
-| **Linux** (x86-64) | `Open-BIM-Studio-2026.47.0-linux-x86_64.run` |
-| **Windows** (x64) | [Setup.exe](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-Setup.exe) · [ZIP](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64-portable.zip) · [MSI](https://github.com/OpenAEC-Foundation/open-bim-studio/releases/download/v2026.51.0/Open-BIM-Studio-2026.51.0-windows-x64.msi) |
-| **macOS** (Intel) | [Oudere ongetekende communitypreview](https://github.com/majd652/open-bim-studio/releases/tag/desktop-2026.51-673d6e25) |
-
-Installeren of bijwerken doe je met `bash Open-BIM-Studio-2026.47.0-linux-x86_64.run`. De installer vervangt `~/.local/share/open-bim-studio` en de starter; je projectbestanden staan daar los van. Maak een back-up van je projecten voordat je een preview probeert.
-
-De installer van 2026.47.0 is niet ondertekend; hij staat in `SHA256SUMS`, en `VERIFICATION.txt` legt de controle uit. De previews tot en met 0.1.1 zijn ondertekend met de OpenPGP-sleutel van OpenAEC. Linux heeft glibc 2.38 of nieuwer nodig, een X11-sessie (of XWayland) en Vulkan.
+</details>
 
 ## Waarom gebruiken?
 
@@ -106,15 +118,68 @@ Dit zijn onderdelen die gebouwd zijn, geen bewering dat elke combinatie af of ge
 
 | Formaat | Openen | Opslaan / exporteren |
 |--------|------|---------------|
-| **IFCX binair** (`.ifcxb`) | Ja | Ja, het projectformaat van de editor |
-| **IFCX** (`.ifcx`, JSON) | Ja | Ja |
+| **IFCX** (`.ifcx`, JSON) | Ja | Standaard voor nieuwe projecten. Bevestig bij een oud `.bim`-bestand de voorgestelde naam om de `.ifcx` ernaast op te slaan. |
+| **IFCX binair** (`.ifcxb`) | Ja | Sla een bestaand binair project op of kies de binaire extensie bij Opslaan als |
 | **IFC** (`.ifc`) | Ja | Ja |
-| **BIM-tekst** (`.bim`) | Ja | Ja, voor fixtures en ontwikkeltools |
+| **BIM-tekst** (`.bim`) | Ja | Oude bestanden, reservekopieën en ontwikkeltools |
 | **DXF** (`.dxf`) | Als referentiegeometrie | Ja, R2000: de actieve plattegrond (2D) en het model (3D, met ACIS-solids) |
 | **DWG** (`.dwg`) | Als referentielijnen, via LibreDWG als dat geïnstalleerd is | Ja, R2000, native geschreven: dezelfde 2D-plattegrond en hetzelfde 3D-model |
 | **PDF / SVG** | Hulpmiddelen voor tekeningimport | Ja, tekeningen en bladen |
 
 Ondersteunde IFC-elementen worden bewerkbare native objecten; andere geïmporteerde geometrie blijft alleen-lezen. DXF ondersteunt nog niet alle entiteiten. De applicatie kan nog niet elke brontekening of elk geïmporteerd object als parametrische geometrie opbouwen; bewaar dus je bronbestanden als je heen-en-terug test. IFC/IFCX-ondersteuning is in ontwikkeling en geen certificering.
+
+### IFC exporteren zonder venster
+
+Deze opdracht zit in de broncode op main en komt beschikbaar bij de
+volgende desktopbuild. De preview van 2026.51.0 kent deze opdracht nog
+niet. Open PowerShell in de map `bin` van de installatie en kies een
+nieuwe bestandsnaam voor de uitvoer.
+
+```powershell
+.\open-bim-studio.exe --export-ifc "huis.ifcx" "huis.ifc" --schema IFC4.3 --json | ConvertFrom-Json
+```
+
+Het volgende Windows-pakket opent direct het Studio-venster via het
+startmenu of een dubbelklik op de toepassing. Bij preview 2026.51.0 kan
+nog een terminal verschijnen. Gebruik in PowerShell de pijp naar
+`ConvertFrom-Json` zoals hierboven, of naar `Out-Host` voor gewone tekst.
+Zo wacht PowerShell op de uitvoer en kun je `$LASTEXITCODE` uitlezen.
+
+Gebruik op Linux en macOS `./open-bim-studio` met dezelfde argumenten.
+De invoer mag een Studio-project zijn (`.ifcx`, `.ifcxb`, `.bim`). Voor
+Revit-bestanden (`.rvt`) is de [afzonderlijke lezer rvt-port](docs/notes/revit-reader.md)
+nodig. Controleer het gemelde aantal overgeslagen Revit-elementen.
+De opdracht weigert bestaande uitvoerbestanden.
+
+Standaard schrijft Studio IFC4. Met `--config export.txt` geef je één
+instelling per regel op, bijvoorbeeld `schema=IFC4.3` en `phase=Uitvoering`.
+De fase geldt alleen voor de export. De keuze via `--schema` gaat voor.
+Laat `--json` weg voor gewone tekst. De afsluitcode is 0 bij succes,
+2 bij ongeldige opties, 3 bij een invoer- of leesfout en 4 bij een schrijffout.
+
+### Revit exporteren en controleren zonder Studio te openen
+
+Gebruik in de bronmap Python 3.10 of hoger en de .NET SDK. Beide
+hulpmiddelen werken lokaal. Voer de eerste twee opdrachten één keer uit.
+
+```powershell
+dotnet tool install --global RvtIO.Cli --version 0.10.0
+python -m pip install ifcopenshell
+python exchange/import/rvt_to_ifc.py "huis.rvt" "huis.ifc" --schema IFC4 --json
+```
+
+In toekomstige desktoppakketten gebruik je vanuit de installatiemap
+`python import/rvt_to_ifc.py` met dezelfde argumenten. In preview
+2026.51.0 ontbreekt deze opdracht. Heb je de [RvtIO CLI](https://github.com/IOExtend/RvtIO/releases/tag/v0.10.0)
+al uitgepakt, dan kun je de eerste stap overslaan en
+`--reader "pad/naar/RvtIO.Cli.dll"` toevoegen.
+
+Kies `IFC4` (standaard) of `IFC2X3`. Voor een RvtIO-exportprofiel gebruik
+je `--config instellingen.json`. Laat `--json` weg voor gewone tekst.
+Het programma weigert bestaande uitvoerbestanden en controleert het
+schema en de geometrie vóór het opslaan. Je ziet hoeveel objecten geen
+eigen vorm hebben. Dat kan bijvoorbeeld bij samenstellingen voorkomen.
+Vergelijk het resultaat met het origineel om ontbrekende onderdelen te vinden.
 
 ## MCP
 
@@ -174,6 +239,11 @@ Open BIM Studio hoort bij de familie van apps van de [OpenAEC Foundation](https:
 
 ### Bouwen en starten
 
+Installeer voor het bouwen de stabiele versie van Rust met Cargo. De build
+plaatst de IFCX-opslagbibliotheek naast het programma. Kopieer bij een
+handmatige installatie de hele map. Gebruikers van een gebouwd pakket
+hoeven Rust niet te installeren.
+
 Open een project door `--example` te vervangen door het pad: `bash ./build.sh run-dev /absolute/path/to/project.ifcxb`. Het ontwikkelprogramma is `$BIM_BUILD_DIR/open-bim-studio-dev`; `bash ./build.sh app` en `bash ./build.sh run --example` bouwen en starten de geoptimaliseerde applicatie.
 
 In plaats van `DYNLEX_ROOT` kun je het pad naar de compilercheckout op één regel in `.dynlex-root.local` zetten (genegeerd door Git; `DYNLEX_ROOT` gaat voor). Noteer zowel de broncommit als de hash van de compiler als je een build meldt.
@@ -230,7 +300,7 @@ De repository begon als onderzoeksprogramma. De [visie](docs/vision/vision.md), 
 
 ## Licentie
 
-De broncode van de applicatie valt onder MPL-2.0 ([LICENSE](LICENSE)); elk bronbestand draagt een MPL-2.0-vermelding. Afhankelijkheden en meegeleverde bestanden hebben hun eigen voorwaarden; de DynLex-runtime gebruikt LGPL-3.0. Raadpleeg bij het verspreiden van builds de bronvermeldingen van elk onderdeel, de [licentiebundel van de installer](installer/licenses/README.txt), en de vermeldingen bij lettertypen en iconen.
+De [broncode van de applicatie](LICENSE) valt onder MPL-2.0. Afhankelijkheden en meegeleverde bestanden hebben hun eigen voorwaarden. De DynLex-runtime gebruikt LGPL-3.0. Bekijk vóór verspreiding de [inventaris en openstaande controles](docs/notes/licences.md), de [licentiebundel van de installer](installer/licenses/README.txt) en de vermeldingen bij lettertypen en iconen.
 
 ## Handelsmerken
 

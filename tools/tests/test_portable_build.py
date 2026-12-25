@@ -43,6 +43,31 @@ class PortableBuildTest(unittest.TestCase):
         self.assertEqual(build.normalize(source), expected)
         self.assertEqual(build.normalize(expected), expected)
 
+    def test_windows_desktop_has_no_console_and_test_executables_keep_theirs(self):
+        compiler = ["cc", "-std=c11", "platform/obs_platform.c"]
+        desktop = build.desktop_link(compiler, "win32")
+        self.assertIn("-mwindows", desktop)
+        self.assertNotIn("-mwindows", compiler)
+        for platform in ("linux", "darwin"):
+            self.assertEqual(build.desktop_link(compiler, platform), compiler)
+
+    def test_packaging_refuses_a_console_or_truncated_windows_executable(self):
+        with tempfile.TemporaryDirectory() as output:
+            program = Path(output) / "open-bim-studio.exe"
+            header = bytearray(256)
+            header[:2] = b"MZ"
+            header[60:64] = (128).to_bytes(4, "little")
+            header[128:132] = b"PE\0\0"
+            header[152:154] = b"\x0b\x02"
+            header[220] = 2
+            program.write_bytes(header)
+            build.check_windows_desktop(program)
+            header[220] = 3
+            for data in (header, header[:204], b""):
+                program.write_bytes(data)
+                with self.assertRaisesRegex(RuntimeError, "Windows GUI"):
+                    build.check_windows_desktop(program)
+
     def test_target_specific_linking(self):
         self.assertIn('-lX11', build.libraries('linux'))
         self.assertNotIn('-lX11', build.libraries('darwin'))

@@ -25,24 +25,44 @@ Register it with an MCP client, for example in Claude Code:
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import base64
+import errno
 from contextlib import contextmanager
 from contextvars import ContextVar
 import io
 import json
 import math
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "open-bim-studio", "version": "0.1.0"}
 WINDOW_NAMES = ("Open BIM Studio", "BIM slice")
+
+
+def read_transport_text(path: Path, deadline: float) -> str:
+    """On Windows a renamed file can be visible before its handle is released."""
+    while True:
+        try:
+            return path.read_bytes().decode("utf-8")
+        except PermissionError as exc:
+            # The CRT reports a sharing violation as EACCES without a winerror.
+            # Only retry this read, within the original request's time budget.
+            if (sys.platform != "win32" or exc.errno != errno.EACCES
+                    or getattr(exc, "winerror", None) not in (None, 32, 33)
+                    or time.monotonic() + .005 >= deadline):
+                raise
+            time.sleep(.005)
 
 
 @contextmanager
@@ -218,7 +238,7 @@ class Modeller:
         while time.monotonic() < deadline:
             self.check_running()
             if response.exists():
-                text = response.read_text(encoding="utf-8")
+                text = read_transport_text(response, deadline)
                 first, _, body = text.partition("\n")
                 if first.strip() == request_id:
                     response.unlink()
@@ -293,6 +313,382 @@ class ToolError(Exception):
     pass
 
 
+class ModelSession:
+    """One private editor for a batch or the lifetime of a command server."""
+
+    def __init__(self, command=None):
+        self.command = command
+        self.folder_limits = {}
+        self.request_lock = threading.RLock()
+        self.process = None
+        self.closed = False
+        self.has_edits = False
+
+    @staticmethod
+    def native_command():
+        binary = os.environ.get("OPEN_BIM_STUDIO_BINARY") or shutil.which("open-bim-studio")
+        if not binary:
+            raise ToolError("Set OPEN_BIM_STUDIO_BINARY to Studio with --model-stdio support")
+        path = Path(binary).expanduser().resolve()
+        # Older packages ignore unknown flags and may open a desktop window.
+        import mmap
+        with path.open("rb") as stream:
+            if path.stat().st_size:
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                    if image.find(b"--model-stdio") >= 0:
+                        return [str(path), "--model-stdio"]
+        raise ToolError("This Studio binary lacks --model-stdio. Use --app with a running editor.")
+
+    def close(self):
+        with self.request_lock:
+            if self.closed:
+                return
+            self.closed = True
+            if self.process is not None:
+                child = self.process
+                try:
+                    child.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                child.stdout.close()
+
+    def request(self, verb, *arguments, timeout=15):
+        lines = ["0", verb, *map(str, arguments)]
+        if any(c in line for line in lines for c in "\r\n\0\x1a"):
+            raise ToolError("Each argument must be a single line of text")
+        frame = ("\n".join(lines) + "\n").encode("utf-8")
+        if len(frame) > 2**21:
+            raise ToolError("Model request exceeds 2 MiB")
+        with self.request_lock:
+            if self.closed:
+                raise ToolError("The model session is closed. Start a new session.")
+            if self.process is None:
+                self.process = subprocess.Popen(
+                    self.command or self.native_command(),
+                    env={**os.environ, "OPEN_BIM_STUDIO_MODEL_COPY": "1"},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+            child = self.process
+            timer = threading.Timer(timeout, child.kill)
+            timer.daemon = True
+            timer.start()
+            try:
+                child.stdin.write(frame + b"\0")
+                child.stdin.flush()
+                answer = json.loads(child.stdout.readline())
+                if not isinstance(answer, dict) or type(answer.get("ok")) is not bool:
+                    raise ValueError("invalid reply")
+            except (OSError, ValueError) as exc:
+                self.close()
+                raise ToolError("Model session closed after a timeout, invalid reply or exit") from exc
+            finally:
+                timer.cancel()
+            if not answer["ok"]:
+                raise ToolError(answer.get("error", "the modeller refused"))
+            # Track native operations too, including legacy callers. Unknown
+            # verbs conservatively protect the session. Exporting a copy and
+            # undoing an edit must never discard the original undo/redo history.
+            if verb not in {"state", "elements", "properties", "types", "systemtypes", "options",
+                            "ifcexport", "preview", "buttons", "schedule", "select", "ifcxopen", "ifcxcopy", "ping"}:
+                self.has_edits = True
+            return answer
+
+
+def agent_settings_root(platform=sys.platform, environment=os.environ):
+    if platform == "win32":
+        return Path(environment["APPDATA"]) / "OpenAEC"
+    if platform == "darwin":
+        return Path(environment["HOME"]) / "Library/Application Support/OpenAEC"
+    config = environment.get("XDG_CONFIG_HOME")
+    return (Path(config) if config else Path(environment["HOME"]) / ".config") / "openaec"
+
+
+def unique_agent_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("ambiguous settings")
+    return result
+
+
+def read_agent_settings(path):
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ValueError("broken settings link")
+        return None
+    data = json.loads(text, object_pairs_hook=unique_agent_fields)
+    if not isinstance(data, dict):
+        raise ValueError("invalid agent settings")
+    return data
+
+
+def validate_agent_choice(choice):
+    if not isinstance(choice, dict) or type(choice.get("allow")) is not bool:
+        raise ValueError("missing agent switch")
+    if choice.get("whenAppClosed", "launch") not in ("launch", "headless", "error"):
+        raise ValueError("invalid session choice")
+    if any(not isinstance(choice.get(field, ""), str) for field in ("readFolder", "writeFolder")):
+        raise ValueError("invalid folder choice")
+
+
+def agent_configuration(root):
+    """Return the effective policy and the launcher managing it, if present."""
+    if not root.is_absolute():
+        raise ValueError("missing absolute settings path")
+    own = read_agent_settings(root / "bim" / "agents.json")
+    if own is not None:
+        validate_agent_choice(own)
+    path = root / "launcher" / "agents.json"
+    shared = read_agent_settings(path)
+    if shared is not None:
+        program, apps = shared.get("launcher"), shared.get("apps")
+        if (type(shared.get("version")) is not int or shared["version"] != 1
+                or not isinstance(program, str) or not Path(program).is_absolute()
+                or not isinstance(apps, dict)):
+            raise ValueError("invalid launcher settings")
+        for choice in apps.values():
+            validate_agent_choice(choice)
+        # Keep the choice in force during a launcher update.
+        if "bim" in apps and (time.time() - path.stat().st_mtime <= 600 or Path(program).exists()):
+            return apps["bim"], Path(program)
+    return own, None
+
+
+def agent_choice(root):
+    """Call for every operation. No file means the existing local behaviour."""
+    return agent_configuration(root)[0]
+
+
+def check_agent_choice(editor, *, launch=False):
+    try:
+        choice = agent_choice(agent_settings_root())
+    except (OSError, KeyError, ValueError, RecursionError) as exc:
+        raise ToolError("Automation disabled. Check the OpenAEC agent settings.") from exc
+    if choice is not None and not choice["allow"]:
+        raise ToolError("Automation disabled in the OpenAEC agent settings.")
+    if isinstance(editor, ModelSession) and editor.folder_limits:
+        # A caller may choose temporary roots when there is no policy. With
+        # a policy they can only narrow an existing grant, on every request.
+        scoped = dict(choice) if choice is not None else {"allow": True}
+        for field, root in editor.folder_limits.items():
+            if not root.is_dir() or root.resolve(strict=True) != root:
+                raise ToolError(f"The selected {field} changed.")
+            if choice is not None:
+                granted = configured_folder(choice, field)
+                if granted is None or not root.is_relative_to(granted):
+                    raise ToolError(f"The selected {field} is outside the configured folder.")
+            scoped[field] = str(root)
+        choice = scoped
+    if choice is None:
+        return None
+    if launch and choice.get("whenAppClosed") == "headless":
+        raise ToolError("A private session is configured. Use bim-cli mcp without an API folder.")
+    if (launch or isinstance(editor, ModelSession)) and choice.get("whenAppClosed") == "error":
+        raise ToolError("Open Studio and use --app. The settings require a running editor.")
+    return choice
+
+
+def configured_folder(choice, field):
+    """Report only available absolute directories, never an implicit cwd."""
+    raw = (choice or {}).get(field, "")
+    path = Path(raw)
+    if not path.is_absolute() or any(c in raw for c in "\r\n\0"):
+        return None
+    try:
+        folder = path.resolve(strict=True)
+        return folder if folder.is_dir() else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def app_folders(_arguments):
+    choice = check_agent_choice(current_modeller())
+    return text_result({field: str(configured_folder(choice, field) or "")
+                        for field in ("readFolder", "writeFolder")})
+
+
+def workspace_path(raw, suffixes, field, *, require_grant):
+    """Check the selected path against the current read or write grant."""
+    choice = check_agent_choice(current_modeller())
+    if choice is None and not require_grant:
+        # Preserve the stand-alone desktop tools when no settings exist.
+        return raw
+    root = configured_folder(choice, field)
+    if root is None:
+        raise ToolError(f"Choose an existing {field} in the OpenAEC agent settings.")
+    target = Path(raw)
+    if (not target.is_absolute() or ".." in target.parts or root not in target.parents
+            or target.suffix.lower() not in suffixes or any(c in raw for c in "\r\n\0\x1a")):
+        raise ToolError(f"Choose an absolute path inside {field}.")
+    if sys.platform == "win32":
+        # Python 3.13 moved reserved-name checks from pathlib to os.path.
+        if hasattr(os.path, "isreserved"):
+            reserved = os.path.isreserved(target)
+        else:
+            reserved = any(":" in part or part.endswith((" ", ".")) or Path(part).is_reserved()
+                           for part in target.parts[1:])
+        if reserved:
+            raise ToolError(f"Choose a regular file name inside {field}.")
+    try:
+        parent = target.parent.resolve(strict=True)
+        if not parent.is_dir() or (parent != root and root not in parent.parents):
+            raise ToolError(f"The selected directory must be inside {field}.")
+        target = parent / target.name
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            if field == "readFolder":
+                raise ToolError("Choose an existing .ifcx file in readFolder.") from None
+            return str(target)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ToolError(f"Choose a regular file without links inside {field}.")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ToolError(f"Choose an accessible path inside {field}.") from exc
+    return str(target)
+
+
+def workspace_output(raw, suffixes, *, require_grant=False):
+    return workspace_path(raw, suffixes, "writeFolder", require_grant=require_grant)
+
+
+def replaceable_session():
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession) or editor.closed:
+        raise ToolError("This command requires a private model session.")
+    if editor.has_edits:
+        raise ToolError("This session has edit history. Save a copy and start a fresh private session.")
+    return editor
+
+
+@contextmanager
+def replacement_model(editor):
+    """Keep the original process until the replacement passes every check."""
+    candidate = ModelSession(editor.command)
+    try:
+        yield candidate
+        check_agent_choice(editor)
+        if candidate.process is None or candidate.process.poll() is not None:
+            raise ToolError("The replacement model process is unavailable.")
+        editor.process, candidate.process = candidate.process, editor.process
+    finally:
+        candidate.close()
+
+
+def new_model(_arguments):
+    editor = replaceable_session()
+    with replacement_model(editor) as candidate:
+        state = candidate.request("state")
+        if not state.get("levels") or any(state.get(field) != 0 for field in
+                                          ("walls", "slabs", "systems", "linears", "openings", "grids")):
+            raise ToolError("The editor did not start with a blank model.")
+    return text_result(state)
+
+
+def open_existing_ifcx(arguments):
+    """Adopt a validated copy without discarding existing work."""
+    editor = replaceable_session()
+
+    def selected():
+        return Path(workspace_path(arguments["path"], (".ifcx",), "readFolder", require_grant=True))
+
+    source = selected()
+    info = source.lstat()
+
+    def check_source(current):
+        if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+                or not os.path.samestat(info, current) or current.st_size != info.st_size
+                or current.st_mtime_ns != info.st_mtime_ns):
+            raise ToolError("The selected source file changed during open.")
+
+    # The window's native opener cleans up stale save files next to its input.
+    # Isolate that operation from the read-only folder and use the exact bytes
+    # read from a regular file, even if a directory entry changes meanwhile.
+    with replacement_model(editor) as candidate:
+        with tempfile.TemporaryDirectory(prefix="studio-read-") as folder:
+            staged = Path(folder).resolve(strict=True) / "source.ifcx"
+            if os.name == "nt" and not str(staged).isascii():
+                raise ToolError("On Windows, file.open requires an ASCII temporary directory path.")
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(source, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+                check_source(os.fstat(stream.fileno()))
+                check_source(selected().lstat())
+                # The native reader inflates gzip. A subsequent unchanged save
+                # would then silently write different bytes.
+                if stream.peek(2).startswith(b"\x1f\x8b"):
+                    raise ToolError("file.open requires an uncompressed .ifcx file.")
+                with staged.open("xb") as output:
+                    shutil.copyfileobj(stream, output)
+                check_source(os.fstat(stream.fileno()))
+            check_source(selected().lstat())
+            reply = candidate.request("ifcxopen", staged, timeout=120.0)
+            if reply.get("opened") is not True:
+                raise ToolError("The editor could not open this IFCX file.")
+        check_source(selected().lstat())
+    return text_result({"ok": True, "path": str(source)})
+
+
+def write_private_copy(editor, staged):
+    """Keep narrow Windows filenames away from the editor's C file API."""
+    if os.name == "nt" and not str(staged).isascii():
+        # Only the basename enters the export ID. Use a reversible name for
+        # non-ASCII characters, without changing any bytes of an opened file.
+        with tempfile.TemporaryDirectory(prefix="studio-write-") as work:
+            local = Path(work).resolve(strict=True) / quote(staged.name, safe=" .-_")
+            if not str(local).isascii():
+                raise ToolError("On Windows, file.save requires an ASCII temporary directory path.")
+            reply = editor.request("ifcxcopy", local, timeout=120.0)
+            if reply.get("copy") is not True:
+                raise ToolError("Studio did not write the requested IFCX copy.")
+            if Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged:
+                raise ToolError("The staging directory changed during the save.")
+            with local.open("rb") as source, staged.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
+    else:
+        reply = editor.request("ifcxcopy", staged, timeout=120.0)
+        if reply.get("copy") is not True:
+            raise ToolError("Studio did not write the requested IFCX copy.")
+
+
+def save_new_ifcx(arguments):
+    """Export a new file from a private editor without replacing an existing entry."""
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession):
+        raise ToolError("file.save currently requires a private model session.")
+    target = Path(workspace_output(arguments["path"], (".ifcx",), require_grant=True))
+    if target.exists():
+        raise ToolError("Choose a new .ifcx file. The destination already exists.")
+    # Keep the real file name for the IFCX header. Put staging on the target
+    # filesystem and never pass the final output path to the native writer.
+    with tempfile.TemporaryDirectory(prefix=".studio-", dir=target.parent) as folder:
+        staged = Path(folder) / target.name
+        # A launcher may change the grant while the temporary directory is
+        # being created. Reject a redirected directory before writing to it.
+        if (staged.parent.parent != target.parent
+                or Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged):
+            raise ToolError("The staging directory changed before the save.")
+        write_private_copy(editor, staged)
+        if (Path(workspace_output(str(staged), (".ifcx",), require_grant=True)) != staged
+                or not staged.is_file() or not staged.stat().st_size):
+            raise ToolError("Studio did not write the requested IFCX copy.")
+        verified = workspace_output(str(target), (".ifcx",), require_grant=True)
+        if Path(verified) != target:
+            raise ToolError("The destination changed during the save.")
+        try:
+            # One atomic create-if-absent operation, even if a different
+            # application wrote that name during the export.
+            os.link(staged, target)
+        except FileExistsError as exc:
+            raise ToolError("Choose a new .ifcx file. The destination already exists.") from exc
+    return text_result({"ok": True, "path": str(target)})
+
+
 MODELLER = Modeller()
 ACTIVE_MODELLER = ContextVar("open_bim_studio_modeller", default=None)
 
@@ -364,9 +760,14 @@ def close_tool(arguments: dict) -> dict:
       "(including Vulkan), restores/focuses it and refuses an offscreen/covered window. Linux uses X11.",
       {"whole_screen": {"type": "boolean"}, "save_to": {"type": "string", "description": "also save the PNG here"}})
 def screenshot_tool(arguments: dict) -> dict:
+    path = arguments.get("save_to")
+    if path:
+        path = workspace_output(path, (".png",))
     png = current_modeller().screenshot(bool(arguments.get("whole_screen", False)))
-    if arguments.get("save_to"):
-        Path(arguments["save_to"]).expanduser().write_bytes(png)
+    if path:
+        # Capture may take long enough for the user to revoke access.
+        output = workspace_output(path, (".png",))
+        Path(output).expanduser().write_bytes(png)
     return {"content": [{"type": "image", "data": base64.b64encode(png).decode("ascii"), "mimeType": "image/png"}]}
 
 
@@ -497,7 +898,7 @@ def properties_tool(arguments: dict) -> dict:
 
 @tool("set_property", "Type `value` into property `code` of the selection (as typing in the properties panel; "
       "a 'click' property takes no value). Lengths are in the project's length unit, as the panel shows "
-      "them (millimetres by default: a 2.8 m height is 2800).",
+      "them. Check tool.options and selection.inspect first. For a 2.8 m height, enter 2.8 in metres or 2800 in millimetres.",
       {"code": {"type": "integer"}, "value": {"type": "string"}}, ["code"])
 def set_property_tool(arguments: dict) -> dict:
     code = int(arguments["code"])
@@ -727,10 +1128,13 @@ def orbit_tool(arguments: dict) -> dict:
 @tool("save", "Save the model to its file, as File > Save (Ctrl+S) does, on the window's next frame. "
       "With `path` it saves to that file instead, which becomes the model's own; no dialog opens. "
       "Answers once the file is written, with the saved `path`; an error ('Could not save ...') when it was not.",
-      {"path": {"type": "string", "description": "Absolute path of the file to save to (.ifcx or .bim)."}}, [])
+      {"path": {"type": "string", "description": "Absolute .ifcx or .ifcxb path. Choose a new .ifcx beside a legacy .bim project."}}, [])
 def save_tool(arguments: dict) -> dict:
     path = arguments.get("path", "")
+    if path and (not path.lower().endswith((".ifcx", ".ifcxb")) or any(c in path for c in "\r\n\0")):
+        raise ToolError("Choose an .ifcx or .ifcxb path. Preserve the original .bim or import file.")
     modeller = current_modeller()
+    path = workspace_output(path, (".ifcx", ".ifcxb"))
     # A large model takes a while to write; the answer waits for it.
     return text_result(modeller.request("save", path, timeout=120.0) if path else modeller.request("save", timeout=120.0))
 
@@ -809,6 +1213,351 @@ def tab_tool(arguments: dict) -> dict:
     return text_result({**current_modeller().request("tab", index), "tab": RIBBON_TABS[index]})
 
 
+def app_screenshot(_arguments):
+    # Check that the editor is reachable before asking for the app window.
+    # Neither a desktop capture nor an arbitrary output path is a command.
+    current_modeller().request("ping")
+    image = screenshot_tool({})["content"][0]
+    return text_result({"mimeType": image["mimeType"], "data": image["data"]})
+
+
+def document_preview(_arguments):
+    """Return Studio's own vector recording without opening a display or file."""
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession):
+        raise ToolError("A plan preview requires a private model session.")
+    reply = editor.request("preview")
+    svg = reply.get("svg")
+    if not isinstance(svg, str) or not svg.startswith("<svg ") or not svg.rstrip().endswith("</svg>"):
+        raise ToolError("Studio returned no SVG plan.")
+    if "<image " in svg:
+        raise ToolError("This plan includes images that cannot be shared in a vector preview.")
+    return text_result({"mimeType": "image/svg+xml", "storeyId": reply.get("storeyId"),
+                        "data": base64.b64encode(svg.encode("utf-8")).decode("ascii")})
+
+
+def export_ifc(arguments):
+    """Return a STEP exchange document without writing a file on the server."""
+    editor = current_modeller()
+    if not isinstance(editor, ModelSession):
+        raise ToolError("IFC export requires a private model session.")
+    requested = arguments.get("schema", "IFC4")
+    result = editor.request("ifcexport", requested, timeout=120.0)
+    schema = "IFC4X3_ADD2" if requested == "IFC4.3" else requested
+    step = result.get("step")
+    if (result.get("schema") != schema or not isinstance(step, str) or not step.startswith("ISO-10303-21;")
+            or f"FILE_SCHEMA(('{schema}'));" not in step or not step.rstrip().endswith("END-ISO-10303-21;")):
+        raise ToolError("Studio returned an incomplete or mismatched IFC exchange document.")
+    return text_result(result)
+
+
+# Only these table identifiers may enter generated SQL. Column hints come
+# from the connected engine, including for tables with no data rows.
+SCHEDULE_TABLES = ("walls", "slabs", "columns", "beams", "openings", "spaces",
+                   "types", "levels", "properties", "groups", "group_members")
+
+
+def schedule_schema(arguments):
+    editor = current_modeller()
+    tables = {}
+    for name in SCHEDULE_TABLES:
+        if "table" in arguments and arguments["table"] != name:
+            continue
+        if tables:
+            check_agent_choice(editor)  # run_commands checked the first request
+        result = editor.request("schedule", f"SELECT * FROM {name} LIMIT 0")
+        rows, header = result.get("rows"), result.get("csv")
+        if (result.get("ok") is not True or type(rows) is not int or rows != 0
+                or not isinstance(header, str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]*(?:,[a-z][a-z0-9_]*)*(?:\r?\n)?", header)):
+            raise ToolError(f"Studio returned an invalid column header for {name}.")
+        fields = header.rstrip("\r\n").split(",")
+        if len(set(fields)) != len(fields):
+            raise ToolError(f"Studio returned duplicate columns for {name}.")
+        tables[name] = fields
+    return text_result({"ok": True, "tables": tables})
+
+
+def schedule_query(arguments):
+    return text_result(current_modeller().request("schedule", arguments["sql"]))
+
+
+def commands_from_tools(names):
+    """Reuse the legacy tool contract only when its full schema is appropriate."""
+    return {name: TOOLS[tool] for name, tool in names.items()}
+
+
+# File commands require explicit grants and a private model session.
+# Raw input, program launch and free-form sentences remain separate.
+MODEL_COMMANDS = commands_from_tools({
+    "document.inspect": "state", "document.elements": "elements",
+    "selection.inspect": "properties", "selection.set": "select", "type.list": "list_types",
+    "tool.options": "tool_options", "ribbon.buttons": "buttons",
+    "system.types": "system_types",
+})
+MODEL_COMMANDS["document.preview"] = (
+    "Render the active storey's plan as base64 SVG in a private model session. Includes the storeyId.",
+    {"type": "object", "properties": {}}, document_preview,
+)
+MODEL_COMMANDS["ifc.export"] = (
+    "Export the current private model as IFC STEP text in the response. No file is written.",
+    {"type": "object", "properties": {"schema": {"type": "string", "default": "IFC4",
+         "enum": ["IFC4", "IFC4.3", "IFC4X3_ADD2"], "description": "IFC release (default IFC4)"}}}, export_ifc,
+)
+MODEL_COMMANDS["app.folders"] = (
+    "Show the configured readFolder and writeFolder. Empty values indicate no available grant.",
+    {"type": "object", "properties": {}}, app_folders,
+)
+MODEL_COMMANDS["schedule.schema"] = (
+    "List live SQL column names in table order, even on an empty model. Omit table to list all tables. "
+    "Returns only column hints, without model values.",
+    {"type": "object", "properties": {"table": {"type": "string", "enum": list(SCHEDULE_TABLES)}}},
+    schedule_schema,
+)
+MODEL_COMMANDS["schedule.query"] = (
+    "Run one read-only SELECT on " + ", ".join(SCHEDULE_TABLES) + ". "
+    "Use schedule.schema for current columns, e.g. slabs.net_area, spaces.volume or openings.ifc_class. "
+    "Optional single INNER JOIN on qualified IDs, e.g. FROM walls JOIN properties ON walls.id = properties.element_id. "
+    "Returns rows and CSV text. Lengths are metres. IDs are text.",
+    {"type": "object", "properties": {"sql": {"type": "string", "description": "single-line SELECT, up to 1024 UTF-8 bytes"}},
+     "required": ["sql"]}, schedule_query,
+)
+EDIT_COMMANDS = commands_from_tools({
+    "document.undo": "undo", "document.redo": "redo",
+    "wall.create": "create_wall", "floor.create": "create_floor",
+    "linear.create": "create_linear", "system.create": "create_building_system",
+    "grid.create": "create_grid", "grid.repeat": "repeat_grid",
+    "sheet.placeView": "place_view", "selection.property": "set_property", "type.create": "create_type",
+    "type.duplicate": "duplicate_type", "type.field": "set_type_field",
+    "type.apply": "apply_type", "type.delete": "delete_type",
+    "linear.type": "use_linear_type", "linear.profile": "use_profile",
+})
+EDIT_COMMANDS["file.new"] = (
+    "Start a blank model in a private session without edit history. Return the initial document state.",
+    {"type": "object", "properties": {}}, new_model,
+)
+EDIT_COMMANDS["file.open"] = (
+    "Open an existing IFCX from readFolder in a private session without edit history.",
+    {"type": "object", "properties": {"path": {"type": "string", "description": "Absolute existing .ifcx file path"}},
+     "required": ["path"]}, open_existing_ifcx,
+)
+EDIT_COMMANDS["file.save"] = (
+    "Save a new IFCX copy from the private session in the configured writeFolder. Never replaces a file.",
+    {"type": "object", "properties": {"path": {"type": "string", "description": "Absolute new .ifcx file path"}},
+     "required": ["path"]}, save_new_ifcx,
+)
+SCREEN_COMMANDS = commands_from_tools({
+    "view.fit": "fit_view", "view.open": "open_view",
+    "view.zoom": "zoom_plan", "ribbon.tab": "ribbon_tab", "view.cursor": "set_cursor",
+})
+SCREEN_COMMANDS["app.screenshot"] = (
+    "Capture the connected application window as base64 PNG data.",
+    {"type": "object", "properties": {}}, app_screenshot,
+)
+COMMANDS = {**MODEL_COMMANDS, **EDIT_COMMANDS, **SCREEN_COMMANDS}
+COMMAND_ALIASES = {"sheet.place_view": "sheet.placeView"}
+RESOURCES = {
+    "bim://document/preview": ("document.preview", "Current storey plan", "image/svg+xml"),
+    "bim://document/elements": ("document.elements", "Model elements", "application/json"),
+    "bim://selection/properties": ("selection.inspect", "Selected object properties", "application/json"),
+    "bim://app/screenshot": ("app.screenshot", "Application window", "image/png"),
+}
+
+
+# Additional English terms for launcher discovery. Never include these in
+# the compact MCP response. The registry remains the only source of actions.
+KEYWORDS = {
+    "document.inspect": "status overview project",
+    "document.preview": "thumbnail vector floorplan",
+    "document.elements": "inventory objects entities",
+    "selection.inspect": "attributes details values",
+    "type.list": "catalogue library templates",
+    "system.types": "curtain facade recipes",
+    "app.folders": "workspace paths directories permissions",
+    "schedule.query": "sql report quantities storeys aggregate",
+    "schedule.schema": "fields tables columns hints metadata",
+    "ifc.export": "exchange buildingsmart coordination ifc4 ifc43",
+    "file.new": "create empty project initialize",
+    "file.open": "load read project ifcx",
+    "file.save": "write persist export model ifcx",
+    "document.undo": "revert back restore",
+    "document.redo": "reapply forward repeat",
+    "wall.create": "partition masonry erect",
+    "floor.create": "slab deck storey",
+    "linear.create": "girder joist strut",
+    "system.create": "curtain facade cladding",
+    "grid.create": "axis axes datum reference",
+    "grid.repeat": "spacing spacings array bays",
+    "sheet.placeView": "viewport layout drawing drawings",
+    "selection.property": "edit attribute change",
+    "type.create": "define template",
+    "type.duplicate": "copy clone",
+    "type.field": "parameter modify",
+    "type.apply": "assign replace",
+    "type.delete": "remove discard",
+    "linear.type": "member structural assign",
+    "linear.profile": "section shape cross",
+    "selection.set": "pick highlight choose",
+    "view.fit": "extents frame all",
+    "view.open": "show activate navigate",
+    "view.zoom": "magnify scale",
+    "ribbon.tab": "toolbar switch",
+    "ribbon.buttons": "actions menu controls",
+    "tool.options": "settings setting preferences",
+    "view.cursor": "crosshair position",
+    "app.screenshot": "snapshot picture image",
+}
+
+
+def search_terms(text):
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
+    for word in re.findall("[a-z0-9]+", text.lower()):
+        if word in {"a", "an", "the", "of", "by", "or", "and", "in", "on", "how", "to", "for", "with", "i"}:
+            continue
+        for ending, replacement in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")):
+            if word.endswith(ending) and len(word) >= len(ending) + 3:
+                word = word[:-len(ending)] + replacement
+                break
+        yield word.rstrip("e") if len(word) > 3 else word
+
+
+def ranked_commands(search):
+    """BM25 with extra weight for identifiers and trade keywords."""
+    exact = search.strip().lower()
+    if exact in COMMAND_ALIASES:
+        return [COMMAND_ALIASES[exact]]
+    for key in COMMANDS:
+        if exact == key.lower():
+            return [key]
+    if "." in exact and any(exact in key.lower() for key in COMMANDS):
+        return [key for key in COMMANDS if exact in key.lower()]
+    wanted = set(search_terms(search))
+    counts = {}
+    frequency = Counter()
+    for name, (description, _, _) in COMMANDS.items():
+        labels = list(search_terms(name + " " + KEYWORDS.get(name, "")))
+        words = list(search_terms(description))
+        counts[name] = Counter(labels * 3 + words), len(words)
+        frequency.update(counts[name][0].keys())
+    size = len(counts)
+    mean = max(1, sum(length for _, length in counts.values()) / size)
+    weights = {word: math.log((size + 1) / (frequency[word] + .5)) for word in sorted(wanted) if word in frequency}
+    scores = {}
+    for name, (hits, length) in counts.items():
+        norm = 1.2 * (.4 + .6 * length / mean)
+        score = sum(weight * 2.2 * hits[word] / (hits[word] + norm)
+                    for word, weight in weights.items() if hits[word])
+        if score:
+            scores[name] = score
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+def command_catalog(search="", *, launcher=False):
+    entries = []
+    for name in ranked_commands(search) if search.strip() else COMMANDS:
+        description, schema, _ = COMMANDS[name]
+        entry = {"id": name, "description": description,
+                 "params": {**schema, "additionalProperties": False},
+                 "needs_app": name in SCREEN_COMMANDS, "changes": name in EDIT_COMMANDS}
+        if launcher:
+            entry["needsApp"] = entry["needs_app"]
+            entry["keywords"] = KEYWORDS.get(name, "").split()
+        entries.append(entry)
+    if launcher:
+        return {"app": "bim", "name": "Open BIM Studio", "version": SERVER_INFO["version"], "commands": entries}
+    return {"commands": entries}
+
+
+@tool("bim_command_search", "Return command names, or search for commands with their parameters, best match first.",
+      {"search": {"type": "string"}, "max": {"type": "integer", "minimum": 1, "default": 20}})
+def command_search_tool(arguments):
+    search = arguments.get("search", "").strip()
+    limit = arguments.get("max", 20)
+    if limit < 1:
+        raise ValueError("max must be positive")
+    if not search:
+        return text_result({"names": list(COMMANDS)})
+    entries = command_catalog(search)["commands"]
+    result = {"commands": entries[:limit]}
+    if not entries:
+        result["groups"] = sorted({key.split(".")[0] for key in COMMANDS})
+    if len(entries) > limit:
+        result["total"] = len(entries)
+    return text_result(result)
+
+
+def validate_commands(commands):
+    if not isinstance(commands, list) or not commands:
+        raise ValueError("commands must be a non-empty array")
+    for item in commands:
+        if not isinstance(item, dict) or set(item) - {"command", "params"}:
+            raise ValueError("each entry accepts command and optional params")
+        name, params = item.get("command"), item.get("params", {})
+        if isinstance(name, str):
+            name = COMMAND_ALIASES.get(name, name)
+        if not isinstance(name, str) or name not in COMMANDS:
+            raise ValueError(f"unknown command {name!r}, see bim_command_search")
+        schema = COMMANDS[name][1]
+        try:
+            validate_arguments(schema, params)
+            if name == "schedule.query" and len(params["sql"].encode("utf-8")) > 1024:
+                raise ValueError("sql accepts at most 1024 bytes")
+            for key, value in params.items():
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise ValueError(f"{key} must be finite")
+                if isinstance(value, str) and any(c in value for c in "\r\n\0"):
+                    raise ValueError(f"{key} must be a single line")
+                if schema["properties"][key]["type"] == "array":
+                    if not isinstance(value, list) or not all(type(v) is int for v in value):
+                        raise ValueError(f"{key} must be an array of integers")
+        except (ToolError, ValueError) as error:
+            allowed = ", ".join(schema["properties"]) or "none"
+            raise ValueError(f"{name}: {error}. Accepted parameters: {allowed}") from error
+
+
+def run_commands(editor, commands):
+    """Check all input before the first effect. Stop at a native refusal."""
+    validate_commands(commands)
+    if isinstance(editor, ModelSession):
+        for item in commands:
+            if item["command"] in SCREEN_COMMANDS:
+                raise ValueError(f"{item['command']} needs a window. Use --app with an open editor.")
+    results = []
+    with editor.request_lock:
+        token = ACTIVE_MODELLER.set(editor)
+        try:
+            for item in commands:
+                name = COMMAND_ALIASES.get(item["command"], item["command"])
+                handler = COMMANDS[name][2]
+                try:
+                    check_agent_choice(editor)
+                    reply = handler(item.get("params", {}))
+                    results.append(json.loads(reply["content"][0]["text"]))
+                except (ToolError, OSError, ValueError, TypeError, OverflowError) as error:
+                    return {"results": results, "error": f"{name}: {error}"}
+        finally:
+            ACTIVE_MODELLER.reset(token)
+    return {"results": results}
+
+
+@tool("bim_command_list", "List registered commands and their parameters, optionally filtered by name or description.",
+      {"search": {"type": "string"}})
+def command_list_tool(arguments):
+    return text_result(command_catalog(arguments.get("search", "")))
+
+
+@tool("bim_command_run", "Run commands in the connected editor, stopping at the first refusal.",
+      {"commands": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "properties": {"command": {"type": "string"}, "params": {"type": "object"}},
+          "required": ["command"], "additionalProperties": False}}}, ["commands"])
+def command_run_tool(arguments):
+    result = run_commands(current_modeller(), arguments["commands"])
+    reply = text_result(result)
+    if "error" in result:
+        reply["isError"] = True
+    return reply
+
+
 # -- the protocol ----------------------------------------------------------
 def handle(message: dict, modeller: Modeller | None = None) -> dict | None:
     active = modeller or MODELLER
@@ -830,7 +1579,8 @@ def _handle(message: dict) -> dict | None:
     try:
         if method == "initialize":
             requested = message.get("params", {}).get("protocolVersion", PROTOCOL_VERSION)
-            result = {"protocolVersion": requested, "capabilities": {"tools": {"listChanged": False}},
+            result = {"protocolVersion": requested,
+                      "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False}},
                       "serverInfo": SERVER_INFO,
                       "instructions": "Drive Open BIM Studio: call `launch` (or `connect`), look with "
                                       "`screenshot`, `state` and `elements`, act with `run_sentence` (the command line's "
@@ -838,6 +1588,28 @@ def _handle(message: dict) -> dict | None:
                                       "the create_* tools, `select` + `set_property`, `undo`."}
         elif method == "ping":
             result = {}
+        elif method == "resources/list":
+            result = {"resources": [
+                {"uri": uri, "name": label, "mimeType": mime, "description": COMMANDS[command][0]}
+                for uri, (command, label, mime) in RESOURCES.items()
+            ]}
+        elif method == "resources/read":
+            params = message.get("params")
+            if not isinstance(params, dict) or not isinstance(params.get("uri"), str):
+                return {"jsonrpc": "2.0", "id": identifier,
+                        "error": {"code": -32602, "message": "resource URI must be a string"}}
+            uri = params["uri"]
+            if uri not in RESOURCES:
+                return {"jsonrpc": "2.0", "id": identifier,
+                        "error": {"code": -32002, "message": "Resource not found", "data": {"uri": uri}}}
+            command, _, mime = RESOURCES[uri]
+            reply = run_commands(current_modeller(), [{"command": command}])
+            if "error" in reply:
+                return {"jsonrpc": "2.0", "id": identifier,
+                        "error": {"code": -32603, "message": reply["error"]}}
+            value = reply["results"][0]
+            content = {"blob": value["data"]} if mime.startswith("image/") else {"text": json.dumps(value)}
+            result = {"contents": [{"uri": uri, "mimeType": mime, **content}]}
         elif method == "tools/list":
             result = {"tools": [{"name": name, "description": description, "inputSchema": schema}
                                 for name, (description, schema, _) in TOOLS.items()]}
@@ -852,6 +1624,7 @@ def _handle(message: dict) -> dict | None:
                         "error": {"code": -32602, "message": f"unknown tool {name}"}}
             try:
                 arguments = params.get("arguments", {})
+                check_agent_choice(current_modeller(), launch=name == "launch")
                 validate_arguments(TOOLS[name][1], arguments)
                 result = TOOLS[name][2](arguments)
             except (ToolError, ValueError, TypeError, KeyError, OSError) as refusal:
@@ -883,6 +1656,26 @@ def validate_arguments(schema: dict, arguments: dict) -> None:
             raise ToolError(f"invalid {name}; choose from {field['enum']}")
 
 
+def command_message(message, modeller=None):
+    """Expose just the two command tools to clients of bim-cli mcp."""
+    if not isinstance(message, dict) or message.get("id") is None:
+        return handle(message, modeller)
+    method = message.get("method")
+    allowed = ("bim_command_search", "bim_command_run")
+    params = message.get("params")
+    if method == "tools/call" and isinstance(params, dict) and params.get("name") not in (*allowed, "bim_command_list"):
+        return {"jsonrpc": "2.0", "id": message["id"],
+                "error": {"code": -32602, "message": "use bim_command_search or bim_command_run"}}
+    answer = handle(message, modeller)
+    if answer and "result" in answer:
+        if method == "tools/list":
+            tools = answer["result"]["tools"]
+            answer["result"]["tools"] = [t for t in tools if t["name"] in allowed]
+        elif method == "initialize":
+            answer["result"]["instructions"] = "Find commands with bim_command_search and use bim_command_run."
+    return answer
+
+
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(description="Open BIM Studio stdio MCP server")
     parser.add_argument("--api-folder", default=os.environ.get("OPEN_BIM_STUDIO_API_FOLDER"),
@@ -891,7 +1684,7 @@ def parse_arguments(argv=None):
     return parser.parse_args(argv)
 
 
-def main(argv=None) -> None:
+def main(argv=None, *, commands_only=False, session=None) -> None:
     config = parse_arguments(argv)
     if config.api_folder:
         MODELLER.folder = Path(config.api_folder).expanduser().resolve()
@@ -911,12 +1704,12 @@ def main(argv=None) -> None:
                 answer = {"jsonrpc": "2.0", "id": None,
                           "error": {"code": -32700, "message": "invalid JSON"}}
             else:
-                answer = handle(message)
+                answer = command_message(message, session) if commands_only else handle(message)
             if answer is not None:
                 sys.stdout.write(json.dumps(answer) + "\n")
                 sys.stdout.flush()
     finally:
-        MODELLER.close()
+        (session or MODELLER).close()
 
 
 if __name__ == "__main__":

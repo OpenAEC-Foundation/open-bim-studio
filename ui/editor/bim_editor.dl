@@ -629,22 +629,20 @@ function select bim editor in box from {cad vector2:corner} to {cad vector2:oppo
 
 # Whether `path` names an IfcX file: .ifcx (JSON text) or .ifcxb (binary,
 # compressed).
-function bim path {a string:path} is ifcx:
-    execute:
-        set size to the length of path
-        if bim path path is binary ifcx:
-            return true
-        if size < 5:
-            return false
-        return (the substring of path from (size - 5) spanning 5 bytes) = (the string form of ".ifcx")
+to get bim path {a string:path} is ifcx:
+    set size to the length of path
+    if bim path path is binary ifcx:
+        return true
+    if size < 5:
+        return false
+    return (the lowercase form of (the substring of path from (size - 5) spanning 5 bytes)) = (the string form of ".ifcx")
 
 # Whether `path` names a binary IfcX file (.ifcxb, `bim_ifcx_binary.dl`).
-function bim path {a string:path} is binary ifcx:
-    execute:
-        set size to the length of path
-        if size < 6:
-            return false
-        return (the substring of path from (size - 6) spanning 6 bytes) = (the string form of ".ifcxb")
+to get bim path {a string:path} is binary ifcx:
+    set size to the length of path
+    if size < 6:
+        return false
+    return (the lowercase form of (the substring of path from (size - 6) spanning 6 bytes)) = (the string form of ".ifcxb")
 
 # The view rules of `viewRules` as JSON rows [view kind, category, visible,
 # halftone].
@@ -671,6 +669,73 @@ function the bim ifcx settings of {bim editor record:editor}:
         set text to (((the string form of "\"units\": \"") + (the bim name of unit editor's lengthUnit)) + (the string form of "\", \"viewrules\": [")) + ((rows joined with ",") + (the string form of "]"))
         free rows
         return text
+
+# Read a UTF-8 result into DynLex-owned memory on the editor thread.
+to get the bim save result at {integer:slot}:
+    set partNumber to slot as a 64 bit integer
+    set size to @intrinsic("call", "obs_platform", "obs_platform_take_ifcx", a 64 bit integer, partNumber, 0 as a pointer to a byte, 0 as a 64 bit integer)
+    if (size <= (0 as a 64 bit integer)) or (size > ((the maximum string buffer length) as a 64 bit integer)):
+        return the string form of ""
+    set output to a new string buffer containing (size as an integer) bytes
+    set copied to @intrinsic("call", "obs_platform", "obs_platform_take_ifcx", a 64 bit integer, partNumber, the data of output, size)
+    if copied != size:
+        return the string form of ""
+    return output
+
+to remember bim ifcx projection in {a pointer to a bim editor record:editor}:
+    if (the length of editor's ifcxOpened) > 0:
+        set stamp to the bim utc timestamp
+        set editor's ifcxBase to the bim ifcx text of editor's documentValue's current identified as (the bim ifcx file id of editor's ifcxSourcePath at stamp) for project (the string form of "open-bim-studio") by (the string form of "Open BIM Studio") at stamp with settings (the bim ifcx settings of (@intrinsic("dereference", editor)))
+
+# Read the current file immediately before saving. Keep the editor's own
+# snapshot separate from edits merged from another application.
+to save bim projected text {a string:projection} to {a string:path} in {a pointer to a bim editor record:editor}:
+    set opened to editor's ifcxOpened
+    set base to editor's ifcxBase
+    set content to projection
+    set snapshot to projection
+    set success to (the string form of "Saved ") + path
+    if (the length of opened) > 0:
+        set current to opened
+        set copyMode to 1 as a 64 bit integer
+        if path = editor's ifcxSourcePath:
+            set copyMode to 0 as a 64 bit integer
+            set latest to the bim uncompressed content at path
+            if latest's valid = false:
+                set editor's message to (the string form of "Could not reread ") + path
+                return nothing
+            set current to latest's text
+        set outcome to @intrinsic("call", "obs_platform", "obs_platform_prepare_ifcx", a 64 bit integer, the data of opened, (the length of opened) as a 64 bit integer, the data of base, (the length of base) as a 64 bit integer, the data of projection, (the length of projection) as a 64 bit integer, the data of current, (the length of current) as a 64 bit integer, copyMode)
+        if outcome = ((-2) as a 64 bit integer):
+            set editor's message to the string form of "Not saved: the IFCX save library is unavailable"
+            return nothing
+        if outcome < (0 as a 64 bit integer):
+            set editor's message to (the string form of "Not saved: ") + (the bim save result at 0)
+            return nothing
+        if outcome = (0 as a 64 bit integer):
+            if copyMode = (0 as a 64 bit integer):
+                set editor's message to success
+                return nothing
+            set content to opened
+            set snapshot to opened
+        else:
+            set content to the bim save result at 0
+            set snapshot to the bim save result at 1
+            if ((the length of content) = 0) or ((the length of snapshot) = 0):
+                set editor's message to the string form of "Not saved: incomplete IFCX result"
+                return nothing
+        if copyMode = (0 as a 64 bit integer):
+            set checked to the bim uncompressed content at path
+            if (checked's valid = false) or (checked's text != current):
+                set editor's message to the string form of "Not saved: the file changed during save. Try again."
+                return nothing
+    if write bim text content to file path:
+        set editor's ifcxOpened to snapshot
+        set editor's ifcxBase to projection
+        set editor's ifcxSourcePath to path
+        set editor's message to success
+    else:
+        set editor's message to (the string form of "Could not save ") + path
 
 # Saves the model and the views' settings at `path`: as IFC5 (IfcX) when
 # the path ends in .ifcx (JSON text) or .ifcxb (its binary encoding), with
@@ -707,10 +772,7 @@ function save bim editor to {a string:path} in {a pointer to a bim editor record
                 else:
                     set editor's message to (the string form of "Could not save ") + path
                 return nothing
-            if write bim text exportText to file path:
-                set editor's message to (the string form of "Saved ") + path
-            else:
-                set editor's message to (the string form of "Could not save ") + path
+            save bim projected text exportText to path in editor
             return nothing
         set written to the bim file text of editor's documentValue's current
         set written to written + (the bim view rule lines of editor's planRules)
@@ -737,119 +799,126 @@ function the bim first opening type of {a pointer to a list:records} being door 
 # one that does not read, is refused and the current model kept. Opening
 # clears the undo history and the selection, makes the lowest storey active,
 # and restores the views' rules saved with the file.
-function open bim editor from {a string:path} in {a pointer to a bim editor record:editor}:
-    execute:
-        # A Revit file is imported: the Revit reader, a separate program,
-        # turns it into a document that becomes a native model
-        # (`bim_revit_reader.dl`). The file itself is never written.
-        if bim path path is revit:
-            set converted to the bim revit import of file path read by (the bim revit reader found)
-            if converted's valid = false:
-                set editor's message to converted's message
-                return nothing
-            set revisionBefore to editor's documentValue's revision
-            load bim editor from text converted's text named path in editor
-            if editor's documentValue's revision != revisionBefore:
-                set summary to ((the string form of "Imported ") + path) + ((the string form of ": ") + (the string form of converted's nativeCount))
-                set summary to (summary + (the string form of " native elements, ")) + ((the string form of converted's meshCount) + (the string form of " as meshes, "))
-                set summary to (summary + (the string form of converted's skippedCount)) + ((the string form of " left out; report: ") + (the bim revit report path))
-                set editor's message to summary
+to open bim editor from {a string:path} in {a pointer to a bim editor record:editor}:
+    # A Revit file is imported: the Revit reader, a separate program,
+    # turns it into a document that becomes a native model
+    # (`bim_revit_reader.dl`). The file itself is never written.
+    if bim path path is revit:
+        set converted to the bim revit import of file path read by (the bim revit reader found)
+        if converted's valid = false:
+            set editor's message to converted's message
             return nothing
+        set revisionBefore to editor's documentValue's revision
+        load bim editor from text converted's text named path in editor
+        if editor's documentValue's revision != revisionBefore:
+            set summary to ((the string form of "Imported ") + path) + ((the string form of ": ") + (the string form of converted's nativeCount))
+            set summary to (summary + (the string form of " native elements, ")) + ((the string form of converted's meshCount) + (the string form of " as meshes, "))
+            set summary to (summary + (the string form of converted's skippedCount)) + ((the string form of " left out; report: ") + (the bim revit report path))
+            set editor's message to summary
+        return nothing
+    set readClock to the bim profile clock
+    set loaded to the bim uncompressed content at path
+    note bim profile stage (the string form of "open_read") since readClock
+    if loaded's valid = false:
+        set editor's message to (the string form of "Could not read ") + path
+        return nothing
+    ignore (remove stale bim saving files beside path)
+    set previousRevision to editor's documentValue's revision
+    if bim path path is ifcx:
         set readClock to the bim profile clock
-        set loaded to the bim uncompressed content at path
-        note bim profile stage (the string form of "open_read") since readClock
-        if loaded's valid = false:
-            set editor's message to (the string form of "Could not read ") + path
-            return nothing
-        ignore (remove stale bim saving files beside path)
-        set source to loaded's text
-        if bim path path is ifcx:
-            set readClock to the bim profile clock
-            set rebuilt to the bim native text of ifcx source
-            note bim profile stage (the string form of "open_ifcx") since readClock
-            if rebuilt's valid = false:
-                set editor's message to ((the string form of "Not opened, ") + path) + ((the string form of ": ") + rebuilt's message)
-                return nothing
-            set source to rebuilt's text
-        load bim editor from text source named path in editor
+        set candidate to the bim file result of ifcx loaded's text
+        note bim profile stage (the string form of "open_ifcx") since readClock
+        install bim candidate candidate named path in editor
+    else:
+        load bim editor from text loaded's text named path in editor
+    if editor's documentValue's revision != previousRevision:
+        if (bim path path is ifcx) and ((bim path path is binary ifcx) = false):
+            set editor's ifcxOpened to loaded's text
+            set editor's ifcxSourcePath to path
+            remember bim ifcx projection in editor
 
-# Replaces the model with the one in `source` (a BIM-SLICE file's text), as
-# opening the file `path` does: refused, with the current model kept, when it
-# does not read or lacks a level, a wall type, a window type or a door type.
-function load bim editor from text {a string:source} named {a string:path} in {a pointer to a bim editor record:editor}:
-    execute:
-        set parseClock to the bim profile clock
-        set parsed to the bim model parsed from source
-        note bim profile stage (the string form of "open_parse") since parseClock
-        if parsed's valid = false:
-            set editor's message to ((the string form of "Not opened, ") + path) + ((the string form of ": ") + parsed's message)
-            return nothing
-        set modelValue to parsed's modelValue
-        set windowFound to the bim first opening type of (modelValue's openingTypes's values) being door false
-        set doorFound to the bim first opening type of (modelValue's openingTypes's values) being door true
-        set hasLevel to (the length of (modelValue's levels's values)) > 0
-        set hasWallType to (the length of (modelValue's wallTypes's values)) > 0
-        if ((hasLevel and hasWallType) and (windowFound's valid and doorFound's valid)) = false:
-            set editor's message to ((the string form of "Not opened, ") + path) + (the string form of ": it needs a level, a wall type, a window type and a door type")
-            return nothing
-        set lowest to 0
-        loop cursor from 1 to the length of (modelValue's levels's values):
-            if (the item at cursor in (modelValue's levels's values))'s elevation < (the item at lowest in (modelValue's levels's values))'s elevation:
-                set lowest to cursor
-        set revision to editor's documentValue's revision + (1 as a 64 bit integer)
-        # Equipment and roof lights as this version builds and keeps them.
-        set parseClock to the bim profile clock
-        ignore build bim equipment types again in (the address of modelValue)
-        note bim profile stage (the string form of "open_equipment") since parseClock
-        set parseClock to the bim profile clock
-        ignore adopt bim roof light openings in (the address of modelValue)
-        note bim profile stage (the string form of "open_roof_lights") since parseClock
-        set parseClock to the bim profile clock
-        set editor's documentValue to @intrinsic("construct", a bim document record, modelValue, a cad topology list of a bim model record, a cad topology list of a bim model record, revision, the bim refused id)
-        # Another model: nothing of the last one stays hidden (HH).
-        clear (editor's hiddenElements's values)
-        set editor's levelId to (the item at lowest in (modelValue's levels's values))'s id
-        set editor's wallTypeId to (the item at 0 in (modelValue's wallTypes's values))'s id
-        # New walls continue with the type the model was last drawn with:
-        # that of its newest wall.
-        set newestWall to the bim refused id
-        loop wallCursor from 0 to the length of (modelValue's walls's values):
-            set openedWall to the item at wallCursor in (modelValue's walls's values)
-            if (openedWall's id > newestWall) and ((the bim wall type index of openedWall's typeId in modelValue)'s valid):
-                set newestWall to openedWall's id
-                set editor's wallTypeId to openedWall's typeId
-        set editor's windowTypeId to (the item at windowFound's position in (modelValue's openingTypes's values))'s id
-        set editor's doorTypeId to (the item at doorFound's position in (modelValue's openingTypes's values))'s id
-        set editor's openingTypeId to editor's windowTypeId
-        set editor's chainActive to false
-        set editor's dragging to false
-        set editor's dragEnds to a cad topology list of a bim wall end record
-        set editor's hoverWall to the bim refused id
-        set editor's selectionKind to bim nothing picked
-        set editor's selectionId to the bim refused id
-        set editor's planRules to the bim template rules of view kind bim plan view kind
-        set editor's sectionRules to the bim template rules of view kind bim section view kind
-        set editor's modelRules to the bim template rules of view kind bim model view kind
-        loop cursor from 0 to the length of (parsed's viewRules's values):
-            set entry to the item at cursor in (parsed's viewRules's values)
-            set rule to @intrinsic("construct", a bim category rule record, entry's visible, entry's halftone)
-            if entry's kind = bim plan view kind:
-                replace item at index entry's category in (editor's planRules's rules's values) with rule
-            else if entry's kind = bim section view kind:
-                replace item at index entry's category in (editor's sectionRules's rules's values) with rule
-            else:
-                replace item at index entry's category in (editor's modelRules's rules's values) with rule
-        if parsed's unitCode >= 0:
-            set editor's lengthUnit to parsed's unitCode
-        # The project's own length unit, kept in the file's settings.
-        if (the bim setting (bim project length unit setting) of (0 as a 64 bit integer) in modelValue)'s found:
-            set editor's lengthUnit to the bim project length unit of modelValue
-        set editor's planViewId to the bim refused id
-        set editor's sectionViewId to the bim refused id
-        set editor's hasSection to false
-        set editor's viewsDirty to true
-        set editor's message to ((the string form of "Opened ") + path) + (the bim untied branch notice of modelValue)
-        note bim profile stage (the string form of "open_editor") since parseClock
+# Legacy files and converted Revit sources still provide native text.
+to load bim editor from text {a string:source} named {a string:path} in {a pointer to a bim editor record:editor}:
+    set parseClock to the bim profile clock
+    set candidate to the bim model parsed from source
+    note bim profile stage (the string form of "open_parse") since parseClock
+    install bim candidate candidate named path in editor
+
+# Readiness is an editor requirement. Installation is the only step allowed
+# to replace the document, its history, view rules and save destination.
+to install bim candidate {bim file result record:parsed} named {a string:path} in {a pointer to a bim editor record:editor}:
+    if parsed's valid = false:
+        set editor's message to ((the string form of "Not opened, ") + path) + ((the string form of ": ") + parsed's message)
+        return nothing
+    set modelValue to parsed's modelValue
+    set windowFound to the bim first opening type of (modelValue's openingTypes's values) being door false
+    set doorFound to the bim first opening type of (modelValue's openingTypes's values) being door true
+    set hasLevel to (the length of (modelValue's levels's values)) > 0
+    set hasWallType to (the length of (modelValue's wallTypes's values)) > 0
+    if ((hasLevel and hasWallType) and (windowFound's valid and doorFound's valid)) = false:
+        set editor's message to ((the string form of "Not opened, ") + path) + (the string form of ": it needs a level, a wall type, a window type and a door type")
+        return nothing
+    set lowest to 0
+    loop cursor from 1 to the length of (modelValue's levels's values):
+        if (the item at cursor in (modelValue's levels's values))'s elevation < (the item at lowest in (modelValue's levels's values))'s elevation:
+            set lowest to cursor
+    set revision to editor's documentValue's revision + (1 as a 64 bit integer)
+    set editor's ifcxOpened to the string form of ""
+    set editor's ifcxBase to the string form of ""
+    set editor's ifcxSourcePath to the string form of ""
+    # Equipment and roof lights as this version builds and keeps them.
+    set parseClock to the bim profile clock
+    ignore build bim equipment types again in (the address of modelValue)
+    note bim profile stage (the string form of "open_equipment") since parseClock
+    set parseClock to the bim profile clock
+    ignore adopt bim roof light openings in (the address of modelValue)
+    note bim profile stage (the string form of "open_roof_lights") since parseClock
+    set parseClock to the bim profile clock
+    set editor's documentValue to @intrinsic("construct", a bim document record, modelValue, a cad topology list of a bim model record, a cad topology list of a bim model record, revision, the bim refused id)
+    # Another model: nothing of the last one stays hidden (HH).
+    clear (editor's hiddenElements's values)
+    set editor's levelId to (the item at lowest in (modelValue's levels's values))'s id
+    set editor's wallTypeId to (the item at 0 in (modelValue's wallTypes's values))'s id
+    # New walls continue with the type the model was last drawn with:
+    # that of its newest wall.
+    set newestWall to the bim refused id
+    loop wallCursor from 0 to the length of (modelValue's walls's values):
+        set openedWall to the item at wallCursor in (modelValue's walls's values)
+        if (openedWall's id > newestWall) and ((the bim wall type index of openedWall's typeId in modelValue)'s valid):
+            set newestWall to openedWall's id
+            set editor's wallTypeId to openedWall's typeId
+    set editor's windowTypeId to (the item at windowFound's position in (modelValue's openingTypes's values))'s id
+    set editor's doorTypeId to (the item at doorFound's position in (modelValue's openingTypes's values))'s id
+    set editor's openingTypeId to editor's windowTypeId
+    set editor's chainActive to false
+    set editor's dragging to false
+    set editor's dragEnds to a cad topology list of a bim wall end record
+    set editor's hoverWall to the bim refused id
+    set editor's selectionKind to bim nothing picked
+    set editor's selectionId to the bim refused id
+    set editor's planRules to the bim template rules of view kind bim plan view kind
+    set editor's sectionRules to the bim template rules of view kind bim section view kind
+    set editor's modelRules to the bim template rules of view kind bim model view kind
+    loop cursor from 0 to the length of (parsed's viewRules's values):
+        set entry to the item at cursor in (parsed's viewRules's values)
+        set rule to @intrinsic("construct", a bim category rule record, entry's visible, entry's halftone)
+        if entry's kind = bim plan view kind:
+            replace item at index entry's category in (editor's planRules's rules's values) with rule
+        else if entry's kind = bim section view kind:
+            replace item at index entry's category in (editor's sectionRules's rules's values) with rule
+        else:
+            replace item at index entry's category in (editor's modelRules's rules's values) with rule
+    if parsed's unitCode >= 0:
+        set editor's lengthUnit to parsed's unitCode
+    # The project's own length unit, kept in the file's settings.
+    if (the bim setting (bim project length unit setting) of (0 as a 64 bit integer) in modelValue)'s found:
+        set editor's lengthUnit to the bim project length unit of modelValue
+    set editor's planViewId to the bim refused id
+    set editor's sectionViewId to the bim refused id
+    set editor's hasSection to false
+    set editor's viewsDirty to true
+    set editor's message to ((the string form of "Opened ") + path) + (the bim untied branch notice of modelValue)
+    note bim profile stage (the string form of "open_editor") since parseClock
 
 # ---------------------------------------------------------------- drawing import
 
@@ -944,76 +1013,118 @@ function the bim file picked titled {a string:title} among {a string:filters} sa
             set pickedPath to the substring of pickedPath from 0 spanning ((the length of pickedPath) - 1) bytes
         return pickedPath
 
-# The drawing at `path` (DXF, DWG or PDF, read by the script at `script`,
-# `import/drawing_to_lines.py`) added to the active storey as sketch lines,
-# as one undoable step. The number of lines, or -1 with the reason in the
-# message.
-function import bim native dxf at {a string:path} in {a pointer to a bim editor record:editor}:
-    execute:
-        set source to the bim dxf file content at path
-        if source's valid = false:
-            set editor's message to the string form of "DXF could not be read or exceeds the 64 MB limit"
-            return -1
-        set reading to the bim dxf reference read from source's text
-        if reading's valid = false:
-            set editor's message to reading's message
-            return -1
-        set pathParts to path split at "/"
-        set title to (the string form of "DXF: ") + (the item at ((the length of pathParts) - 1) in pathParts)
-        free pathParts
-        begin bim transaction in (the address of (editor's documentValue))
-        set fresh to add bim dxf reference reading named title from path on editor's levelId to (the address of (editor's documentValue's current))
-        if fresh = the bim refused id:
-            roll back bim transaction in (the address of (editor's documentValue))
-            set editor's message to the string form of "DXF reference could not be placed; import rolled back"
-            return -1
-        commit bim transaction in (the address of (editor's documentValue))
-        select bim editor bim instance picked numbered fresh in editor
-        set editor's viewsDirty to true
-        set editor's message to reading's message
-        return the length of (reading's segments's values)
+# Read just the start of the drawing to recognise an ASCII DXF even if
+# the user selected it through a different drawing filter. The DXF reader
+# remains responsible for validating the complete document and its limits.
+to get bim drawing {a string:path} is a native dxf:
+    set byName to false
+    if (the length of path) >= 4:
+        set byName to (the uppercase form of (the substring of path from ((the length of path) - 4) spanning 4 bytes)) = (the string form of ".DXF")
+    set handle to @intrinsic("call", "libc", "fopen", a pointer to a byte, the data of path, "rb")
+    if handle = (0 as a pointer to a byte):
+        return byName
+    set prefix to a new string buffer containing 1024 bytes
+    set got to @intrinsic("call", "libc", "fread", a word sized integer, the data of prefix, 1 as a word sized integer, 1024 as a word sized integer, handle)
+    ignore @intrinsic("call", "libc", "fclose", integer, handle)
+    set head to the substring of prefix from 0 spanning (got as an integer) bytes
+    if (the index of "%PDF-" in head) = 0:
+        return false
+    if ((the length of head) >= 6) and ((the index of "AC" in head) = 0):
+        loop pos from 2 to 6:
+            set digit to the substring of head from pos spanning 1 bytes
+            if (the index of digit in (the string form of "0123456789")) < 0:
+                return byName
+        return false
+    if byName:
+        return true
+    set lines to ((head with "\r" replaced by "") with "\t" replaced by " ") split at "\n"
+    if (the length of lines) < 3:
+        return false
+    set groupCode to (the item at 0 in lines) with " " replaced by ""
+    set section to (the item at 1 in lines) with " " replaced by ""
+    return (groupCode = (the string form of "0")) and (section = (the string form of "SECTION"))
 
-function import bim drawing at {a string:path} through {a string:script} in {a pointer to a bim editor record:editor}:
-    execute:
-        if (the length of path) >= 4:
-            if (the uppercase form of (the substring of path from ((the length of path) - 4) spanning 4 bytes)) = (the string form of ".DXF"):
-                return import bim native dxf at path in editor
-        # Legacy PDF/DWG fallback uses the platform scratch directory.
-        set linesPath to (the bim scratch folder) + (the string form of "/open-bim-studio-lines.txt")
-        set command to (((the string form of "python3 '") + script) + ((the string form of "' '") + path)) + ((the string form of "' > ") + (linesPath + (the string form of " 2>&1")))
-        if bim app runs on windows:
-            set command to (((the string form of "python \"") + script) + ((the string form of "\" \"") + path)) + ((the string form of "\" > \"") + (linesPath + (the string form of "\" 2>&1")))
-        ignore @intrinsic("call", "libc", "system", integer, the data of command)
-        set reading to the bim file content at linesPath
-        if reading's valid = false:
-            set editor's message to the string form of "Import refused: the drawing could not be read"
-            return -1
-        set rows to reading's text split at "\n"
-        if ((the length of rows) = 0) or ((the item at 0 in rows) != (the string form of "bimlines 1")):
-            set editor's message to the string form of "Import refused: the drawing could not be read"
-            if (the length of rows) > 0:
-                set editor's message to (the string form of "Import refused: ") + (the item at 0 in rows)
-            return -1
-        set added to 0
-        begin bim transaction in (the address of (editor's documentValue))
-        loop rowCursor from 1 to the length of rows:
-            set fields to (the item at rowCursor in rows) split at " "
-            if ((the length of fields) = 5) and ((the item at 0 in fields) = (the string form of "l")):
-                set fromX to the bim real reading of (the item at 1 in fields)
-                set fromY to the bim real reading of (the item at 2 in fields)
-                set toX to the bim real reading of (the item at 3 in fields)
-                set toY to the bim real reading of (the item at 4 in fields)
-                if (fromX's valid and fromY's valid) and (toX's valid and toY's valid):
-                    set made to add bim line on editor's levelId from (a cad vector2 with x fromX's value and y fromY's value) to (a cad vector2 with x toX's value and y toY's value) to (the address of (editor's documentValue's current))
-                    if made != the bim refused id:
-                        set added to added + 1
-        if added = 0:
-            roll back bim transaction in (the address of (editor's documentValue))
-            set editor's message to the string form of "Import: the drawing has no lines"
-            return 0
-        commit bim transaction in (the address of (editor's documentValue))
-        set editor's message to ((the string form of "Imported ") + (the string form of added)) + (the string form of " lines as sketch lines on this storey")
-        return added
+# Keep the source path for relinking. Only the file name is a display label.
+to get import bim native dxf at {a string:path} in {a pointer to a bim editor record:editor}:
+    set source to the bim dxf file content at path
+    if source's valid = false:
+        set editor's message to the string form of "DXF could not be read or exceeds the 64 MB limit"
+        return -1
+    set reading to the bim dxf reference read from source's text
+    if reading's valid = false:
+        set editor's message to reading's message
+        return -1
+    set displayPath to path with "\\" replaced by "/"
+    set pathParts to displayPath split at "/"
+    set title to (the string form of "DXF: ") + (the item at ((the length of pathParts) - 1) in pathParts)
+    free pathParts
+    begin bim transaction in (the address of (editor's documentValue))
+    set fresh to add bim dxf reference reading named title from path on editor's levelId to (the address of (editor's documentValue's current))
+    if fresh = the bim refused id:
+        roll back bim transaction in (the address of (editor's documentValue))
+        set editor's message to the string form of "DXF reference could not be placed; import rolled back"
+        return -1
+    commit bim transaction in (the address of (editor's documentValue))
+    select bim editor bim instance picked numbered fresh in editor
+    set editor's viewsDirty to true
+    set editor's message to reading's message
+    return the length of (reading's segments's values)
+
+# Import a native reference or add the converter's lines in one transaction.
+to get import bim drawing at {a string:path} through {a string:script} in {a pointer to a bim editor record:editor}:
+    # The platform starts a program with one argument per line. Reject a
+    # separator inside a path. Never reuse another session's converter log.
+    if ((the length of path) = 0) or (((the index of "\n" in path) >= 0) or ((the index of "\r" in path) >= 0)):
+        set editor's message to the string form of "Import refused: invalid drawing path"
+        return -1
+    if bim drawing path is a native dxf:
+        return import bim native dxf at path in editor
+    if (((the index of "\n" in script) >= 0) or ((the index of "\r" in script) >= 0)) or ((the length of script) = 0):
+        set editor's message to the string form of "Import refused: invalid converter path"
+        return -1
+    set processNumber to @intrinsic("call", "obs_platform", "obs_platform_process_id", a 64 bit integer)
+    set linesPath to ((the bim scratch folder) + (the string form of "/open-bim-studio-lines-")) + ((the string form of processNumber) + (the string form of ".txt"))
+    set program to the string form of "python3\n"
+    if bim app runs on windows:
+        set program to the string form of "python\n"
+    set arguments to ((program + script) + (the string form of "\n")) + path
+    set status to @intrinsic("call", "obs_platform", "obs_platform_run_converter", a 64 bit integer, the data of arguments, the data of linesPath)
+    set reading to the bim file content at linesPath
+    ignore @intrinsic("call", "libc", "remove", integer, the data of linesPath)
+    if (reading's valid = false) or (status < (0 as a 64 bit integer)):
+        set editor's message to the string form of "Import refused: the drawing converter could not start"
+        return -1
+    set rows to (reading's text with "\r\n" replaced by "\n") split at "\n"
+    if (status != (0 as a 64 bit integer)) or ((the length of rows) = 0):
+        set editor's message to the string form of "Import refused: the drawing conversion failed"
+        if (the length of rows) > 0:
+            set firstLine to the item at 0 in rows
+            if (the index of "error " in firstLine) = 0:
+                set editor's message to (the string form of "Import refused: ") + firstLine
+        return -1
+    if (the item at 0 in rows) != (the string form of "bimlines 1"):
+        set editor's message to the string form of "Import refused: the drawing could not be read"
+        return -1
+    set added to 0
+    begin bim transaction in (the address of (editor's documentValue))
+    loop rowCursor from 1 to the length of rows:
+        set fields to (the item at rowCursor in rows) split at " "
+        if ((the length of fields) = 5) and ((the item at 0 in fields) = (the string form of "l")):
+            set fromX to the bim real reading of (the item at 1 in fields)
+            set fromY to the bim real reading of (the item at 2 in fields)
+            set toX to the bim real reading of (the item at 3 in fields)
+            set toY to the bim real reading of (the item at 4 in fields)
+            if (fromX's valid and fromY's valid) and (toX's valid and toY's valid):
+                set made to add bim line on editor's levelId from (a cad vector2 with x fromX's value and y fromY's value) to (a cad vector2 with x toX's value and y toY's value) to (the address of (editor's documentValue's current))
+                if made != the bim refused id:
+                    set added to added + 1
+    if added = 0:
+        roll back bim transaction in (the address of (editor's documentValue))
+        set editor's message to the string form of "Import: the drawing has no lines"
+        return 0
+    commit bim transaction in (the address of (editor's documentValue))
+    set editor's message to ((the string form of "Imported ") + (the string form of added)) + (the string form of " lines as sketch lines on this storey")
+    return added
 
 # ---------------------------------------------------------------- type library
 
@@ -1657,6 +1768,23 @@ function bim command {integer:commandCode} belongs to the window:
             return true
         return ((commandCode >= 3901) and (commandCode <= 3903)) or (commandCode = 4300)
 
+# A key, ribbon action or repeated command commits its source and workshop
+# pages in one history entry. Undo and redo already restore both snapshots.
+to dispatch bim editor key {integer:keyCode} in {a pointer to a bim editor record:editor}:
+    set doc to the address of (editor's documentValue)
+    set revisionBefore to doc's revision
+    apply bim editor key keyCode in editor
+    if (doc's revision = revisionBefore) or (keyCode is one of 90 and 89):
+        return nothing
+    if (the length of (doc's current's sheetviews's values)) = 0:
+        return nothing
+    set bookId to the bim sheetview of sheet editor's sheetId in (doc's current)
+    set changed to the bim automatic workshop update count in doc
+    if changed < 0:
+        set editor's message to the string form of "Workshop pages unchanged: check numbering and assembly links"
+    else if changed > 0:
+        settle bim editor workshop pages of bookId in editor
+
 # Every key and command reaches the editor here. A command that starts a
 # tool is kept, so that Enter or Space in Select with nothing typed runs it
 # again, as Open 2D Studio's Repeat does.
@@ -1687,7 +1815,7 @@ function type bim editor key {integer:code} in {a pointer to a bim editor record
                 set editor's message to the string form of "Repeat: no command to run again here"
             return nothing
         set toolBefore to editor's tool
-        apply bim editor key keyCode in editor
+        dispatch bim editor key keyCode in editor
         if (editor's tool != toolBefore) and (editor's tool != bim select tool):
             set editor's modify's lastCommand to keyCode
         # Create similar's source (`bim_create_similar.dl`) goes with the
@@ -1716,7 +1844,7 @@ function repeat bim editor last command in {a pointer to a bim editor record:edi
         if (bim editor can repeat a command (@intrinsic("dereference", editor))) = false:
             return false
         set repeated to editor's modify's lastCommand
-        apply bim editor key repeated in editor
+        dispatch bim editor key repeated in editor
         return true
 
 # A character typed over the canvas: Space in Select repeats the last
@@ -1748,6 +1876,59 @@ function end bim editor tool by right click in {a pointer to a bim editor record
                 type bim editor key (bim escape key code) in editor
         set editor's message to the string form of "Tool ended; Enter or Space repeats it"
         return true
+
+# An empty generated page can disappear with its source. Keep every other
+# active page, even if it belongs to a different book.
+to settle bim editor workshop pages of {a 64 bit integer:bookId} in {a pointer to a bim editor record:editor}:
+    set doc to the address of (editor's documentValue)
+    if (bookId != the bim refused id) and (not (the bim sheet index of editor's sheetId in (doc's current))'s valid):
+        set found to the bim sheetview index of bookId in (doc's current)
+        set editor's sheetId to the bim refused id
+        if found's valid:
+            set bookValue to the item at found's position in (doc's current's sheetviews's values)
+            if (the length of (bookValue's pages's values)) > 0:
+                set editor's sheetId to the item at 0 in (bookValue's pages's values)
+        set editor's sheetViewport to -1
+        set editor's sheetViewportActive to false
+    set editor's viewsDirty to true
+
+# First generation is explicit. Opening a model and redrawing it are inert.
+to apply bim workshop command {integer:code} in {a pointer to a bim editor record:editor}:
+    set doc to the address of (editor's documentValue)
+    set target to the address of (doc's current)
+    set pageId to editor's sheetId
+    set bookId to the bim sheetview of sheet pageId in (doc's current)
+    if bookId = the bim refused id:
+        set editor's message to the string form of "Open a page of a sheetview first"
+        return nothing
+    if code = 2493:
+        set changed to the bim assembly page update count for sheetview bookId in doc
+        if changed < 0:
+            set editor's message to the string form of "Workshop pages unchanged: check numbering and assembly links"
+            return nothing
+        if changed = 0:
+            set editor's message to the string form of "Workshop pages up to date"
+            return nothing
+        settle bim editor workshop pages of bookId in editor
+        set editor's message to formatted "Workshop pages updated: {changed}"
+        return nothing
+    set origin to the bim setting (bim assembly page book setting) of pageId in (doc's current)
+    set link to the bim setting (bim assembly page source setting) of pageId in (doc's current)
+    if ((not origin's found) or (origin's value != bookId)) or ((not link's found) or (link's value <= (0 as a 64 bit integer))):
+        set editor's message to the string form of "Open a generated workshop page first"
+        return nothing
+    set pinPage to code = 2495
+    set detached to the bim setting (bim detached assembly page setting) of pageId in (doc's current)
+    if detached's found = pinPage:
+        begin bim transaction in doc
+        if not (set bim assembly page pageId pinned pinPage in target):
+            roll back bim transaction in doc
+            set editor's message to the string form of "Workshop page unchanged"
+            return nothing
+        commit bim transaction in doc
+    set editor's message to the string form of "Workshop page detached"
+    if pinPage:
+        set editor's message to the string form of "Workshop page pinned. Update pages to refresh its title"
 
 function apply bim editor key {integer:code} in {a pointer to a bim editor record:editor}:
     execute:
@@ -2707,6 +2888,10 @@ function apply bim editor key {integer:code} in {a pointer to a bim editor recor
         if code = 2287:
             add bim editor contents page in editor
             return nothing
+        if (code >= 2493) and (code <= 2495):
+            set editor's propertyCode to -1
+            apply bim workshop command code in editor
+            return nothing
         if code = 2096:
             place bim editor view on sheet in editor
             return nothing
@@ -2746,7 +2931,7 @@ function apply bim editor key {integer:code} in {a pointer to a bim editor recor
             set editor's moveStage to 0
             set editor's message to the string form of "Floor/roof opening: click two plan corners; Esc cancels"
             return nothing
-        # 2493 Dormer, 2494 Gutter, 2496 Box gutter, 2495 Downpipe
+        # 2497 Dormer, 2498 Gutter, 2496 Box gutter, 2499 Downpipe
         # (`bim_roof_tools.dl`).
         if start bim editor roof tool for command code in editor:
             return nothing

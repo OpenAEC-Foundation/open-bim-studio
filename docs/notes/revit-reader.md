@@ -103,7 +103,7 @@ from it out of this repository.
    and a `mesh`? Write down every member that differs from
    `revit-convert-contract.md`: that is a contract bug or a reader bug.
 3. Open the `.rvt` with File > Open. Note the status line and read the
-   report it names (`open-bim-studio-rvt-report.txt` in the temporary
+   report it names (`open-bim-studio-rvt-<process-id>-report.txt` in the temporary
    folder): counts per kind, native, mesh and left out, with reasons.
 4. In plan on the lowest level, compare with a plan from Revit (a PDF or a
    screenshot): do the walls stand where Revit draws them, at the right

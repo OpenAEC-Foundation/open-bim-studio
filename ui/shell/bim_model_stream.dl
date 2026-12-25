@@ -1,0 +1,149 @@
+# SPDX-FileCopyrightText: Open BIM Studio contributors
+# SPDX-License-Identifier: MPL-2.0
+# A private pipe between the command adapter and one in-memory editor.
+# Each UTF-8 request is the native API request terminated by a zero byte.
+# Reply with one JSON line. EOF discards the session without saving it.
+import units/app/below/ui/editor/bim_editor.dl
+import units/app/below/automation/bim_api.dl
+import units/app/below/ui/shell/bim_session_start.dl
+import units/app/below/viewer/bim_canvas.dl
+import units/app/below/exchange/ifcx/bim_ifcx.dl
+import units/drawing/pages.dl
+import units/app/below/ifc/bim_ifc.dl
+
+# Use the same STEP writers as the desktop and --export-ifc. Return the
+# exchange data to the caller without choosing or writing a destination.
+to get the bim private ifc response of {bim editor record:source} for {a string:schemaName}:
+    set stepText to the string form of ""
+    set schema to schemaName
+    if schema = (the string form of "IFC4.3"):
+        set schema to the string form of "IFC4X3_ADD2"
+    if schema = (the string form of "IFC4"):
+        set stepText to the bim ifc text of source's documentValue's current
+    else if schema = (the string form of "IFC4X3_ADD2"):
+        set stepText to the bim ifc43 text of source's documentValue's current
+    else:
+        return the string form of "{\"ok\":false,\"error\":\"Expected IFC4 or IFC4.3.\"}"
+    set answer to ((the string form of "{\"ok\":true,\"schema\":") + (the bim json string of schema)) + (the string form of ",\"step\":")
+    return (answer + (the bim json string of stepText)) + (the string form of "}")
+
+# Record the active storey with the same plan and symbol passes as the
+# desktop. A vector recording needs neither a GPU texture nor a window.
+to get the bim private plan response of {bim editor record:source}:
+    set planEditor to source
+    refresh bim editor (the address of planEditor)
+    set modelValue to planEditor's documentValue's current
+    set extent to the bim plan extent of modelValue
+    set centre to a cad vector2 with x 0.0 and y 0.0
+    set scale to 24.0
+    if extent's valid:
+        set centre to a cad vector2 with x ((extent's low's x + extent's high's x) * 0.5) and y ((extent's low's y + extent's high's y) * 0.5)
+        set spanX to (extent's high's x - extent's low's x) + 2.0
+        set spanY to (extent's high's y - extent's low's y) + 2.0
+        set scale to the minimum of (1100.0 / spanX) and (740.0 / spanY)
+    set transform to @intrinsic("construct", a bim drawing transform record, (a cad vector2 with x 600.0 and y 420.0), centre, scale)
+    set typeface to @intrinsic("construct", a bim text atlas record, @intrinsic("construct", a graphics texture, 0 as a pointer to a byte, 0, 0), an empty list of a bim text face record, 0, 0, an empty list of a bim icon cell record, an empty bim message catalogue, an empty list of a pointer, -1)
+    set drawing to a new bim canvas
+    record bim slab edges of planEditor through transform on (the address of drawing)
+    set scene to the bim sketch meshes of modelValue
+    set linkedCut to an empty list of a cad vector2
+    set linkedBelow to an empty list of a cad vector2
+    append bim linked element lines of planEditor into linkedCut and linkedBelow
+    set stairCache to an empty bim curtain plan cache
+    record bim plan of planEditor cut as planEditor's plan among (scene's values) with linked linkedCut and linkedBelow keeping (the address of stairCache) through transform using typeface on (the address of drawing)
+    record bim plan symbols of planEditor through transform lettered at 13.0 on (the address of drawing)
+    free linkedCut
+    free linkedBelow
+    set svg to the bim svg of drawing spanning 1200.0 by 840.0 on a page 300.0 by 210.0 with text 13.0 high
+    set answer to ((the string form of "{\"ok\":true,\"storeyId\":") + (the string form of planEditor's levelId)) + (the string form of ",\"svg\":")
+    return (answer + (the bim json string of svg)) + (the string form of "}")
+
+to get bim private ifcx path {a string:path} is enabled:
+    if (the bim startup variable (the string form of "OPEN_BIM_STUDIO_MODEL_COPY")) != (the string form of "1"):
+        return false
+    set size to the length of path
+    if size <= 5:
+        return false
+    if (the lowercase form of (the substring of path from (size - 5) spanning 5 bytes)) != (the string form of ".ifcx"):
+        return false
+    return true
+
+# The command adapter owns a fresh staging directory inside writeFolder.
+# Serialize with the editor's normal IFCX settings, leaving the session's
+# source path and its lossless-save snapshots untouched.
+to get stage bim model copy at {a string:path} from {bim editor record:source}:
+    if (bim private ifcx path path is enabled) = false:
+        return false
+    set handle to @intrinsic("call", "libc", "fopen", a pointer to a byte, the data of path, "wbx")
+    if handle = (0 as a pointer to a byte):
+        return false
+    if @intrinsic("call", "libc", "fclose", integer, handle) != 0:
+        return false
+    set copyEditor to source
+    save bim editor to path in (the address of copyEditor)
+    return copyEditor's message = ((the string form of "Saved ") + path)
+
+to get the bim model stream status:
+    set editor to a new bim editor
+    set fresh to true
+    set capacity to 2097152
+    set buffer to a new string buffer containing capacity bytes
+    set used to 0
+    loop while true:
+        set incoming to @intrinsic("call", "libc", "getchar", integer)
+        if incoming < 0:
+            if used = 0:
+                return 0
+            return 2
+        if incoming = 0:
+            set requestText to a new string from (the data of buffer) containing used bytes
+            # The folder API defers save until the window confirms the write.
+            # This private editor has no window to complete that handoff.
+            set lines to requestText split at "\n"
+            set verb to the string form of ""
+            if (the length of lines) > 1:
+                set verb to the lowercase form of ((the item at 1 in lines) with "\r" replaced by "")
+            if verb = (the string form of "ifcexport"):
+                set schemaName to the string form of ""
+                if (the length of lines) > 2:
+                    set schemaName to (the item at 2 in lines) with "\r" replaced by ""
+                print line (the bim private ifc response of editor for schemaName)
+            else if verb = (the string form of "preview"):
+                print line (the bim private plan response of editor)
+            else if verb = (the string form of "ifcxopen"):
+                # The adapter stages a byte copy in a fresh directory. Opening
+                # is only possible before the first command on this editor.
+                set opened to false
+                if fresh and ((the length of lines) > 2):
+                    set inputPath to (the item at 2 in lines) with "\r" replaced by ""
+                    if bim private ifcx path inputPath is enabled:
+                        set revisionBefore to editor's documentValue's revision
+                        open bim editor from inputPath in (the address of editor)
+                        set opened to editor's documentValue's revision != revisionBefore
+                if opened:
+                    print line (the string form of "{\"ok\":true,\"opened\":true}")
+                else:
+                    print line (the string form of "{\"ok\":false,\"error\":\"Cannot open this IFCX in the private session.\"}")
+            else if verb = (the string form of "ifcxcopy"):
+                set copied to false
+                if (the length of lines) > 2:
+                    set target to (the item at 2 in lines) with "\r" replaced by ""
+                    set copied to stage bim model copy at target from editor
+                if copied:
+                    print line (the string form of "{\"ok\":true,\"copy\":true}")
+                else:
+                    print line (the string form of "{\"ok\":false,\"error\":\"Could not stage a new IFCX copy.\"}")
+            else if verb = (the string form of "save"):
+                print line (the string form of "{\"ok\":false,\"error\":\"Cannot save in a private model session. No file was written.\"}")
+            else:
+                print line (the bim api answer to requestText for (the address of editor))
+            set fresh to false
+            free lines
+            ignore @intrinsic("call", "libc", "fflush", an integer, (0 as a pointer))
+            set used to 0
+        else:
+            if used >= capacity:
+                return 2
+            store (incoming as a byte) into the data of buffer at used
+            set used to used + 1
+    return 0

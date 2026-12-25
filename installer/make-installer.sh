@@ -43,6 +43,7 @@ mkdir -p "$stage/payload/bin" "$stage/payload/lib" "$stage/payload/fonts" "$stag
 cp -R "$root/installer/licenses" "$stage/payload/licenses"
 cp "$shaders"/*.spv "$stage/payload/shaders/"
 cp "$binary" "$stage/payload/bin/open-bim-studio"
+cp "$(dirname "$binary")/libobs_ifcx_save.so" "$stage/payload/bin/"
 cp "$font" "$licence" "$stage/payload/fonts/"
 cp "$noto/NotoSans-Regular.ttf" "$noto/NotoSans-Bold.ttf" "$stage/payload/fonts/"
 cp /usr/share/doc/fonts-noto-core/copyright "$stage/payload/fonts/LICENSE-NotoSans"
@@ -71,6 +72,7 @@ cp "$root/ui/shell/icons/open-bim-studio.svg" "$root/ui/shell/icons/open-bim-stu
 # The script that reads 2D drawings (DXF, DWG, PDF) for Collaborate > Import.
 mkdir -p "$stage/payload/import"
 cp "$root/exchange/import/drawing_to_lines.py" "$stage/payload/import/"
+cp "$root/exchange/import/rvt_to_ifc.py" "$stage/payload/import/"
 
 # Bundle every resolved library outside the system directories; refuse when
 # one does not resolve at all.

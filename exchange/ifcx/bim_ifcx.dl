@@ -25,10 +25,11 @@
 #
 # Paths are UUIDs in the canonical 8-4-4-4-12 form, derived from a project
 # key, a kind code and the element id: an unchanged element keeps its path
-# across exports (so a later layer can add to it), and two projects never
-# share a path. The file id in the header names this one export.
+# across exports. Imported occurrences in keyed projects keep their IFC
+# identity. The file id in the header names this one export.
 import ifc/bim_ifc.dl
 import units/ifcwrite/below/pattern/common/bim_system_identity.dl
+import exchange/ifcx/bim_openaec_schema.dl
 import units/ifcwrite/below/viewer/bim_scene.dl
 import units/ifcwrite/below/exchange/ifcx/bim_file.dl
 import units/ifcwrite/below/bim/bim_project_settings.dl
@@ -83,11 +84,14 @@ function bim ifcx part kind:
 function bim ifcx part body kind:
     replacement:
         10
+bim ifcx void kind means: 11
+
 # A reinforcement bar's centre line (its element number: `the bim ifcx
-# number of item` its bar within its reinforcement object).
+# number of item` its bar within its reinforcement object). Kind 12 is
+# reserved for the IFC-only records of `the bim global id seeded` (`bim_ifc.dl`).
 function bim ifcx bar kind:
     replacement:
-        11
+        13
 
 # The element number of part `partIndex` of component `componentId`, and of
 # space `spaceIndex` of storey `levelId`, for their paths.
@@ -105,15 +109,6 @@ local function the bim ifcx hex of {a 64 bit unsigned integer:value} in {integer
             store (the character at (nibble as an integer) in alphabet) into the data of result at place
         return result
 
-# The FNV-1a hash of `label`.
-local function the bim ifcx hash of {a string:label}:
-    execute:
-        set digest to 14695981039346656037 as a 64 bit unsigned integer
-        loop cursor from 0 to the length of label:
-            set code to ((the character at cursor in label) as an integer) as a 64 bit unsigned integer
-            set digest to (digest bitwise xor code) * (1099511628211 as a 64 bit unsigned integer)
-        return digest
-
 # The path of element `elementId` of kind `kindCode` (layer `serial` for a
 # body, 0 otherwise), as a UUID with version nibble 5 and the RFC 4122 variant.
 function the bim ifcx uuid of kind {integer:kindCode} for {a 64 bit integer:elementId} serial {integer:serial} in {a pointer to a bim ifcx writer record:writer}:
@@ -125,6 +120,35 @@ function the bim ifcx uuid of kind {integer:kindCode} for {a 64 bit integer:elem
         set text to (text + (the bim ifcx hex of (((kindCode as a 64 bit unsigned integer) shifted left by (8 as a 64 bit unsigned integer)) bitwise or ((serial as a 64 bit unsigned integer) bitwise and (255 as a 64 bit unsigned integer))) in 3 digits)) + (the string form of "-8")
         set text to (text + (the bim ifcx hex of (low shifted right by (48 as a 64 bit unsigned integer)) in 3 digits)) + (the string form of "-")
         return text + (the bim ifcx hex of low in 12 digits)
+
+# IFC stores two leading bits followed by 21 groups of six. Keep every
+# bit, including the original UUID version and variant of imported objects.
+to get the bim ifcx expanded global id {a string:guid} otherwise {a string:fallback}:
+    if (the length of guid) != 22:
+        return fallback
+    set alphabet to the bim ifc alphabet
+    set high and low to 0 as a 64 bit unsigned integer
+    loop place from 0 to 22:
+        set digit to the index of (the substring of guid from place spanning 1 bytes) in alphabet
+        if (digit < 0) or ((place = 0) and (digit > 3)):
+            return fallback
+        set high to (high shifted left by (6 as a 64 bit unsigned integer)) bitwise or (low shifted right by (58 as a 64 bit unsigned integer))
+        set low to (low shifted left by (6 as a 64 bit unsigned integer)) bitwise or (digit as a 64 bit unsigned integer)
+    set dash to the string form of "-"
+    set text to (the bim ifcx hex of (high shifted right by (32 as a 64 bit unsigned integer)) in 8 digits) + dash
+    set text to (text + (the bim ifcx hex of (high shifted right by (16 as a 64 bit unsigned integer)) in 4 digits)) + dash
+    set text to (text + (the bim ifcx hex of high in 4 digits)) + dash
+    set text to (text + (the bim ifcx hex of (low shifted right by (48 as a 64 bit unsigned integer)) in 4 digits)) + dash
+    return text + (the bim ifcx hex of low in 12 digits)
+
+# Walls, slabs and meshes are the occurrences that retain imported GlobalIds.
+# Both the storey link and its target must resolve to the same path.
+to get the bim ifcx occurrence path of {a 64 bit integer:elementId} in {bim model record:modelValue} for {a pointer to a bim ifcx writer record:writer}:
+    set fallback to the bim ifcx uuid of kind bim ifcx element kind for elementId serial 0 in writer
+    set storedId to the bim property value (the string form of "GlobalId") of set (the string form of "IFC attributes") of elementId in modelValue
+    if ((the length of storedId) != 22) or ((the bim project seed of modelValue) = (0 as a 64 bit unsigned integer)):
+        return fallback
+    return the bim ifcx expanded global id storedId otherwise fallback
 
 # A JSON string: quotes, backslashes and control characters escaped.
 function the bim json string of {a string:value}:
@@ -542,15 +566,180 @@ local function write bim ifcx sketch {bim sketch record:sketchValue} at {a strin
         free pairs
         free attributes
 
+# ---------------------------------------------------------------- doors and windows
+
+# The GlobalId of the element in the IFC export, where kind `kindCode` is the
+# one `bim_ifc.dl` makes it of. The path is not that GlobalId, so the element
+# names it.
+local function the bim ifcx global id for kind {integer:kindCode} of {a 64 bit integer:elementId} in {bim model record:modelValue}:
+    execute:
+        return ((the string form of "\"openaec::ifc4::element\": {\"globalId\": ") + (the bim json string of (the bim ifc global id for kind kindCode of elementId in modelValue))) + (the string form of "}")
+
+local function the bim ifcx numbers of {cad vector3:spot}:
+    execute:
+        return ((the bim json number of spot's x) + (the string form of ",")) + (((the bim json number of spot's y) + (the string form of ",")) + (the bim json number of spot's z))
+
+# How a door or window opens, as IFC 4.3 names it (IfcDoorTypeOperationEnum,
+# IfcWindowPanelOperationEnum), "" when the model does not say.
+#
+# IFC sees a door along the way its leaf opens, Studio's hand (EN 12519) is
+# seen from the side the leaf opens toward: a right-handed door has its
+# hinges on IFC's left.
+local function the bim ifcx operation of {bim opening record:openingValue} typed {bim opening type record:openingType} in {bim model record:modelValue}:
+    execute:
+        set hungId to the bim window system in opening openingValue's id in modelValue
+        set hungOperation to the string form of ""
+        if hungId != the bim refused id:
+            set hungOperation to the bim ifc window operation of hungId in modelValue
+        if openingType's isDoor = false:
+            return hungOperation
+        # A sliding or fixed system stands in the doorway: no leaf swings.
+        if (the length of hungOperation) > 0:
+            return the string form of ""
+        if ((the bim setting (bim door leaves setting) of openingType's id in modelValue)'s value) = (2 as a 64 bit integer):
+            return the string form of "DOUBLE_DOOR_SINGLE_SWING"
+        if bim door (openingValue's id) is right handed in modelValue:
+            return the string form of "SINGLE_SWING_LEFT"
+        return the string form of "SINGLE_SWING_RIGHT"
+
+# A placement: its axes `alongAxis`, `throughAxis` and `upAxis`, and its origin
+# `corner`.
+local function the bim ifcx placement along {cad vector3:alongAxis} through {cad vector3:throughAxis} up {cad vector3:upAxis} at {cad vector3:corner}:
+    execute:
+        set rows to an empty list of a string
+        append ((the bim ifcx numbers of alongAxis) + (the string form of ",0")) to rows
+        append ((the bim ifcx numbers of throughAxis) + (the string form of ",0")) to rows
+        append ((the bim ifcx numbers of upAxis) + (the string form of ",0")) to rows
+        append ((the bim ifcx numbers of corner) + (the string form of ",1")) to rows
+        set rowText to rows joined with "],["
+        free rows
+        return ((the string form of "\"usd::xformop\": {\"transform\": [[") + rowText) + (the string form of "]]}")
+
+# Adds the doors and windows of wall or building system `ownerId`, and the
+# openings they fill, to the children `childPairs` of its node.
+local function add bim ifcx fillings of {a 64 bit integer:ownerId} in {bim model record:modelValue} into {a pointer to a list:childPairs} for {a pointer to a bim ifcx writer record:writer}:
+    execute:
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at openingCursor in (modelValue's openings's values)
+            if (openingValue's hostId = ownerId) and (the bim opening type index of openingValue's typeId in modelValue)'s valid:
+                append ((the string form of "Opening_") + (the string form of openingValue's id)) to childPairs
+                append (the bim ifcx uuid of kind bim ifcx element kind for openingValue's id serial 0 in writer) to childPairs
+                append ((the string form of "Void_") + (the string form of openingValue's id)) to childPairs
+                append (the bim ifcx uuid of kind bim ifcx void kind for openingValue's id serial 0 in writer) to childPairs
+
+# Writes the nodes `add bim ifcx fillings` names, of the wall or building
+# system `ownerId` at `ownerPath`, `throughDepth` thick: the door or window,
+# inheriting its type, and the opening it fills (`openaec::opening`) with the
+# rough size and, where the wall has an outside there, the way to it.
+#
+# Both are placed in the model's axes, as the owner's bodies are. The opening
+# is a box from its origin, a lower corner on the owner's face: its width
+# along the owner's line, its depth through the owner to the left of that
+# line, its height up. A door or window has its origin on the line, at the end
+# from which its y axis points the way it opens (IFC reads the left and right
+# of OperationType along that axis); a window's points indoors. In a wall
+# shaped over its height the hole's sill and head stay level and shift with
+# the wall, so the z axis runs from the one to the other, a metre up per unit.
+local function write bim ifcx fillings of {a 64 bit integer:ownerId} at {a string:ownerPath} through {a 64 bit floating-point number:throughDepth} in {bim model record:modelValue} using {bim join index record:index} to {a pointer to a bim ifcx writer record:writer}:
+    execute:
+        set noPairs to an empty list of a string
+        set attributes to an empty list of a string
+        set wallFound to the bim wall index of ownerId in modelValue
+        set systemFound to the bim curtain index of ownerId in modelValue
+        loop openingCursor from 0 to the length of (modelValue's openings's values):
+            set openingValue to the item at openingCursor in (modelValue's openings's values)
+            set typeFound to the bim opening type index of openingValue's typeId in modelValue
+            if (openingValue's hostId = ownerId) and typeFound's valid:
+                set openingType to the item at typeFound's position in (modelValue's openingTypes's values)
+                set fillingPath to the bim ifcx uuid of kind bim ifcx element kind for openingValue's id serial 0 in writer
+                set roughWidth to the bim rough width of openingType
+                set inheritPairs to an empty list of a string
+                append (the string form of "type") to inheritPairs
+                append (the bim ifcx uuid of kind bim ifcx element kind for openingType's id serial 0 in writer) to inheritPairs
+                set outsideText to the string form of ""
+                if openingType's isDoor:
+                    append (the bim ifcx class (the string form of "IfcDoor")) to attributes
+                else:
+                    append (the bim ifcx class (the string form of "IfcWindow")) to attributes
+                append (the bim ifcx property (the string form of "Station") as (the bim json number of openingValue's offset)) to attributes
+                set operationName to the bim ifcx operation of openingValue typed openingType in modelValue
+                if (the length of operationName) > 0:
+                    append (the bim ifcx property (the string form of "OperationType") as (the bim json string of operationName)) to attributes
+                set middle to a cad vector3 with x 0.0, y 0.0 and z 0.0
+                set alongAxis to a cad vector3 with x 1.0, y 0.0 and z 0.0
+                set upAxis to a cad vector3 with x 0.0, y 0.0 and z 1.0
+                set levelId to the bim refused id
+                # Whether the way in lies to the right of the owner's line.
+                set turned to false
+                if wallFound's valid:
+                    append (the bim ifcx global id for kind 8 of openingValue's id in modelValue) to attributes
+                    set wallValue to the item at wallFound's position in (modelValue's walls's values)
+                    set levelId to wallValue's levelId
+                    set spanValue to the bim span of wallValue at openingValue's offset reaching (roughWidth * 0.5)
+                    set middle to a cad vector3 with x ((spanValue's left's x + spanValue's right's x) * 0.5), y ((spanValue's left's y + spanValue's right's y) * 0.5) and z openingType's sill
+                    set alongAxis to a cad vector3 with x spanValue's direction's x, y spanValue's direction's y and z 0.0
+                    set outdoorSide to the bim outdoor side at spanValue beside wallValue in modelValue
+                    set outward to a cad vector3 with x spanValue's normal's x, y spanValue's normal's y and z 0.0
+                    if outdoorSide = -1:
+                        set turned to true
+                        set outward to a cad vector3 with x (0.0 - spanValue's normal's x), y (0.0 - spanValue's normal's y) and z 0.0
+                    if outdoorSide != 0:
+                        set outsideText to ((the string form of ", \"exteriorDirection\": [") + (the bim ifcx numbers of outward)) + (the string form of "]")
+                else if systemFound's valid:
+                    set standing to the bim placed system (the item at systemFound's position in (modelValue's curtains's values)) in modelValue
+                    set levelId to standing's curtain's levelId
+                    set footPoint to the bim face point of standing's curtain at (openingValue's offset) up (openingType's sill) in modelValue
+                    set abovePoint to the bim face point of standing's curtain at (openingValue's offset) up ((openingType's sill) + 1.0) in modelValue
+                    set middle to a cad vector3 with x footPoint's x, y footPoint's y and z (footPoint's z + standing's lift)
+                    set upAxis to the cad difference of abovePoint and footPoint
+                    set lineHeading to the bim system heading at (openingValue's offset) of standing's curtain
+                    set alongAxis to a cad vector3 with x (the cosine of lineHeading), y (the sine of lineHeading) and z 0.0
+                set levelFound to the bim level index of levelId in modelValue
+                if levelFound's valid:
+                    set middle to a cad vector3 with x middle's x, y middle's y and z (middle's z + ((the item at levelFound's position in (modelValue's levels's values))'s elevation))
+                set throughAxis to the cad cross of upAxis and alongAxis
+                if wallFound's valid:
+                    set roughHeight to the bim rough height of openingType
+                    set hostWall to the item at wallFound's position in (modelValue's walls's values)
+                    set headPoint to the bim shaped place of (the cad sum of middle and (upAxis scaled by roughHeight)) in hostWall of modelValue using index
+                    set middle to the bim shaped place of middle in hostWall of modelValue using index
+                    set upAxis to (the cad difference of headPoint and middle) scaled by (1.0 / roughHeight)
+                set startPoint to the cad difference of middle and (alongAxis scaled by (roughWidth * 0.5))
+                if bim door (openingValue's id) opens outward in modelValue:
+                    set turned to turned = false
+                if turned:
+                    set nowhere to a cad vector3 with x 0.0, y 0.0 and z 0.0
+                    append (the bim ifcx placement along (the cad difference of nowhere and alongAxis) through (the cad difference of nowhere and throughAxis) up upAxis at (the cad sum of middle and (alongAxis scaled by (roughWidth * 0.5)))) to attributes
+                else:
+                    append (the bim ifcx placement along alongAxis through throughAxis up upAxis at startPoint) to attributes
+                append (the bim openbim opening of openingValue) to attributes
+                write bim ifcx node fillingPath with children noPairs inheriting inheritPairs and attributes to writer
+                clear attributes
+                free inheritPairs
+                append (the bim ifcx class (the string form of "IfcOpeningElement")) to attributes
+                append (the bim ifcx property (the string form of "Name") as (the bim json string of (the string form of "Opening"))) to attributes
+                append (the bim ifcx property (the string form of "Width") as (the bim json number of roughWidth)) to attributes
+                append (the bim ifcx property (the string form of "Height") as (the bim json number of (the bim rough height of openingType))) to attributes
+                append (the bim ifcx property (the string form of "Depth") as (the bim json number of throughDepth)) to attributes
+                if wallFound's valid:
+                    append (the bim ifcx global id for kind 7 of openingValue's id in modelValue) to attributes
+                append (the bim ifcx placement along alongAxis through throughAxis up upAxis at (the cad difference of startPoint and (throughAxis scaled by (throughDepth * 0.5)))) to attributes
+                set voidFields to ((the string form of "\"openaec::opening\": {\"host\": ") + (the bim json string of ownerPath)) + (((the string form of ", \"fills\": [") + (the bim json string of fillingPath)) + (the string form of "]"))
+                append ((voidFields + outsideText) + (the string form of "}")) to attributes
+                write bim ifcx node (the bim ifcx uuid of kind bim ifcx void kind for openingValue's id serial 0 in writer) with children noPairs inheriting noPairs and attributes to writer
+                clear attributes
+        free noPairs
+        free attributes
+
 # Wall or slab `elementId` with its bodies (the meshes of `sceneMeshes` that
 # carry its id, in layer order) and, for a wall, its openings.
-local function write bim ifcx built element {a 64 bit integer:elementId} of {bim model record:modelValue} with {a pointer to a list:sceneMeshes} among {a pointer to a list:materials} to {a pointer to a bim ifcx writer record:writer}:
+local function write bim ifcx built element {a 64 bit integer:elementId} of {bim model record:modelValue} using {bim join index record:index} with {a pointer to a list:sceneMeshes} among {a pointer to a list:materials} to {a pointer to a bim ifcx writer record:writer}:
     execute:
         set noPairs to an empty list of a string
         set pairs to an empty list of a string
         set attributes to an empty list of a string
         set origin to a cad vector3 with x 0.0, y 0.0 and z 0.0
-        set path to the bim ifcx uuid of kind bim ifcx element kind for elementId serial 0 in writer
+        set path to the bim ifcx occurrence path of elementId in modelValue for writer
         set typeLink to an empty list of a string
         set bodies to an empty list of an integer
         loop cursor from 0 to the length of sceneMeshes:
@@ -582,12 +771,9 @@ local function write bim ifcx built element {a 64 bit integer:elementId} of {bim
                         set layerLabel to layerLabel + ((the string form of "_") + (the bim ifcx child name of (the item at cursor in layerNames)))
                     append layerLabel to pairs
                     append (the bim ifcx uuid of kind bim ifcx body kind for elementId serial cursor in writer) to pairs
-            loop openingCursor from 0 to the length of (modelValue's openings's values):
-                set openingValue to the item at openingCursor in (modelValue's openings's values)
-                if openingValue's hostId = elementId:
-                    append ((the string form of "Opening_") + (the string form of openingValue's id)) to pairs
-                    append (the bim ifcx uuid of kind bim ifcx element kind for openingValue's id serial 0 in writer) to pairs
+            add bim ifcx fillings of elementId in modelValue into pairs for writer
             append (the bim ifcx class (the string form of "IfcWall")) to attributes
+            append (the bim ifcx global id for kind 6 of elementId in modelValue) to attributes
             append (the bim ifcx property (the string form of "Name") as (the bim json string of ((typeName + (the string form of " ")) + (the string form of elementId)))) to attributes
             append (the bim ifcx property (the string form of "TypeName") as (the bim json string of typeName)) to attributes
             append (the bim ifcx property (the string form of "Height") as (the bim json number of wallValue's height)) to attributes
@@ -606,6 +792,7 @@ local function write bim ifcx built element {a 64 bit integer:elementId} of {bim
             if slabFound's valid:
                 set plateRole to the bim role of plate (the item at slabFound's position in (modelValue's slabs's values)) in modelValue
             append (the bim ifcx class (the bim ifc class of planar role plateRole)) to attributes
+            append (the bim ifcx global id for kind 10 of elementId in modelValue) to attributes
             if slabFound's valid:
                 set slabValue to the item at slabFound's position in (modelValue's slabs's values)
                 # A plate of a planar type inherits it, and names its kind.
@@ -631,25 +818,8 @@ local function write bim ifcx built element {a 64 bit integer:elementId} of {bim
             if (the length of slabMaterial) > 0:
                 set layerMaterial to slabMaterial
             write bim ifcx body bodyPath of entry's shape shifted by origin coloured entry's colour in category entry's category of material layerMaterial among materials to writer
-        # The openings: a door or window inheriting its type.
         if wallFound's valid:
-            loop openingCursor from 0 to the length of (modelValue's openings's values):
-                set openingValue to the item at openingCursor in (modelValue's openings's values)
-                set typeFound to the bim opening type index of openingValue's typeId in modelValue
-                if (openingValue's hostId = elementId) and typeFound's valid:
-                    set openingType to the item at typeFound's position in (modelValue's openingTypes's values)
-                    set inheritPairs to an empty list of a string
-                    append (the string form of "type") to inheritPairs
-                    append (the bim ifcx uuid of kind bim ifcx element kind for openingType's id serial 0 in writer) to inheritPairs
-                    if openingType's isDoor:
-                        append (the bim ifcx class (the string form of "IfcDoor")) to attributes
-                    else:
-                        append (the bim ifcx class (the string form of "IfcWindow")) to attributes
-                    append (the bim ifcx property (the string form of "Station") as (the bim json number of openingValue's offset)) to attributes
-                    append (the bim openbim opening of openingValue) to attributes
-                    write bim ifcx node (the bim ifcx uuid of kind bim ifcx element kind for openingValue's id serial 0 in writer) with children noPairs inheriting inheritPairs and attributes to writer
-                    clear attributes
-                    free inheritPairs
+            write bim ifcx fillings of elementId at path through (the bim wall thickness of (the item at wallFound's position in (modelValue's walls's values)) in modelValue) in modelValue using index to writer
         free bodies
         free layerNames
         free noPairs
@@ -658,7 +828,7 @@ local function write bim ifcx built element {a 64 bit integer:elementId} of {bim
 
 # ---------------------------------------------------------------- the editor's own records
 
-# Every element also carries its parameters in the `openbim::` namespace,
+# Every element also carries its parameters in the `openaec::open-bim-studio::` namespace,
 # declared in the file's schemas, with the numbers written exactly (17
 # significant digits), so that the model reads back from the file as it was:
 # IFC gives the classes, the structure, the geometry and the quantities; the
@@ -685,10 +855,10 @@ local function the bim ifcx field {a string:name} as {a string:jsonValue}:
     execute:
         return ((the string form of "\"") + name) + ((the string form of "\": ") + jsonValue)
 
-# The `openbim::` attribute `name` with `fields` (ready `"key": value` texts).
+# The `openaec::open-bim-studio::` attribute `name` with `fields` (ready `"key": value` texts).
 local function the bim openbim attribute {a string:name} of {a pointer to a list:fields}:
     execute:
-        set text to (((the string form of "\"openbim::") + name) + (the string form of "\": {")) + ((fields joined with ", ") + (the string form of "}"))
+        set text to (((the string form of "\"openaec::open-bim-studio::") + name) + (the string form of "\": {")) + ((fields joined with ", ") + (the string form of "}"))
         clear fields
         return text
 
@@ -957,7 +1127,7 @@ function the bim openbim fastener csg of {bim fastener component record:bindingV
                 append termText to termTexts
             append ((((the string form of "{\"name\":") + (the bim json string of sourcePart's name)) + ((the string form of ",\"kind\":") + (the string form of sourcePart's kind))) + (((the string form of ",\"terms\":[") + (termTexts joined with ",")) + (the string form of "]}"))) to partTexts
             free termTexts
-        set sourceText to ((the string form of "\"openbim::fastenerCSG\":{\"version\":1,\"parts\":[") + (partTexts joined with ",")) + (the string form of "]}")
+        set sourceText to ((the string form of "\"openaec::open-bim-studio::fastenerCSG\":{\"version\":1,\"parts\":[") + (partTexts joined with ",")) + (the string form of "]}")
         free partTexts
         return sourceText
 
@@ -1018,13 +1188,16 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
         return the bim ifcx text of modelValue identified as fileId for project projectKey by author at timestamp with settings (the string form of "")
 
 # The same, with `settings` (ready `"key": value` fields: the units and the
-# view rules) on the project's `openbim::project`.
+# view rules) on the project's `openaec::open-bim-studio::project`.
 function the bim ifcx text of {bim model record:modelValue} identified as {a string:fileId} for project {a string:projectKey} by {a string:author} at {a string:timestamp} with settings {a string:settings}:
     execute:
         set evaluation to the bim evaluation of modelValue after (an empty bim evaluation)
         set noMeshes to a cad topology list of a bim scene mesh record
         set sceneMeshes to the bim scene meshes of evaluation after (noMeshes's values) layered true
         set writerValue to @intrinsic("construct", a bim ifcx writer record, an empty list of a string, the bim ifcx hash of projectKey, true, an empty list of a string, an empty list of an integer, 0)
+        set projectSeed to the bim project seed of modelValue
+        if projectSeed != (0 as a 64 bit unsigned integer):
+            set writerValue's seed to projectSeed
         set writer to the address of writerValue
         set materials to an empty list of a string
         set noPairs to an empty list of a string
@@ -1033,11 +1206,13 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
         write bim ifcx (the string form of "{\n  \"header\": {\n") to writer
         write bim ifcx (((the string form of "    \"id\": ") + (the bim json string of fileId)) + (the string form of ",\n")) to writer
         write bim ifcx (the string form of "    \"ifcxVersion\": \"ifcx_alpha\",\n    \"dataVersion\": \"1.0.0\",\n") to writer
+        write bim ifcx (((the string form of "    \"openaecSchema\": ") + (the bim json string of (the bim openaec schema version))) + (the string form of ",\n")) to writer
         write bim ifcx (((the string form of "    \"author\": ") + (the bim json string of author)) + (the string form of ",\n")) to writer
         write bim ifcx (((the string form of "    \"timestamp\": ") + (the bim json string of timestamp)) + (the string form of "\n  },\n")) to writer
         write bim ifcx (the string form of "  \"imports\": [\n    { \"uri\": \"https://ifcx.dev/@standards.buildingsmart.org/ifc/core/ifc@v5a.ifcx\" },\n") to writer
         write bim ifcx (the string form of "    { \"uri\": \"https://ifcx.dev/@standards.buildingsmart.org/ifc/core/prop@v5a.ifcx\" },\n") to writer
-        write bim ifcx (the string form of "    { \"uri\": \"https://ifcx.dev/@openusd.org/usd@v1.ifcx\" }\n  ],\n  \"schemas\": {\n") to writer
+        write bim ifcx (the string form of "    { \"uri\": \"https://ifcx.dev/@openusd.org/usd@v1.ifcx\" },\n") to writer
+        write bim ifcx (((the string form of "    { \"uri\": ") + (the bim json string of (the bim openaec schema import))) + (the string form of " }\n  ],\n  \"schemas\": {\n")) to writer
         set writer's schemaPiece to the length of (writer's pieces)
         write bim ifcx (the string form of "") to writer
         write bim ifcx (the string form of "\n  },\n  \"data\": [\n") to writer
@@ -1070,13 +1245,25 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
         append (the string form of "Site") to pairs
         append sitePath to pairs
         append (the bim ifcx class (the string form of "IfcProject")) to attributes
+        append (the bim ifcx global id for kind 1 of (1 as a 64 bit integer) in modelValue) to attributes
         # The project's name (`bim_project_settings.dl`); its number, client,
-        # architect and phase travel with the properties below.
+        # architect and phase travel with the properties below too, and the
+        # shared `openaec::project::metadata` has no place for the last two.
         set projectTitle to the bim project text (bim project name field) of modelValue
-        if (the length of projectTitle) = 0:
+        set metadata to (the string form of "\"openaec::project::metadata\": {\"modifiedAt\": ") + (the bim json string of timestamp)
+        if (the length of projectTitle) > 0:
+            set metadata to (metadata + (the string form of ", \"name\": ")) + (the bim json string of projectTitle)
+        else:
             set projectTitle to the string form of "Open BIM Studio project"
+        set projectNumber to the bim project text (bim project number field) of modelValue
+        if (the length of projectNumber) > 0:
+            set metadata to (metadata + (the string form of ", \"number\": ")) + (the bim json string of projectNumber)
+        set clientName to the bim project text (bim project client field) of modelValue
+        if (the length of clientName) > 0:
+            set metadata to (metadata + (the string form of ", \"client\": ")) + (the bim json string of clientName)
         append (the bim ifcx property (the string form of "Name") as (the bim json string of projectTitle)) to attributes
-        set projectFields to (the string form of "\"openbim::project\": {\"next\": ") + (the string form of modelValue's nextId)
+        append (metadata + (the string form of "}")) to attributes
+        set projectFields to (the string form of "\"openaec::open-bim-studio::project\": {\"next\": ") + (the string form of modelValue's nextId)
         if (the length of settings) > 0:
             set projectFields to (projectFields + (the string form of ", ")) + settings
         if (the length of (modelValue's reinforcements's values)) > 0:
@@ -1100,6 +1287,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
         append (the string form of "Building") to pairs
         append buildingPath to pairs
         append (the bim ifcx class (the string form of "IfcSite")) to attributes
+        append (the bim ifcx global id for kind 2 of (1 as a 64 bit integer) in modelValue) to attributes
         write bim ifcx node sitePath with children pairs inheriting noPairs and attributes to writer
         clear pairs
         clear attributes
@@ -1162,6 +1350,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
             append ((the string form of "Sheetview_") + (the string form of bookValue's id)) to pairs
             append (the bim ifcx uuid of kind bim ifcx element kind for bookValue's id serial 0 in writer) to pairs
         append (the bim ifcx class (the string form of "IfcBuilding")) to attributes
+        append (the bim ifcx global id for kind 3 of (1 as a 64 bit integer) in modelValue) to attributes
         append (the bim ifcx property (the string form of "NumberOfStoreys") as (the string form of (the length of (modelValue's levels's values)))) to attributes
         write bim ifcx node buildingPath with children pairs inheriting noPairs and attributes to writer
         clear pairs
@@ -1470,13 +1659,13 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                 if wallValue's levelId = levelValue's id:
                     append wallValue's id to builtIds
                     append ((the string form of "Wall_") + (the string form of wallValue's id)) to pairs
-                    append (the bim ifcx uuid of kind bim ifcx element kind for wallValue's id serial 0 in writer) to pairs
+                    append (the bim ifcx occurrence path of wallValue's id in modelValue for writer) to pairs
             loop slabCursor from 0 to the length of (modelValue's slabs's values):
                 set slabValue to the item at slabCursor in (modelValue's slabs's values)
                 if slabValue's levelId = levelValue's id:
                     append slabValue's id to builtIds
                     append ((the string form of "Slab_") + (the string form of slabValue's id)) to pairs
-                    append (the bim ifcx uuid of kind bim ifcx element kind for slabValue's id serial 0 in writer) to pairs
+                    append (the bim ifcx occurrence path of slabValue's id in modelValue for writer) to pairs
             loop sketchCursor from 0 to the length of (modelValue's sketches's values):
                 set sketchValue to the item at sketchCursor in (modelValue's sketches's values)
                 if sketchValue's levelId = levelValue's id:
@@ -1492,7 +1681,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                 set meshValue to the item at meshCursor in (modelValue's meshes's values)
                 if meshValue's levelId = levelValue's id:
                     append ((the string form of "Mesh_") + (the string form of meshValue's id)) to pairs
-                    append (the bim ifcx uuid of kind bim ifcx element kind for meshValue's id serial 0 in writer) to pairs
+                    append (the bim ifcx occurrence path of meshValue's id in modelValue for writer) to pairs
             loop instanceCursor from 0 to the length of (modelValue's instances's values):
                 set placement to the item at instanceCursor in (modelValue's instances's values)
                 if placement's levelId = levelValue's id:
@@ -1541,6 +1730,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                 append ((the string form of "Space_") + (the string form of (spaceCursor + 1))) to pairs
                 append (the bim ifcx uuid of kind bim ifcx space kind for (the bim ifcx number of item spaceCursor within levelValue's id) serial 0 in writer) to pairs
             append (the bim ifcx class (the string form of "IfcBuildingStorey")) to attributes
+            append (the bim ifcx global id for kind 4 of levelValue's id in modelValue) to attributes
             append (the bim ifcx property (the string form of "Name") as (the bim json string of levelValue's name)) to attributes
             append (the bim ifcx property (the string form of "Height") as (the bim json number of levelValue's height)) to attributes
             append (the bim ifcx property (the string form of "RefElevation") as (the bim json number of levelValue's elevation)) to attributes
@@ -1549,7 +1739,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
             clear pairs
             clear attributes
             loop builtCursor from 0 to the length of builtIds:
-                write bim ifcx built element (the item at builtCursor in builtIds) of modelValue with (sceneMeshes's values) among materials to writer
+                write bim ifcx built element (the item at builtCursor in builtIds) of modelValue using evaluation's index with (sceneMeshes's values) among materials to writer
             free builtIds
             loop extraCursor from 0 to the length of (modelValue's reinforcements's values):
                 set spec to the item at extraCursor in (modelValue's reinforcements's values)
@@ -1619,6 +1809,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     append (the string form of "Body") to pairs
                     append linearBody to pairs
                     append (the bim ifcx class (the bim ifc class of linear type linearType in modelValue)) to attributes
+                    append (the bim ifcx global id for kind 30 of linearValue's id in modelValue) to attributes
                     # A precast stair piece: its PredefinedType, ObjectType
                     # "precast" and a flight's risers and goings.
                     set piecePredefined to the bim ifc predefined type of linear type linearType in modelValue
@@ -1668,6 +1859,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     append (the string form of "Body") to pairs
                     append stairBody to pairs
                     append (the bim ifcx class (the string form of "IfcStair")) to attributes
+                    append (the bim ifcx global id for kind 31 of stairValue's id in modelValue) to attributes
                     append (the bim ifcx property (the string form of "NumberOfRiser") as (the string form of stairValue's riserCount)) to attributes
                     append (the bim ifcx property (the string form of "RiserHeight") as (the bim json number of (the bim riser height of stair stairValue in modelValue))) to attributes
                     append (the bim ifcx property (the string form of "TreadLength") as (the bim json number of (the bim going of stair stairValue))) to attributes
@@ -1700,6 +1892,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     append (the string form of "Body") to pairs
                     append rampBody to pairs
                     append (the bim ifcx class (the string form of "IfcRamp")) to attributes
+                    append (the bim ifcx global id for kind 31 of rampValue's id in modelValue) to attributes
                     append (the bim ifcx property (the string form of "PredefinedType") as (the bim json string of (the string form of "STRAIGHT_RUN_RAMP"))) to attributes
                     set rampFields to an empty list of a string
                     append (the bim ifcx field (the string form of "id") as (the string form of rampValue's id)) to rampFields
@@ -1727,6 +1920,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     append (the string form of "Body") to pairs
                     append railingBody to pairs
                     append (the bim ifcx class (the string form of "IfcRailing")) to attributes
+                    append (the bim ifcx global id for kind 31 of railingValue's id in modelValue) to attributes
                     append (the bim ifcx property (the string form of "Height") as (the bim json number of railingValue's height)) to attributes
                     set railingFields to an empty list of a string
                     append (the bim ifcx field (the string form of "id") as (the string form of railingValue's id)) to railingFields
@@ -1755,12 +1949,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     set curtainTriangles to the bim curtain shape of curtainValue in modelValue within 0.0
                     append (the string form of "Body") to pairs
                     append curtainBody to pairs
-                    # The doors and windows it hosts, as a wall's.
-                    loop openingCursor from 0 to the length of (modelValue's openings's values):
-                        set openingValue to the item at openingCursor in (modelValue's openings's values)
-                        if openingValue's hostId = curtainValue's id:
-                            append ((the string form of "Opening_") + (the string form of openingValue's id)) to pairs
-                            append (the bim ifcx uuid of kind bim ifcx element kind for openingValue's id serial 0 in writer) to pairs
+                    add bim ifcx fillings of curtainValue's id in modelValue into pairs for writer
                     set curtainClass to the bim ifc class of system curtainValue's id in modelValue
                     append (the bim ifcx class curtainClass) to attributes
                     set curtainCategory to bim wall category
@@ -1768,6 +1957,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                         append (the bim ifcx property (the string form of "PredefinedType") as (the bim json string of (the string form of "FLOOR"))) to attributes
                         append (the bim ifcx property (the string form of "ObjectType") as (the bim json string of (the bim hollow core object type))) to attributes
                         set curtainCategory to bim slab category
+                    append (the bim ifcx global id for kind 31 of curtainValue's id in modelValue) to attributes
                     set curtainFields to an empty list of a string
                     append (the bim ifcx field (the string form of "id") as (the string form of curtainValue's id)) to curtainFields
                     append (the bim ifcx field (the string form of "level") as (the string form of curtainValue's levelId)) to curtainFields
@@ -1784,34 +1974,19 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     write bim ifcx node curtainPath with children pairs inheriting noPairs and attributes to writer
                     clear pairs
                     clear attributes
-                    loop openingCursor from 0 to the length of (modelValue's openings's values):
-                        set openingValue to the item at openingCursor in (modelValue's openings's values)
-                        set typeFound to the bim opening type index of openingValue's typeId in modelValue
-                        if (openingValue's hostId = curtainValue's id) and typeFound's valid:
-                            set openingType to the item at typeFound's position in (modelValue's openingTypes's values)
-                            set inheritPairs to an empty list of a string
-                            append (the string form of "type") to inheritPairs
-                            append (the bim ifcx uuid of kind bim ifcx element kind for openingType's id serial 0 in writer) to inheritPairs
-                            if openingType's isDoor:
-                                append (the bim ifcx class (the string form of "IfcDoor")) to attributes
-                            else:
-                                append (the bim ifcx class (the string form of "IfcWindow")) to attributes
-                            append (the bim ifcx property (the string form of "Station") as (the bim json number of openingValue's offset)) to attributes
-                            append (the bim openbim opening of openingValue) to attributes
-                            write bim ifcx node (the bim ifcx uuid of kind bim ifcx element kind for openingValue's id serial 0 in writer) with children noPairs inheriting inheritPairs and attributes to writer
-                            clear attributes
-                            free inheritPairs
+                    write bim ifcx fillings of curtainValue's id at curtainPath through (the bim joint depth of system curtainValue's id in modelValue) in modelValue using evaluation's index to writer
                     write bim ifcx body curtainBody of curtainTriangles shifted by (a cad vector3 with x 0.0, y 0.0 and z 0.0) coloured (the bim material colour of curtainValue's material) in category curtainCategory of material curtainValue's material among materials to writer
             # A free mesh is a proxy element with its triangulated body.
             loop meshCursor from 0 to the length of (modelValue's meshes's values):
                 set meshValue to the item at meshCursor in (modelValue's meshes's values)
                 if meshValue's levelId = levelValue's id:
-                    set meshPath to the bim ifcx uuid of kind bim ifcx element kind for meshValue's id serial 0 in writer
+                    set meshPath to the bim ifcx occurrence path of meshValue's id in modelValue for writer
                     set meshBody to the bim ifcx uuid of kind bim ifcx body kind for meshValue's id serial 0 in writer
                     set meshTriangles to the bim mesh shape of meshValue at levelValue's elevation
                     append (the string form of "Body") to pairs
                     append meshBody to pairs
                     append (the bim ifcx class (the string form of "IfcBuildingElementProxy")) to attributes
+                    append (the bim ifcx global id for kind 33 of meshValue's id in modelValue) to attributes
                     append (the bim ifcx property (the string form of "Volume") as (the bim json number of (the absolute value of (the bim volume of mesh meshTriangles)))) to attributes
                     append (the bim openbim mesh of meshValue) to attributes
                     write bim ifcx node meshPath with children pairs inheriting noPairs and attributes to writer
@@ -1861,6 +2036,7 @@ function the bim ifcx text of {bim model record:modelValue} identified as {a str
                     if (the length of spaceLabel) = 0:
                         set spaceLabel to spaceValue's name
                     append (the bim ifcx class (the string form of "IfcSpace")) to attributes
+                    append (the bim ifcx global id for kind 19 of spaceValue's id in modelValue) to attributes
                     append (the bim ifcx property (the string form of "Name") as (the bim json string of spaceLabel)) to attributes
                     append (the bim ifcx property (the string form of "LongName") as (the bim json string of spaceValue's name)) to attributes
                     append (the bim ifcx property (the string form of "Height") as (the bim json number of spaceValue's height)) to attributes
