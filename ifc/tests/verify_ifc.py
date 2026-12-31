@@ -17,8 +17,9 @@ import tempfile
 import ifcopenshell
 import ifcopenshell.geom
 import ifcopenshell.guid
+import ifcopenshell.validate
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 
 
@@ -67,9 +68,12 @@ def main() -> None:
         check(output.strip().endswith("written"), "the native export reported success")
         model = ifcopenshell.open(str(ifc_path))
         check(model.schema == "IFC4", f"schema {model.schema}")
+        logger = ifcopenshell.validate.json_logger()
+        ifcopenshell.validate.validate(model, logger, express_rules=True)
+        check(not logger.statements, f"schema validation: {logger.statements[:3]}")
         counts = {kind: len(model.by_type(kind)) for kind in (
             "IfcProject", "IfcSite", "IfcBuilding", "IfcBuildingStorey", "IfcWallType", "IfcWall",
-            "IfcOpeningElement", "IfcWindow", "IfcRelVoidsElement", "IfcRelFillsElement", "IfcMaterialLayerSet", "IfcSpace", "IfcSlab", "IfcGrid", "IfcGridAxis")}
+            "IfcOpeningElement", "IfcWindow", "IfcRelVoidsElement", "IfcRelFillsElement", "IfcMaterialLayerSet", "IfcSpace", "IfcSlab", "IfcGrid", "IfcGridAxis", "IfcStair", "IfcMember")}
         print("counts " + " ".join(f"{kind}={count}" for kind, count in counts.items()))
         check(counts["IfcWall"] == len(native["wall"]) == 6, "six walls")
         check(counts["IfcBuildingStorey"] == 2, "two storeys")
@@ -125,6 +129,30 @@ def main() -> None:
             check(abs(volume - (6.32 * 2.16 + 3.16 * 2.16) * 0.25) <= 1e-6, f"slab {slab_id} volume {volume}")
             check(abs(max(heights)) <= 1e-9 and abs(min(heights) + 0.25) <= 1e-9, f"slab {slab_id} spans {min(heights)} to {max(heights)}")
             compared += 1
+        # A stairwell reservation: an IfcStair with only its plan outline in
+        # 'FootPrint', no body and no parts, and the generator inputs in
+        # OBS_StairReservation.
+        check(counts["IfcStair"] == 1, "one stair reservation")
+        check(counts["IfcMember"] == 0, "the reservation has no parts")
+        stair = model.by_type("IfcStair")[0]
+        check(stair.id() in contained, "the reservation is contained in the ground floor")
+        check(not stair.IsDecomposedBy, "the reservation has no aggregate parts")
+        check(stair.Representation is not None, "the reservation has a representation")
+        representations = {rep.RepresentationIdentifier: rep for rep in stair.Representation.Representations}
+        check(list(representations) == ["FootPrint"], f"the reservation has only a footprint: {list(representations)}")
+        footprint = representations["FootPrint"]
+        check(footprint.RepresentationType == "GeometricCurveSet", f"footprint type {footprint.RepresentationType}")
+        check(len(footprint.Items) == 1 and footprint.Items[0].is_a("IfcGeometricCurveSet"), "footprint is a geometric curve set")
+        curves = footprint.Items[0].Elements
+        check(len(curves) == 1 and curves[0].is_a("IfcPolyline"), "footprint is one polyline")
+        points = [tuple(round(value, 6) for value in point.Coordinates) for point in curves[0].Points]
+        check(points == [(1.0, 0.4), (4.0, 0.4), (4.0, 1.6), (1.0, 1.6), (1.0, 0.4)], f"footprint outline {points}")
+        psets = {}
+        for rel in stair.IsDefinedBy:
+            if rel.is_a("IfcRelDefinesByProperties") and rel.RelatingPropertyDefinition.is_a("IfcPropertySet"):
+                definition = rel.RelatingPropertyDefinition
+                psets[definition.Name] = {prop.Name: prop.NominalValue.wrappedValue for prop in definition.HasProperties}
+        check(psets.get("OBS_StairReservation") == {"Reserved": True, "Run": 3.0, "Width": 1.2, "Risers": 17}, f"reservation properties {psets.get('OBS_StairReservation')}")
         upper_kinds = sorted(model.by_id(number).is_a() for number in upper_contained)
         check(upper_kinds == ["IfcWall", "IfcWindow"], f"the first floor holds its curved wall and its window: {upper_kinds}")
         # One grid: the numbered lines as V axes, the lettered as U axes.
